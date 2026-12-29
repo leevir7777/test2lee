@@ -10,7 +10,8 @@ concurrency:
 jobs:
   device:
     name: Build and verify Apple Silicon image
-    runs-on: macos-15-intel
+    # Keep the target fixed. A re-run uses the native build host pool.
+    runs-on: ${{ github.run_attempt == 1 && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 45
     defaults:
       run:
