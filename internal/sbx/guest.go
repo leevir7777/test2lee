@@ -552,6 +552,7 @@ func (r *Runtime) guestAgentStateContext(parent context.Context, sb *Sandbox) (s
 
 var errGuestConfigMismatch = errors.New("sbx: guest runtime configuration does not match this sandbox or its proxy credentials")
 var errGuestConfigReplaced = errors.New("sbx: guest agent has not loaded the current configuration; restart the sandbox to load the bundled guest agent")
+var errLimaGuestUpgrade = errors.New("无法确认虚拟机服务已加载独立网络配置，请保存工作后停止并重新启动此沙箱")
 var errGuestHeartbeatStale = errors.New("sbx: guest heartbeat is missing or stale")
 
 func (r *Runtime) readGuestConfig(sb *Sandbox) (sbxguest.Config, error) {
@@ -624,7 +625,12 @@ func (r *Runtime) liveGuestStateContext(ctx context.Context, sb *Sandbox, cfg sb
 	if err != nil {
 		return sbxguest.State{}, err
 	}
-	// Older agents omitted the configuration identity.
+	// Only managed Lima VMs have a bound limaService. A matching nft snapshot
+	// alone cannot prove an older agent will enforce dedicated rules on its
+	// next heartbeat. WSL keeps accepting legacy agents without a source ID.
+	if r.limaService != nil && (!cfg.DedicatedNetwork || !validGuestSourceID(state.ConfigSourceID)) {
+		return sbxguest.State{}, errLimaGuestUpgrade
+	}
 	if state.ConfigSourceID != "" && state.ConfigSourceID != cfg.SourceID {
 		return sbxguest.State{}, errGuestConfigReplaced
 	}

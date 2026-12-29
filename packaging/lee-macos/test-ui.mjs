@@ -145,6 +145,18 @@ test('Mac isolation failure stops the installer before importing a node or fetch
   await context.installSelectedTools('create',['browser'],{});
 });
 
+test('Mac can retry a transient isolation check without admitting a launch', async () => {
+  const {context, state, posts, blocked, ready} = mountDesktop();
+  const st = {...blocked, issue:'isolation_check_failed'};
+  context.getJSON=async()=>st;
+  assert.equal(context.macDesktopRestriction(st).retry,true);
+  await assert.rejects(context.downloadDesktop('unused'), /重新检测/);
+  assert.equal(state.desktopStatus.issue, st.issue);
+  context.getJSON=async()=>ready;
+  assert.equal((await context.downloadDesktop('unused')).desktop, ready);
+  assert.equal(posts.length, 0);
+});
+
 test('Windows and older fixtures retain three enabled tool choices', () => {
   for (const platform of ['windows', undefined]) {
     const {context, nodes} = mount(platform);

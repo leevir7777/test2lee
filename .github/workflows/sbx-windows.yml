@@ -133,7 +133,8 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'macOS' && env.LEE_VERSION != '' }}
         run: |
           set -euo pipefail
-          LEE_TEST_MAC_DESKTOP=1 go test -mod=readonly -count=1 -timeout 12m -v -run '^Test(MacDesktopOfficial(Login)?|MacDesktopIdentityBoundaries|DesktopTunnel(Boundaries|DownloadPin))$' ./internal/sbx | tee "$RUNNER_TEMP/lee-desktop-test.log"
+          LEE_TEST_MAC_DESKTOP=1 go test -mod=readonly -count=1 -timeout 12m -v -run '^Test(MacDesktopOfficial(Login)?|MacDesktopProductionIsolation|MacDesktopIsolationCache|MacDesktopIdentityBoundaries|DesktopTunnel(Boundaries|DownloadPin))$' ./internal/sbx | tee "$RUNNER_TEMP/lee-desktop-test.log"
+          grep -q '^--- PASS: TestMacDesktopProductionIsolation ' "$RUNNER_TEMP/lee-desktop-test.log"
           grep -q '^--- PASS: TestMacDesktopOfficial ' "$RUNNER_TEMP/lee-desktop-test.log"
           for scenario in LocalSOCKS OfficialTLS; do
             grep -Eq "^[[:space:]]*--- PASS: TestMacDesktopOfficial/$scenario " "$RUNNER_TEMP/lee-desktop-test.log"

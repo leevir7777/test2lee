@@ -10,6 +10,7 @@ import (
 
 const sandboxFeaturesPrefix = "sandbox.features."
 const macDesktopIsolationMessage = "当前系统无法同时启用桌面版防护和沙箱网络隔离，已阻止启动。"
+const macIsolationRetry = "隔离检测未完成，已阻止启动。请重新检测。"
 
 // Validate only new selections. A capability change must not remove a
 // previously saved choice, prevent shutdown or stop other tools being added.

@@ -1919,7 +1919,7 @@ function macDesktopRestriction(st) {
   if (st.issue === 'isolation_unavailable') {
     return {label:'隔离不可用',hint:'当前系统无法同时启用桌面版防护和沙箱网络隔离，已阻止启动。'};
   }
-  if (st.unavailable || st.issue === 'inventory_unavailable' || typeof st.package_ready !== 'boolean') {
+  if (st.unavailable || st.issue === 'inventory_unavailable' || st.issue === 'isolation_check_failed' || typeof st.package_ready !== 'boolean') {
     return {label:'检测失败',hint:'检测失败，请重新检测',retry:true};
   }
   if (st.issue === 'signature_invalid' || st.issue === 'publisher_mismatch') {

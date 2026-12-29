@@ -109,6 +109,47 @@ func TestLimaProvisionStageOrdering(t *testing.T) {
 	}
 }
 
+func TestLimaRecoveryRequiresLoadedDedicatedConfig(t *testing.T) {
+	sb := NewSandbox("guest")
+	r := &Runtime{Paths: Paths{Local: t.TempDir(), Roaming: t.TempDir()}, limaService: &Service{}}
+	ports, err := r.Paths.EnsurePorts(sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := NewGuestConfig(sb, ports, limaGateway)
+	cfg.SourceID = "128:93"
+	state := sbxguest.NewState(cfg, "boot", 91)
+	r.guestContextFn = func(_ context.Context, _ *Sandbox, _ string, script string) (string, error) {
+		switch {
+		case strings.Contains(script, "cat "+GuestRuntimeConfigPath):
+			data, err := cfg.JSON()
+			return "source=" + cfg.SourceID + "\n" + string(data), err
+		case strings.Contains(script, "systemctl show --property=MainPID"):
+			return "boot\n91\n" + string(sbxguest.RenderState(state)), nil
+		default:
+			t.Fatal("recovery must only read the configuration and heartbeat")
+			return "", nil
+		}
+	}
+	verify := func() error { return r.verifyGuestRecovery(t.Context(), sb) }
+	if err := verify(); !errors.Is(err, errLimaGuestUpgrade) {
+		t.Fatal("shared network configuration accepted during VM recovery", err)
+	}
+	cfg.DedicatedNetwork = true
+	cfg.SourceID = "128:94"
+	if err := verify(); !errors.Is(err, errGuestConfigReplaced) {
+		t.Fatal("previous agent accepted after publishing the upgrade", err)
+	}
+	state.ConfigSourceID = ""
+	if err := verify(); !errors.Is(err, errLimaGuestUpgrade) {
+		t.Fatal("legacy heartbeat accepted without proof of the loaded configuration", err)
+	}
+	state = sbxguest.NewState(cfg, "boot", 91)
+	if err := verify(); err != nil {
+		t.Fatal("dedicated configuration rejected after restart", err)
+	}
+}
+
 func TestLimaNetworkGate(t *testing.T) {
 	sb := NewSandbox("guest")
 	p := Ports{VMSocks: 30022}

@@ -129,7 +129,7 @@ func checkMacDesktopNetworkPolicy(t *testing.T, cmd *exec.Cmd, allowed int) {
 	baseline.Env, baseline.Dir = cmd.Env, cmd.Dir
 	nested := probePolicy(append([]string{cmd.Path}, inner...)...) == nil
 	t.Logf("Local policy control: single=%t, nested=%t", baseline.Run() == nil, nested)
-	if !nested && macDesktopIsolationAvailable() {
+	if nested != macDesktopIsolationAvailable() {
 		t.Error("preflight and actual isolation disagree")
 	}
 	// Only true(1) is run for these controls. Never alter the app's policy.
@@ -233,15 +233,63 @@ func TestMacDesktopOfficialLogin(t *testing.T) {
 	}
 }
 
-// Native, opt-in CI only. No real sandbox, account or external proxy.
-func TestMacDesktopOfficial(t *testing.T) {
+func TestMacDesktopIsolationCache(t *testing.T) {
+	base := time.Unix(1_700_000_000, 0)
+	for _, initial := range []macIsolationResult{macIsolationTimeout, macIsolationTempDir, macIsolationFailed, macIsolationDenied, macIsolationOK} {
+		t.Run(string(initial), func(t *testing.T) {
+			cache := new(macIsolationCache)
+			current := base
+			now := func() time.Time { return current }
+			first := cache.check(now, func() macIsolationResult {
+				current = current.Add(4 * time.Second)
+				return initial
+			})
+			if first != initial {
+				t.Fatal("incorrect initial verdict")
+			}
+			unexpected := func() macIsolationResult {
+				t.Fatal("duplicate probe")
+				return macIsolationFailed
+			}
+			if cache.check(func() time.Time { return base.Add(time.Second) }, unexpected) != initial {
+				t.Fatal("concurrent request did not share the first verdict")
+			}
+			if initial == macIsolationOK || initial == macIsolationDenied {
+				current = current.Add(59 * time.Second)
+				if cache.check(now, unexpected) != initial {
+					t.Fatal("expired stable verdict too soon")
+				}
+				current = current.Add(time.Second)
+			}
+			if cache.check(now, func() macIsolationResult { return macIsolationTimeout }) != macIsolationTimeout {
+				t.Fatal("stale verdict survived a failed recheck")
+			}
+			if cache.check(now, func() macIsolationResult { return macIsolationOK }) != macIsolationOK {
+				t.Fatal("failed probe prevented a retry")
+			}
+		})
+	}
+}
+
+// Test the actual workbench gate independently. A diagnostic running a signed
+// binary with a full policy cannot make a rejected production launch pass.
+func TestMacDesktopProductionIsolation(t *testing.T) {
 	requireMacDesktopRunner(t)
-	t.Logf("Production nested isolation capability=%t. Exercising the signed app with the full policy in the disposable runner.", macDesktopIsolationAvailable())
-	if !macDesktopIsolationAvailable() {
+	result := macDesktopIsolation()
+	if result == macIsolationDenied {
 		if _, err := (*Server)(nil).installMacDesktop(t.Context(), "", nil); err == nil || err.Error() != macDesktopIsolationMessage {
 			t.Fatal("unavailable isolation did not stop installation early")
 		}
 	}
+	if result != macIsolationOK {
+		t.Fatalf("production launch unavailable: %s", result)
+	}
+}
+
+// Native, opt-in CI only. No real sandbox, account or external proxy.
+func TestMacDesktopOfficial(t *testing.T) {
+	requireMacDesktopRunner(t)
+	t.Logf("Production isolation=%s. Exercising the signed app with the full policy in the disposable runner.", macDesktopIsolation())
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	p := macTestDesktopPaths(t)

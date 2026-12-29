@@ -31,8 +31,12 @@ func macDesktopStatus(stage string) DesktopStatus {
 		local = p.Local
 	}
 	st := auditMacDesktop(context.Background(), macDesktopRoot(local))
-	if !macDesktopIsolationAvailable() {
+	switch macDesktopIsolation() {
+	case macIsolationOK:
+	case macIsolationDenied:
 		st.Ready, st.Issue, st.Error = false, "isolation_unavailable", macDesktopIsolationMessage
+	default:
+		st.Ready, st.Issue, st.Error = false, "isolation_check_failed", macIsolationRetry
 	}
 	return st
 }
@@ -156,8 +160,12 @@ func importMacDesktop(ctx context.Context, source, root string) (DesktopStatus, 
 }
 
 func (s *Server) installMacDesktop(ctx context.Context, id string, log func(string)) (map[string]any, error) {
-	if !macDesktopIsolationAvailable() {
+	switch macDesktopIsolation() {
+	case macIsolationOK:
+	case macIsolationDenied:
 		return nil, errors.New(macDesktopIsolationMessage)
+	default:
+		return nil, errors.New(macIsolationRetry)
 	}
 	if log == nil {
 		log = func(string) {}

@@ -18,25 +18,65 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// A native helper must be able to enter its own sandbox after inheriting
-// Lee's network policy. Test the OS with two inert, local-only commands
-// before downloading an application or creating a user profile. Cache the
-// result only for this Lee process. A successful check does not replace the
-// real launch policy, peer checks or the window and traffic requirements.
-var macDesktopIsolationAvailable = sync.OnceValue(func() bool {
+type macIsolationResult string
+
+const (
+	macIsolationOK      macIsolationResult = "available"
+	macIsolationDenied  macIsolationResult = "policy rejected"
+	macIsolationTimeout macIsolationResult = "timeout"
+	macIsolationTempDir macIsolationResult = "temporary storage unavailable"
+	macIsolationFailed  macIsolationResult = "probe unavailable"
+)
+
+type macIsolationCache struct {
+	mu     sync.Mutex
+	result macIsolationResult
+	until  time.Time
+}
+
+// Concurrent status reads share a single probe. A timeout, interrupted command
+// or temporary disk error must never lock out a later retry or admit a launch.
+func (c *macIsolationCache) check(now func() time.Time, probe func() macIsolationResult) macIsolationResult {
+	requested := now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if requested.Before(c.until) {
+		return c.result
+	}
+	c.result = probe()
+	c.until = now()
+	if c.result == macIsolationOK || c.result == macIsolationDenied {
+		c.until = c.until.Add(time.Minute)
+	}
+	return c.result
+}
+
+var desktopIsolationCache macIsolationCache
+
+func macDesktopIsolation() macIsolationResult {
+	return desktopIsolationCache.check(time.Now, probeMacDesktopIsolation)
+}
+
+func macDesktopIsolationAvailable() bool {
+	return macDesktopIsolation() == macIsolationOK
+}
+
+// Exercise two inert commands before downloading or creating a profile.
+// A successful probe never replaces the real launch policy and peer checks.
+func probeMacDesktopIsolation() macIsolationResult {
 	ctx, stop := context.WithTimeout(context.Background(), 4*time.Second)
 	defer stop()
 	// Identical nested profiles can succeed when the real policies cannot.
 	// Exercise the actual outer policy and an inert, distinct inner policy.
 	root, err := os.MkdirTemp("/private/tmp", "lee-isolation-")
 	if err != nil {
-		return false
+		return macIsolationTempDir
 	}
 	defer os.RemoveAll(root)
 	local := filepath.Join(root, "local")
 	home := macDesktopHome(Paths{Local: local}, "test")
 	if os.MkdirAll(home, 0700) != nil {
-		return false
+		return macIsolationTempDir
 	}
 	args := macDesktopPolicyArgs(local, filepath.Join(root, "roaming"), home, "test", filepath.Join(root, "claude"), 1)
 	args = append(args, macSandboxTool, "-p", macDesktopChildProbe, "/usr/bin/true")
@@ -44,14 +84,29 @@ var macDesktopIsolationAvailable = sync.OnceValue(func() bool {
 	cmd.Dir = home
 	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + home}
 	cmd.WaitDelay = time.Second
-	return cmd.Run() == nil
-})
+	err = cmd.Run()
+	if ctx.Err() != nil {
+		return macIsolationTimeout
+	}
+	if err == nil {
+		return macIsolationOK
+	}
+	var exited *exec.ExitError
+	if errors.As(err, &exited) && exited.Exited() {
+		return macIsolationDenied
+	}
+	return macIsolationFailed
+}
 
 func (s *Service) requireMacDesktopIsolation() error {
-	if macDesktopIsolationAvailable() {
+	switch macDesktopIsolation() {
+	case macIsolationOK:
 		return nil
+	case macIsolationDenied:
+		return errors.New(s.restartMessage(macDesktopIsolationMessage, "This Mac could not apply both app and network isolation. Launch blocked."))
+	default:
+		return errors.New(s.restartMessage(macIsolationRetry, "The isolation check did not finish. Launch blocked. Check again."))
 	}
-	return errors.New(s.restartMessage(macDesktopIsolationMessage, "This Mac could not apply both app and network isolation. Launch blocked."))
 }
 
 // An explicit OS egress boundary is required in addition to the Electron
