@@ -1,9 +1,34 @@
 package sbx
 
 import (
+	"errors"
 	"slices"
 	"testing"
 )
+
+func TestLimaDesktopAvailabilityScopes(t *testing.T) {
+	desktop := []string{"desktop"}
+	for _, tc := range []struct {
+		label              string
+		next, old          []string
+		allow, deny, probe bool
+	}{
+		{"new selection while blocked", desktop, nil, false, true, true},
+		{"adding to terminal", desktop, []string{"terminal"}, false, true, true},
+		{"unrelated addition", []string{"browser"}, desktop, false, false, false},
+		{"keep existing", []string{"desktop", "browser"}, desktop, false, false, false},
+		{"legacy unchanged", nil, nil, false, false, false},
+		{"available", desktop, nil, true, false, true},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			called := false
+			e := checkNewDesktopSelection(tc.next, tc.old, func() bool { called = true; return tc.allow })
+			if (e != nil) != tc.deny || (e != nil && !errors.Is(e, ErrInvalid)) || called != tc.probe {
+				t.Fatal("wrong availability or probe", e, called)
+			}
+		})
+	}
+}
 
 func TestSandboxFeaturesLifecycle(t *testing.T) {
 	svc := newV030Service(t)
@@ -37,17 +62,30 @@ func TestSandboxFeaturesLifecycle(t *testing.T) {
 	}
 	check(old, "terminal", "browser", "desktop")
 	check(sb, "terminal")
-	for _, key := range []string{"desktop", "desktop"} {
-		if _, err := svc.addSandboxFeatures(sb.ID, []string{key}); err != nil {
+	if usesLima && !macDesktopIsolationAvailable() {
+		if _, err := svc.addSandboxFeatures(sb.ID, []string{"desktop"}); !errors.Is(err, ErrInvalid) {
+			t.Fatal("blocked option was accepted", err)
+		}
+		check(sb, "terminal")
+		if _, err := svc.addSandboxFeatures(sb.ID, []string{"browser"}); err != nil {
 			t.Fatal(err)
 		}
-		check(sb, "terminal", "desktop")
+		check(sb, "terminal", "browser")
+		check(clone, "terminal")
+		check(old, "terminal", "browser", "desktop")
+	} else {
+		for _, key := range []string{"desktop", "desktop"} {
+			if _, err := svc.addSandboxFeatures(sb.ID, []string{key}); err != nil {
+				t.Fatal(err)
+			}
+			check(sb, "terminal", "desktop")
+		}
+		if _, err := svc.addSandboxFeatures(sb.ID, []string{"browser"}); err != nil {
+			t.Fatal(err)
+		}
+		check(sb, "terminal", "browser", "desktop")
+		check(clone, "terminal")
 	}
-	if _, err := svc.addSandboxFeatures(sb.ID, []string{"browser"}); err != nil {
-		t.Fatal(err)
-	}
-	check(sb, "terminal", "browser", "desktop")
-	check(clone, "terminal")
 	if err := svc.Store.DeleteSandbox(sb.ID); err != nil {
 		t.Fatal(err)
 	}

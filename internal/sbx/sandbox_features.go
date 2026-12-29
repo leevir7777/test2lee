@@ -9,6 +9,16 @@ import (
 )
 
 const sandboxFeaturesPrefix = "sandbox.features."
+const macDesktopIsolationMessage = "当前系统无法同时启用桌面版防护和沙箱网络隔离，已阻止启动。"
+
+// Validate only new selections. A capability change must not remove a
+// previously saved choice, prevent shutdown or stop other tools being added.
+func checkNewDesktopSelection(requested, existing []string, available func() bool) error {
+	if slices.Contains(requested, "desktop") && !slices.Contains(existing, "desktop") && !available() {
+		return fmt.Errorf("%w: %s", ErrInvalid, macDesktopIsolationMessage)
+	}
+	return nil
+}
 
 type sandboxFeaturesKey struct{}
 
@@ -56,6 +66,9 @@ func (s *Service) addSandboxFeatures(id string, requested []string) ([]string, e
 	defer unlock()
 	old, err := s.sandboxFeatures(sb.ID)
 	if err != nil {
+		return nil, err
+	}
+	if err = checkNewDesktopSelection(extra, old, macDesktopIsolationAvailable); err != nil {
 		return nil, err
 	}
 	next := make([]string, 0, len(featureNames))

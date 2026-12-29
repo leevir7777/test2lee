@@ -186,6 +186,12 @@ func (s *Service) createSandboxRecord(ctx context.Context, sb *Sandbox) error {
 }
 
 func (s *Service) createSandboxRecordFrom(ctx context.Context, sb *Sandbox, sourceID string) error {
+	features, _ := ctx.Value(sandboxFeaturesKey{}).([]string)
+	if sourceID == "" && features != nil {
+		if e := checkNewDesktopSelection(features, nil, macDesktopIsolationAvailable); e != nil {
+			return e
+		}
+	}
 	root, err := s.selectedWSLRoot(ctx)
 	if err != nil {
 		return err
@@ -223,7 +229,7 @@ func (s *Service) createSandboxRecordFrom(ctx context.Context, sb *Sandbox, sour
 		if err := cloneResourceAdmission(ctx, tx, sourceID, sb.ID); err != nil {
 			return err
 		}
-	} else if features, _ := ctx.Value(sandboxFeaturesKey{}).([]string); features != nil {
+	} else if features != nil {
 		if _, err := tx.ExecContext(ctx, "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?)", sandboxFeaturesPrefix+sb.ID, jsonText(features), now()); err != nil {
 			return err
 		}

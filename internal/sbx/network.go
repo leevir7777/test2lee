@@ -91,7 +91,10 @@ func (s *Service) DirMounts(id string) ([]DirMount, error) {
 	if err != nil {
 		return nil, err
 	}
-	mounts := s.loadMounts(sb.ID)
+	mounts, err := s.readMounts(sb.ID)
+	if err != nil {
+		return nil, err
+	}
 	observations := s.loadMountObservations(sb.ID)
 	running, observeErr := s.runtime.preflightRunning(context.Background(), sb)
 	desiredGuests := map[string]bool{}
@@ -142,18 +145,25 @@ func (s *Service) DirMounts(id string) ([]DirMount, error) {
 }
 
 func (s *Service) loadMounts(id string) []DirMount {
+	mounts, _ := s.readMounts(id)
+	return mounts
+}
+
+// The VZ template must not treat a failed read or damaged record as a
+// deliberate request to remove all shares.
+func (s *Service) readMounts(id string) ([]DirMount, error) {
 	raw, err := s.Store.Setting(mountsKey + id)
-	if err != nil || strings.TrimSpace(raw) == "" {
-		return []DirMount{}
+	if err != nil {
+		return nil, err
+	}
+	if raw == "" {
+		return []DirMount{}, nil
 	}
 	var mounts []DirMount
-	if err := json.Unmarshal([]byte(raw), &mounts); err != nil {
-		return []DirMount{}
+	if err := json.Unmarshal([]byte(raw), &mounts); err != nil || mounts == nil {
+		return nil, errors.New("目录映射记录无效，请检查已保存的映射")
 	}
-	if mounts == nil {
-		return []DirMount{}
-	}
-	return mounts
+	return mounts, nil
 }
 
 // normalizeGuestMountPath rejects root/system mount targets. User data may
@@ -165,6 +175,9 @@ func normalizeGuestMountPath(raw string) (string, error) {
 		return "", errors.New("沙箱路径要是绝对路径，例如 /workspace/project")
 	}
 	clean := path.Clean(p)
+	if usesLima && (clean == "/home/leeops" || strings.HasPrefix(clean, "/home/leeops/")) {
+		return "", errors.New("不能将共享目录映射到虚拟机管理账户下")
+	}
 	if clean == "/" || clean == "/workspace" || clean == "/home" || clean == "/tmp" || clean == "/data" {
 		return "", fmt.Errorf("不能把宿主目录挂到 %s，请选它下面的子目录", clean)
 	}
@@ -233,15 +246,16 @@ func (s *Service) setDirMounts(id string, mounts []DirMount, confirm mountConfir
 	if err != nil {
 		return nil, err
 	}
-	running, err := s.runtime.preflightRunning(context.Background(), sb)
-	if err != nil {
-		if usesLima {
-			return nil, fmt.Errorf("未确认虚拟机运行状态，映射未更改：%w", err)
+	var running bool
+	if usesLima {
+		if err := s.runtime.checkLimaMountEdit(context.Background(), sb); err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("未确认 WSL 运行状态，映射未更改：%w", err)
-	}
-	if runtime.GOOS == "darwin" && running {
-		return nil, errors.New("请先停止沙箱，再修改 Mac 共享目录")
+	} else {
+		running, err = s.runtime.preflightRunning(context.Background(), sb)
+		if err != nil {
+			return nil, fmt.Errorf("未确认 WSL 运行状态，映射未更改：%w", err)
+		}
 	}
 	seen := map[string]bool{}
 	clean := make([]DirMount, 0, len(mounts))
@@ -290,9 +304,19 @@ func (s *Service) setDirMounts(id string, mounts []DirMount, confirm mountConfir
 			SourceID:   sourceID,
 		})
 	}
-	oldMounts := s.loadMounts(sb.ID)
+	oldMounts, err := s.readMounts(sb.ID)
+	if err != nil {
+		return nil, err
+	}
 	if confirm != nil {
 		if err := confirm(sb, mounts, oldMounts, clean); err != nil {
+			return nil, err
+		}
+	}
+	if usesLima {
+		// The native confirmation can remain open while a stale instance
+		// resumes. Verify again before writing even the first grant.
+		if err := s.runtime.checkLimaMountEdit(context.Background(), sb); err != nil {
 			return nil, err
 		}
 	}
@@ -348,7 +372,11 @@ func (s *Service) ApplyDirMounts(id string) ([]DirMount, error) {
 	if running, e := s.runtime.preflightRunning(context.Background(), sb); !running || e != nil {
 		return nil, errors.New("沙箱没在运行，先启动再应用映射")
 	}
-	s.applyMountsContext(context.Background(), sb, s.loadMounts(sb.ID))
+	mounts, err := s.readMounts(sb.ID)
+	if err != nil {
+		return nil, err
+	}
+	s.applyMountsContext(context.Background(), sb, mounts)
 	return s.DirMounts(sb.ID)
 }
 

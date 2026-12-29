@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 )
 
@@ -22,7 +21,8 @@ var (
 )
 
 // ShowBrowser only requests activation of an existing window. Never delegate
-// to OpenBrowser, extension updates, CDP, guest startup or profile repair.
+// to OpenBrowser, extension updates, guest startup or profile repair. Darwin
+// uses only the original process's inherited pipe, never a debug port.
 func (s *Service) ShowBrowser(ctx context.Context, id string) error {
 	return s.showBrowser(ctx, id, nil)
 }
@@ -85,9 +85,9 @@ func (s *Service) showBrowser(ctx context.Context, id string, pick *clientWindow
 	if req.Created/1000 != started || req.verify() != nil {
 		return errBrowserShowIdentity
 	}
-	views, err := browserUpdateWindows(req)
-	if err != nil || len(views) == 0 {
-		return errBrowserShowNoWindow
+	activate, err := prepareBrowserShow(ctx, sb, req, pick)
+	if err != nil {
+		return err
 	}
 	// The local selector can change while windows are enumerated. Verify the
 	// original process, launch configuration and active route before showing.
@@ -100,13 +100,7 @@ func (s *Service) showBrowser(ctx context.Context, id string, pick *clientWindow
 	if current, err := s.Paths.LookupPorts(sb.ID); err != nil || current != p || req.verify() != nil {
 		return errBrowserShowChanged
 	}
-	if pick != nil {
-		if sb.ID != pick.box || sb.CreatedAt != pick.created || req.PID != pick.pid || req.Created != pick.born || !slices.Contains(views, pick.view) {
-			return errBrowserShowChanged
-		}
-		views = []browserUpdateWindow{pick.view}
-	}
-	return activateBrowserWindow(ctx, req, views, pick)
+	return activate()
 }
 
 // Native operations are deliberately limited to one verified top-level

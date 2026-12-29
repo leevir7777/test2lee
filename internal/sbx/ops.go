@@ -246,12 +246,15 @@ type SandboxListItem struct {
 	Favorite bool     `json:"favorite"`
 }
 
-// ListWithMeta returns every sandbox with its metadata.
+func (s *Service) limaStartPending(sb *Sandbox) bool {
+	created, ok := s.limaStarting.Load(sb.ID)
+	return ok && created == sb.CreatedAt
+}
+
+// Keep the in-memory observation. Reading the DB again would replace an
+// unknown observation with stale data and enable actions prematurely.
 func (s *Service) ListWithMeta() ([]SandboxListItem, error) {
-	if _, err := s.List(); err != nil {
-		return nil, err
-	}
-	all, err := s.Store.ListSandboxes()
+	all, err := s.List()
 	if err != nil {
 		return nil, err
 	}
@@ -259,6 +262,11 @@ func (s *Service) ListWithMeta() ([]SandboxListItem, error) {
 	for _, sb := range all {
 		m := s.SandboxMeta(sb.ID)
 		view := sandboxView(sb)
+		if s.limaStartPending(sb) {
+			// Display-only. Never save a transient phase to the status column.
+			view.Status = "starting"
+			view.LastError = ""
+		}
 		view.Features, err = s.sandboxFeatures(sb.ID)
 		if err != nil {
 			return nil, err

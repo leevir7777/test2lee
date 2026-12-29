@@ -21,6 +21,7 @@ type Service struct {
 	cliChecks     sync.Map
 	cliWriting    sync.Map
 	limaTerminals sync.Map // clientWindowID -> *limaTerminalSession, private to this workbench
+	limaStarting  sync.Map // sandbox ID -> creation time, only while startLocked owns this instance
 
 	launchDisabled bool // CLI and detached helpers may never start environments.
 	Paths          Paths
@@ -453,6 +454,10 @@ func (s *Service) Start(ctx context.Context, id string, log func(string)) error 
 func (s *Service) startLocked(ctx context.Context, sb *Sandbox, log func(string)) error {
 	if s.launchDisabled {
 		return ErrDesktopRequired
+	}
+	if usesLima {
+		s.limaStarting.Store(sb.ID, sb.CreatedAt)
+		defer s.limaStarting.CompareAndDelete(sb.ID, sb.CreatedAt)
 	}
 	release, err := s.lockGuestMembership(ctx)
 	if err != nil {
@@ -1184,14 +1189,23 @@ func (s *Service) listContext(ctx context.Context, requireObservation bool) ([]*
 		return list, err
 	}
 	observe := s.runtime.runningSnapshotContext(ctx)
+	lima := usesLima && s.runtime.limaService != nil
 	for _, sb := range list {
-		// A manually opened WSL shell is insufficient to recover a managed sandbox.
-		if sb.Status != StatusRunning && (sb.Status != StatusStopped || !s.runtime.holdSessionOwned(sb)) {
+		// Query the Lima inventory once for the list. Checking the WSL hold
+		// on each stopped VM would instead spawn limactl once per sandbox.
+		// Recovery still verifies ownership, guestd and the proxy under lock.
+		if sb.Status != StatusRunning && (sb.Status != StatusStopped || (!lima && !s.runtime.holdSessionOwned(sb))) {
+			continue
+		}
+		if lima && s.limaStartPending(sb) && !requireObservation {
 			continue
 		}
 		up, err := observe(sb.DistroName())
 		if err != nil {
 			if requireObservation {
+				if lima {
+					return nil, fmt.Errorf("未能确认虚拟机运行状态：%w", err)
+				}
 				return nil, fmt.Errorf("未能确认 WSL 运行状态：%w", err)
 			}
 			sb.Status = StatusUnknown
@@ -1201,6 +1215,9 @@ func (s *Service) listContext(ctx context.Context, requireObservation bool) ([]*
 			continue
 		}
 		if err := s.reconcileObservedStatusContext(ctx, sb, up); err != nil && requireObservation {
+			if lima {
+				return nil, fmt.Errorf("未能复核虚拟机运行状态：%w", err)
+			}
 			return nil, fmt.Errorf("未能复核 WSL 运行状态：%w", err)
 		}
 	}
@@ -1233,6 +1250,12 @@ func (s *Service) reconcileObservedStatusContext(ctx context.Context, sb *Sandbo
 		if err := s.runtime.verifyGuestRecovery(ctx, sb); err != nil {
 			sb.Status = StatusUnknown
 			return err
+		}
+		if usesLima && s.runtime.limaService != nil {
+			if err := s.verifyLimaResumption(ctx, sb, p); err != nil {
+				sb.Status = StatusUnknown
+				return err
+			}
 		}
 		if !s.runtime.holdSessionOwned(sb) || !s.proxyIdentityMatches(p, sb, s.kernel(sb)) {
 			sb.Status = StatusUnknown

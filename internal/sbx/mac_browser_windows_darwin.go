@@ -111,6 +111,64 @@ func (s *Service) macBrowserWindows(ctx context.Context, sb *Sandbox) []clientWi
 	return out
 }
 
+// showBrowser already holds browserMu, the sandbox operation lock and the
+// profile lock, in that order. Never re-enter controlMacBrowserWindow here.
+// Select before the final route check, then revalidate the exact process,
+// inherited pipe, window and tab set in macWindowAction after it.
+func prepareBrowserShow(ctx context.Context, sb *Sandbox, req browserLocaleRequest, pick *clientWindowID) (func() error, error) {
+	c := req.control()
+	if c == nil || !c.ready.Load() {
+		return nil, errBrowserShowIdentity
+	}
+	scan, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	windows, err := c.macWindowList(scan)
+	if err != nil {
+		return nil, errBrowserShowChanged
+	}
+	id, err := selectMacBrowserWindow(sb, req, windows, pick)
+	if err != nil {
+		return nil, err
+	}
+	return func() error {
+		if req.control() != c || !c.ready.Load() {
+			return errBrowserShowChanged
+		}
+		action, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		return c.macWindowAction(action, sb, id, false)
+	}, nil
+}
+
+func selectMacBrowserWindow(sb *Sandbox, req browserLocaleRequest, windows []macBrowserWindow, pick *clientWindowID) (clientWindowID, error) {
+	var fallback clientWindowID
+	for _, window := range windows {
+		if window.id == 0 || len(window.tabs) == 0 {
+			continue
+		}
+		id := window.identity(sb, req)
+		if pick != nil {
+			if id == *pick {
+				return id, nil
+			}
+			continue
+		}
+		if window.state != "minimized" {
+			return id, nil
+		}
+		if fallback.box == "" {
+			fallback = id
+		}
+	}
+	if pick != nil {
+		return clientWindowID{}, errBrowserShowChanged
+	}
+	if fallback.box == "" {
+		return clientWindowID{}, errBrowserShowNoWindow
+	}
+	return fallback, nil
+}
+
 func (s *Service) controlMacBrowserWindow(ctx context.Context, id clientWindowID, closing bool) error {
 	if !s.browserMu.TryLock() {
 		return ErrSandboxOpBusy
@@ -189,7 +247,26 @@ func (c *browserControl) macWindowAction(ctx context.Context, sb *Sandbox, id cl
 		if !w.call(ctx, "", "Target.activateTarget", map[string]any{"targetId": v.tabs[0]}, &struct{}{}) {
 			return errClientWindowChanged
 		}
-		return nil
+		// A reply only acknowledges the request. AppKit may still be
+		// unminimizing or unhiding the app. Never issue a second activation.
+		end := time.Now().Add(2 * time.Second)
+		for {
+			now, state := macWindowForTarget(ctx, &w, v.tabs[0])
+			if now != v.id || c.req.control() != c {
+				return errClientWindowChanged
+			}
+			if state != "" && state != "minimized" && !macBrowserHidden(c.req.PID, false) {
+				return nil
+			}
+			if time.Now().After(end) {
+				return errBrowserShowRestore
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(60 * time.Millisecond):
+			}
+		}
 	}
 	return errClientWindowChanged
 }

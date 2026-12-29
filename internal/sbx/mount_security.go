@@ -44,7 +44,7 @@ func (s *Service) authorizeExplicitMountSource(sandboxID, host string) (string, 
 	if err != nil {
 		return "", nil, err
 	}
-	if g.SandboxID != sandboxID || g.ID == "" || !strings.EqualFold(g.RealRoot, real) {
+	if g.SandboxID != sandboxID || g.ID == "" || !strings.EqualFold(g.RealRoot, real) || usesLima && g.RealRoot != real {
 		return "", nil, fmt.Errorf("%w: 目录授权不匹配", ErrInvalid)
 	}
 	return real, g, nil
@@ -88,7 +88,8 @@ func (s *Service) verifiedMountSource(sandboxID string, m DirMount) (string, err
 	if err != nil {
 		return "", err
 	}
-	if m.GrantID == "" || !strings.EqualFold(m.RealSource, real) || m.SourceID != "" && id != m.SourceID {
+	if m.GrantID == "" || !strings.EqualFold(m.RealSource, real) || m.SourceID != "" && id != m.SourceID ||
+		usesLima && !limaSourceMatches(m, real, id) {
 		return "", fmt.Errorf("%w: 宿主目录身份已变化，请确认后重新保存映射", ErrInvalid)
 	}
 	grants, err := s.loadMountGrants(sandboxID)
@@ -96,6 +97,9 @@ func (s *Service) verifiedMountSource(sandboxID string, m DirMount) (string, err
 		return "", err
 	}
 	for _, g := range grants {
+		if usesLima && g.RealRoot != real {
+			continue
+		}
 		if g.ID == m.GrantID && g.SandboxID == sandboxID && filepath.IsAbs(g.RealRoot) && filepath.Dir(g.RealRoot) != g.RealRoot && pathWithin(g.RealRoot, real) {
 			return real, nil
 		}

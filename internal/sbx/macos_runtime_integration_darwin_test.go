@@ -254,6 +254,12 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 				t.Error(err)
 			}
 		}()
+		// startLima intentionally leaves the database status untouched. This
+		// simulates a workbench crash before StatusRunning was persisted.
+		saved, err := s.Store.Setting(mountsKey + sb.ID)
+		if err != nil || saved == "" {
+			t.Fatal("missing mapping record")
+		}
 		for i := 1; i <= 2; i++ {
 			t.Logf("Starting VZ instance for boot %d", i)
 			bootCtx, cancelBoot := context.WithTimeout(ctx, 7*time.Minute)
@@ -271,6 +277,31 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 				return err
 			}); err != nil {
 				t.Fatal(err)
+			}
+			if cached, err := s.Store.GetSandbox(sb.ID); err != nil || cached.Status != StatusStopped {
+				t.Fatal("test requires a stale stopped database row")
+			}
+			if _, err := s.SetDirMounts(sb.ID, nil); err == nil {
+				t.Fatal("accepted revocation while VZ was still sharing directories")
+			}
+			if current, err := s.Store.Setting(mountsKey + sb.ID); err != nil || current != saved {
+				t.Fatal("refused edit changed the existing mappings")
+			}
+			if i == 1 {
+				current, err := s.readMounts(sb.ID)
+				if err != nil || len(current) != 2 || !current[0].ReadOnly {
+					t.Fatal("missing read-only share")
+				}
+				if _, err := s.guestMount(bootCtx, sb, current[0], "remove"); err != nil {
+					t.Fatal("unable to detach the temporary guest bind", err)
+				}
+				if mounted, err := s.guestMount(bootCtx, sb, current[0], "check"); err != nil || mounted {
+					t.Fatal("detached bind still reported mounted", err)
+				}
+				if err := s.verifyLimaMounts(bootCtx, sb); err != nil {
+					t.Fatal("unable to recover the detached guest bind", err)
+				}
+				t.Log("Refused live edit with stale state and restored a detached read-only bind")
 			}
 			hostKey, err := r.hostKeyContext(bootCtx, sb)
 			if err != nil || strings.TrimSpace(hostKey) == "" {
@@ -306,6 +337,9 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 			closeSSH()
 			if sshErr != nil || strings.TrimSpace(string(user)) != "workspace" {
 				t.Fatal("SSH alias with pinned host key and managed workspace key failed", sshErr)
+			}
+			if e := s.verifyLimaResumption(bootCtx, sb, ports); e != nil {
+				t.Fatal("ready VM did not pass independent recovery checks", e)
 			}
 			check := `set -eu
 systemctl is-active --quiet lee-sandbox-guestd.service
@@ -372,6 +406,27 @@ case "$rc" in 7|28|52|56) ;; *) exit 1 ;; esac`, limaGateway, target.Addr().(*ne
 			cancelBoot()
 			if err := r.stopLima(sb); err != nil {
 				t.Fatal(err)
+			}
+			if err := r.checkLimaMountEdit(ctx, sb); err != nil {
+				t.Fatal("verified stopped VM must allow mount edits", err)
+			}
+			if i == 1 {
+				original := ro + ".original"
+				if err := os.Rename(ro, original); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(ro, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.refreshLimaMounts(sb, false); err == nil {
+					t.Fatal("accepted a replacement folder with the same path")
+				}
+				if err := os.Remove(ro); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Rename(original, ro); err != nil {
+					t.Fatal(err)
+				}
 			}
 			t.Logf("boot %d, guestd, SSH, HTTP proxy and VirtioFS read/write permissions verified", i)
 		}

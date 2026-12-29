@@ -63,6 +63,11 @@ func (s *Service) controlWindow(ctx context.Context, id clientWindowID, closing 
 	if id.kind != "desktop" {
 		return errClientWindowChanged
 	}
+	if !closing {
+		if e := s.requireMacDesktopIsolation(); e != nil {
+			return e
+		}
+	}
 	unlock, e := s.acquireSandboxOpLock(id.box, "client-window", "")
 	if e != nil {
 		return e

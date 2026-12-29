@@ -47,7 +47,12 @@ var macDesktopIsolationAvailable = sync.OnceValue(func() bool {
 	return cmd.Run() == nil
 })
 
-const macDesktopIsolationMessage = "当前系统无法同时启用桌面版防护和沙箱网络隔离，已阻止启动。"
+func (s *Service) requireMacDesktopIsolation() error {
+	if macDesktopIsolationAvailable() {
+		return nil
+	}
+	return errors.New(s.restartMessage(macDesktopIsolationMessage, "This Mac could not apply both app and network isolation. Launch blocked."))
+}
 
 // An explicit OS egress boundary is required in addition to the Electron
 // flag and HTTP environment. In particular a component ignoring those proxy
@@ -273,6 +278,9 @@ func startMacDesktop(ctx context.Context, cmd *exec.Cmd, profile, exe string) (m
 }
 
 func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log func(string)) (func() error, error) {
+	if e := s.requireMacDesktopIsolation(); e != nil {
+		return nil, e
+	}
 	id := original.ID
 	unlock, e := s.acquireSandboxOpLock(id, "claude-desktop", "")
 	if e != nil {
@@ -319,9 +327,6 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 		return nil, e
 	} else if target != nil {
 		return nil, s.desktopRouteError(errDesktopOwnerActive)
-	}
-	if !macDesktopIsolationAvailable() {
-		return nil, errors.New(s.restartMessage(macDesktopIsolationMessage, "This Mac could not apply both app and network isolation. Launch blocked."))
 	}
 	st := auditMacDesktop(ctx, macDesktopRoot(s.Paths.Local))
 	if !st.packageReady() {

@@ -8,6 +8,7 @@ import (
 )
 
 func macDesktopStatus(string) DesktopStatus { return DesktopStatus{} }
+func macDesktopIsolationAvailable() bool    { return true }
 func (*Server) installMacDesktop(context.Context, string, func(string)) (map[string]any, error) {
 	return nil, errors.ErrUnsupported
 }

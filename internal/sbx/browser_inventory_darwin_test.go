@@ -130,7 +130,7 @@ func requireBrowserScreens(t *testing.T, req browserLocaleRequest, want int) {
 func checkMacBundledLaunch(t *testing.T, visible bool) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	r34must(t, err)
-	p := Paths{Local: filepath.Join(root, "Lee Private")}
+	p := Paths{Local: filepath.Join(root, "Lee Private"), Roaming: filepath.Join(root, "Config")}
 	e, err := FindEngine(p)
 	r34must(t, err)
 	if e.Name != macBundledProvider || e.Exe != bundledChromiumPath() {
@@ -143,7 +143,8 @@ func checkMacBundledLaunch(t *testing.T, visible bool) {
 	if mismatch == nil {
 		t.Fatal("bad browser hash permitted a silent fallback")
 	}
-	sb := &Sandbox{ID: "mac-smoke", Locale: "en_US.UTF-8", Timezone: "America/New_York"}
+	sb := NewSandbox("mac-smoke")
+	sb.Locale, sb.Timezone = "en_US.UTF-8", "America/New_York"
 	dir := p.BrowserDir(sb.ID)
 	proxy, err := net.Listen("tcp4", "127.0.0.1:0")
 	r34must(t, err)
@@ -158,9 +159,7 @@ func checkMacBundledLaunch(t *testing.T, visible bool) {
 			go macBrowserRoute(conn, served)
 		}
 	}()
-	debug, err := FreePort()
-	r34must(t, err)
-	ports := Ports{Debug: debug, BrowserSocks: proxy.Addr().(*net.TCPAddr).Port}
+	s, ports := startBrowserShowRoute(t, p, sb, proxy.Addr().(*net.TCPAddr).Port)
 	args, err := WriteFingerprint(p, sb, ports, e, nil)
 	r34must(t, err)
 	profile := browserProfileDir(p, sb.ID)
@@ -180,7 +179,7 @@ func checkMacBundledLaunch(t *testing.T, visible bool) {
 	session, req := app.control.session, app.control.req
 	defer finishBrowserCheck(app, req, session)
 	r34must(t, req.verify())
-	if !req.ownsPipe() || req.Want.ProfileDir != profile || req.Want.ProxyURL != "socks5://"+proxy.Addr().String() {
+	if !req.ownsPipe() || req.Want.ProfileDir != profile || req.Want.ProxyURL != fmt.Sprintf("socks5://127.0.0.1:%d", ports.BrowserSocks) {
 		t.Fatal("browser binding mismatch")
 	}
 	select {
@@ -206,9 +205,10 @@ func checkMacBundledLaunch(t *testing.T, visible bool) {
 			if visible {
 				requireBrowserScreens(t, req, 2)
 			}
-			checkMacBrowserWindows(t, p, sb, ports, app.control)
+			checkMacBrowserWindows(t, s, sb, app.control)
 			if visible {
 				requireBrowserScreens(t, req, 1)
+				checkMacBrowserRestore(t, s, sb, app.control)
 			}
 			t.Logf("Verified bundled Chromium %s, enforced profile, private pipe, local SOCKS navigation and two windows", e.Version)
 			return

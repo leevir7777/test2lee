@@ -1,4 +1,7 @@
 {
+  "启动中": "Starting",
+  "桌面版 · ": "Desktop · ",
+  "可先选择终端或浏览器，之后再添加功能。": "Start with a terminal or browser. You can add more tools later.",
   "隔离不可用": "Isolation unavailable",
   "当前系统无法同时启用桌面版防护和沙箱网络隔离，已阻止启动。": "This Mac could not apply both app and network isolation. Launch blocked.",
   "当前 Mac 环境不提供 Apple 虚拟化，无法启动 Linux 虚拟机。": "Apple virtualization is unavailable on this Mac. The Linux VM cannot start.",

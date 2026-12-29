@@ -392,6 +392,11 @@ func (s *Server) buildHandler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"recovery_required": false})
 	})
 	mux.HandleFunc("GET /api/desktop/status", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if svc, ok := s.backend.(*Service); usesLima && ok {
+			writeJSON(w, http.StatusOK, svc.ClaudeDesktopStatus().publicDesktopStatus())
+			return
+		}
 		writeJSON(w, http.StatusOK, ClaudeDesktopStatus().publicDesktopStatus())
 	})
 	mux.HandleFunc("GET /api/sandboxes", s.listSandboxes)
@@ -894,6 +899,10 @@ func (s *Server) createSandbox(w http.ResponseWriter, r *http.Request) {
 	if req.Features != nil {
 		fs, err := normalizeFeatures(req.Features)
 		if err != nil {
+			adminErr(w, err)
+			return
+		}
+		if err = checkNewDesktopSelection(fs, nil, macDesktopIsolationAvailable); err != nil {
 			adminErr(w, err)
 			return
 		}

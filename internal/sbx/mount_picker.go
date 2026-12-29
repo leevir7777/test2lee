@@ -34,8 +34,8 @@ func (s *Server) pickMountDirectory(w http.ResponseWriter, r *http.Request, id s
 		adminErr(w, err)
 		return
 	}
-	if sb.Status != StatusStopped {
-		writeError(w, http.StatusConflict, "请先停止沙箱，再修改 Mac 共享目录")
+	if err := svc.runtime.checkLimaMountEdit(r.Context(), sb); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
 	if r.Context().Err() != nil || s.workbenchExiting.Load() || !s.dialogBusy.CompareAndSwap(false, true) {
@@ -53,7 +53,7 @@ func (s *Server) pickMountDirectory(w http.ResponseWriter, r *http.Request, id s
 		return
 	}
 	current, err := svc.lookupSandbox(id)
-	if err != nil || current.ID != sb.ID || current.CreatedAt != sb.CreatedAt || current.Status != StatusStopped {
+	if err != nil || current.ID != sb.ID || current.CreatedAt != sb.CreatedAt || svc.runtime.checkLimaMountEdit(r.Context(), current) != nil {
 		writeError(w, http.StatusConflict, "沙箱状态已变化，请重新选择")
 		return
 	}

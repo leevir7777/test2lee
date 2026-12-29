@@ -172,6 +172,9 @@ func (s *Service) guestMount(ctx context.Context, sb *Sandbox, m DirMount, op st
 	defer cancel()
 	var tag string
 	if usesLima {
+		if _, err := s.runtime.limaPlacement(sb); err != nil {
+			return false, err
+		}
 		tag = limaMountTag(source, src)
 	}
 	script := guestMountScriptTagged(op, src, target, m.ReadOnly, tag)
@@ -189,6 +192,11 @@ func (s *Service) guestMount(ctx context.Context, sb *Sandbox, m DirMount, op st
 		return false, nil
 	}
 	if op != "remove" && out == "mounted" {
+		if usesLima {
+			if _, err := s.verifiedMountSource(sb.ID, m); err != nil {
+				return false, err
+			}
+		}
 		return true, nil
 	}
 	return false, fmt.Errorf("映射 %s 未能复核", target)

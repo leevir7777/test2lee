@@ -45,7 +45,7 @@ const state = {
   selectedId: null, // 当前选中的沙箱：侧栏/卡片/顶栏/底栏都跟着它联动
 };
 
-const STATUS_LABEL = { creating: '创建中', running: '运行中', stopped: '已停止', error: '出错', unknown: '状态未知' };
+const STATUS_LABEL = { creating: '创建中', starting: '启动中', running: '运行中', stopped: '已停止', error: '出错', unknown: '状态未知' };
 const POLL_MS = 3000;
 const SETUP_SOURCE = { env: '环境变量', data: '数据目录', bundled: '程序目录' };
 const PAGE_TITLES = { sandboxes: '默认工作区', egresses: '出口', setup: '设置' };
@@ -790,6 +790,7 @@ function cardClaudeButtons(sb) {
       return runDetailAction(sb.id, action, action === 'claude-code' ? '/workspace' : undefined, undefined, true);
     }, {title});
     button.disabled = sb.status !== 'running' || state.busy.has(sb.id) || detailActionsPending.has(sb.id);
+    if (globalThis.leeOnMac && feature === 'desktop') bindDesktopLaunch(button);
     buttons.push(button);
   };
   add('desktop', 'desktop', state.clients?.desktop(sb.id) ? '唤醒 Claude Desktop' : 'Claude 桌面版', 'claude', '使用此沙箱的代理和语言打开已签名的 Claude Desktop');
@@ -806,7 +807,7 @@ function renderSandboxes() {
   $('sandbox-count').textContent = items.length ? `${items.length} 个` : '';
   for (const sb of items) {
     const isRunning = sb.status === 'running';
-    const isBusy = state.busy.has(sb.id) || detailActionsPending.has(sb.id);
+    const isBusy = sb.status === 'starting' || state.busy.has(sb.id) || detailActionsPending.has(sb.id);
     const actions = el('div', { class: 'sandbox-actions' });
 
     const playBtn = isRunning
@@ -834,7 +835,7 @@ function renderSandboxes() {
     detailBtn.disabled = isBusy;
 
     actions.append(playBtn);
-    if (!isRunning && sb.status !== 'creating') {
+    if (!isRunning && sb.status !== 'creating' && sb.status !== 'starting') {
       const cleanup = cardButton('关闭残留进程', 'stop', () => runAction(sb, 'stop'), { title: (globalThis.leeOnMac ? '关闭浏览器、桌面版、终端和虚拟机，保留文件' : '关闭此沙箱的浏览器、Claude Desktop、终端和 WSL，保留文件') });
       cleanup.disabled = isBusy;
       actions.append(cleanup);
@@ -1507,7 +1508,7 @@ async function runAction(sb, action, generation = '') {
       retry.hidden = false;
       retry.onclick = () => {
         const latest = state.sandboxes.find(item => item.id === sb.id);
-        if (!current() || !latest || latest.status === 'creating' || state.busy.has(sb.id) || detailActionsPending.has(sb.id)) return;
+        if (!current() || !latest || latest.status === 'creating' || latest.status === 'starting' || state.busy.has(sb.id) || detailActionsPending.has(sb.id)) return;
         return runAction(latest, 'stop');
       };
     }
@@ -1701,10 +1702,10 @@ function renderEnvironment() {
   const sing = envItem('sing_box');
   const guest = envItem('guest_agent');
   const desktop = state.desktopStatus;
-  const desktopDone = !!desktop?.package_ready;
-  const desktopBlocked = globalThis.leeOnMac && desktop?.issue === 'isolation_unavailable';
-  const desktopFailed = state.transfer?.key === 'desktop' && state.transfer.error;
-  renderDownloadRoute(rootfs?.present && engine?.present && desktopDone);
+  const desktopBlocked = macDesktopRestriction(desktop);
+  const desktopDone = !desktopBlocked && !!desktop?.package_ready;
+  const desktopFailed = !desktopBlocked && state.transfer?.key === 'desktop' && state.transfer.error;
+  renderDownloadRoute(rootfs?.present && engine?.present && (desktopDone || !!desktopBlocked));
 
   const restartPending = !!env.restart_pending;
   const wslFailed = env.wsl_phase === 'failed';
@@ -1786,9 +1787,9 @@ function renderEnvironment() {
       title: 'Claude 桌面版',
       done: desktopDone,
       state: desktopDone ? 'ok' : desktopFailed ? 'error' : 'idle',
-      status: desktopBlocked ? '隔离不可用' : desktopDone ? '已就绪' : '可选',
+      status: desktopBlocked?.label || (desktopDone ? '已就绪' : '可选'),
       desc: desktopPackageHint(desktop),
-      action: desktopBlocked ? null : desktop?.unavailable
+      action: desktopBlocked && !desktopBlocked.retry ? null : desktop?.unavailable || desktopBlocked?.retry
         ? {label:'重新检测', onClick:loadDesktopComponent}
         : {label: desktopDone ? '已完成' : desktopFailed ? '重试安装' : '安装指定版',
            endpoint: '/api/setup/desktop/download', disabled: desktopDone || !desktop?.package_version},
@@ -1827,6 +1828,7 @@ function renderEnvironment() {
     $('env-restart').hidden = true;
     $('env-optional').querySelector('summary').textContent = '内置浏览器和 Claude 桌面版';
     const macStep = (key, patch) => Object.assign(steps.find(step => step.key === key), patch);
+    if (desktopBlocked) macStep('sandbox', {desc:'可先选择终端或浏览器，之后再添加功能。'});
     macStep('egress', {desc:'每个沙箱使用所选的出口线路。'});
     macStep('wsl', {title:'Lima', action:null, status:wslDone ? '已就绪' : '未就绪',
       desc:wslDone ? '每个沙箱使用独立的 Linux 虚拟机。' : wsl.message || env.wsl_last_error || '请核对 Lima 与内置组件。'});
@@ -1875,11 +1877,62 @@ function renderEnvironment() {
 
 function desktopPackageHint(st) {
   if (!st) return '正在检测本机版本…';
-  if (globalThis.leeOnMac && st.issue === 'isolation_unavailable') return '当前系统无法同时启用桌面版防护和沙箱网络隔离，已阻止启动。';
+  const blocked = macDesktopRestriction(st);
+  if (blocked) return blocked.hint;
   if (!st.package_version) return '检测失败，请重新检测';
   if (st.package_ready) return st.package_version + ' · ' + '已验证 Anthropic 签名和版本资源';
   const size = st.package_size ? ' · ' + fmtBytes(st.package_size) : '';
   return '指定版 ' + st.package_version + size + ' · ' + '安装到 Lee 专用目录，保留本机客户端和数据。';
+}
+
+// Feature selections are persisted independently of host capabilities.
+// An older sandbox or a live window must never substitute for a current check.
+function macDesktopRestriction(st) {
+  if (!globalThis.leeOnMac) return null;
+  if (!st) return {label:'检测中…',hint:'正在检测本机版本…'};
+  if (st.issue === 'isolation_unavailable') {
+    return {label:'隔离不可用',hint:'当前系统无法同时启用桌面版防护和沙箱网络隔离，已阻止启动。'};
+  }
+  if (st.unavailable || st.issue === 'inventory_unavailable' || typeof st.package_ready !== 'boolean') {
+    return {label:'检测失败',hint:'检测失败，请重新检测',retry:true};
+  }
+  if (st.issue === 'signature_invalid' || st.issue === 'publisher_mismatch') {
+    return {label:'暂不可用',hint:'签名未通过验证',retry:true};
+  }
+  if (st.issue === 'version_mismatch' || st.issue === 'unsupported_version') {
+    return {label:'暂不可用',hint:'本机版本与沙箱不兼容',retry:true};
+  }
+  if ((st.issue && st.issue !== 'not_installed') || (st.installed && !st.package_ready) ||
+      (st.package_ready && (st.ready === false || st.signature_valid === false))) {
+    return {label:'暂不可用',hint:'客户端文件不完整或未通过验证',retry:true};
+  }
+  return null;
+}
+
+function bindDesktopStatus(node, paint) {
+  node.setAttribute?.('data-lee-desktop-control', '');
+  node.leeDesktopPaint = paint;
+  paint(macDesktopRestriction(state.desktopStatus));
+}
+
+function bindDesktopLaunch(button) {
+  const label = button.querySelector?.('span') || button;
+  const {disabled, title} = button;
+  const normal = label.textContent;
+  bindDesktopStatus(button, blocked => {
+    button.disabled = !!disabled || !!blocked;
+    button.title = blocked?.hint || title || '';
+    label.textContent = blocked ? '桌面版 · ' + blocked.label : normal;
+  });
+}
+
+function rememberDesktopStatus(st) {
+  state.desktopStatus = st;
+  const blocked = macDesktopRestriction(st);
+  if ((st.package_ready || blocked) && state.transfer?.key === 'desktop' && state.transfer.error) state.transfer = null;
+  if (!globalThis.leeOnMac) return;
+  for (const node of document.querySelectorAll?.('[data-lee-desktop-control]') || []) node.leeDesktopPaint?.(blocked);
+  if (state.tab === 'setup') renderEnvironment();
 }
 
 function desktopInstallError(message, st) {
@@ -1895,11 +1948,12 @@ function readDesktopStatus() {
   if (state.desktopChecking) return state.desktopChecking;
   const pending = getJSON('/api/desktop/status').then(st => {
     if (!st?.package_version || typeof st.package_ready !== 'boolean') throw new Error('检测失败，请重新检测');
-    if (state.desktopChecking === pending) {
-      state.desktopStatus = st;
-      if (st.package_ready && state.transfer?.key === 'desktop' && state.transfer.error) state.transfer = null;
-    }
+    if (state.desktopChecking === pending) rememberDesktopStatus(st);
+    else if (globalThis.leeOnMac) return state.desktopStatus;
     return st;
+  }).catch(err => {
+    if (globalThis.leeOnMac && state.desktopChecking === pending) rememberDesktopStatus({unavailable:true});
+    throw err;
   }).finally(() => {
     if (state.desktopChecking === pending) state.desktopChecking = null;
   });
@@ -1912,7 +1966,7 @@ async function loadDesktopComponent() {
   try {
     await readDesktopStatus();
   } catch {
-    state.desktopStatus = { unavailable: true };
+    if (!globalThis.leeOnMac) state.desktopStatus = { unavailable: true };
   } finally {
     renderEnvironment();
   }
@@ -1929,11 +1983,12 @@ function renderComponents() {
   const items = (state.setup && state.setup.items) || [];
   const pathOf = (key) => (items.find((it) => it.key === key) || {}).path || '';
   const desktop = state.desktopStatus;
+  const restriction = macDesktopRestriction(desktop);
   const desktopName = desktop?.version ? `Claude Desktop ${desktop.version}` : 'Claude Desktop';
   let desktopCheck = '正在检测本机版本…';
   if (desktop) {
     if (desktop.unavailable) desktopCheck = '检测失败，请重新检测';
-    else if (globalThis.leeOnMac && desktop.issue === 'isolation_unavailable') desktopCheck = '隔离不可用';
+    else if (restriction) desktopCheck = restriction.label;
     else if (desktop.issue === 'inventory_unavailable') desktopCheck = '无法读取当前用户的安装信息，请重新检测';
     else if (desktop.issue === 'official_files' || desktop.issue === 'upgrade_incomplete') desktopCheck = '客户端文件不完整或未通过验证';
     else if (desktop.issue === 'version_mismatch' || desktop.issue === 'unsupported_version') desktopCheck = '本机版本与沙箱不兼容';
@@ -1943,7 +1998,7 @@ function renderComponents() {
     else desktopCheck = '版本资源未通过验证';
   }
   const rows = [
-    ['Claude 桌面版', desktopName, desktopCheck, '每个沙箱使用独立配置。'],
+    ['Claude 桌面版', desktopName, desktopCheck, restriction?.hint || '每个沙箱使用独立配置。'],
     ['Claude Code', '沙箱内 CLI', '启动沙箱时写入设置', '~/.claude/settings.json 与 /workspace/.claude/settings.json（0600，workspace 所有）'],
     ['配套组件', 'sing-box + Guest Agent', pathOf('sing_box') || '未检测到', '宿主代理内核与沙箱内 guestd；缺失会在上方向导标出'],
     ['指纹浏览器', `ungoogled-chromium ${env.engine_version || ''}`.trim(), pathOf('browser_engine') || '未检测到', '每个沙箱独立指纹档案，出口 IP 每次打开时实测'],
@@ -1959,7 +2014,7 @@ function renderComponents() {
     el('strong', { class: 'component-name', text: name }),
     el('span', { class: 'component-path', text: path, title: path }),
     el('span', { class: 'component-hint muted small', text: hint }),
-    kind === 'Claude 桌面版' && desktop?.package_version && !desktop.package_ready && desktop.issue !== 'isolation_unavailable'
+    kind === 'Claude 桌面版' && desktop?.package_version && !desktop.package_ready && !restriction
       ? el('button', {type:'button', class:'btn btn-small', text:'安装指定版' + ' ' + desktop.package_version + '…',
           onclick: () => {
             $('env-optional').open = true;
@@ -2033,16 +2088,23 @@ function renderTransfer(t = state.transfer, target) {
 }
 
 async function downloadDesktop(route, onProgress, onLog) {
-  const st = state.desktopStatus;
+  const st = globalThis.leeOnMac ? await readDesktopStatus() : state.desktopStatus;
+  const blocked = macDesktopRestriction(st);
+  if (blocked) throw new Error(blocked.hint);
+  if (globalThis.leeOnMac && st.package_ready) return {desktop:st};
   try {
     const result = await postStream('/api/setup/desktop/download', {egress_id:route}, onLog, onProgress);
     const installed = result.desktop;
+    if (globalThis.leeOnMac && installed && macDesktopRestriction(installed)) {
+      state.desktopChecking = null;
+      rememberDesktopStatus(installed);
+      throw new Error(desktopPackageHint(installed));
+    }
     if (installed?.package_ready !== true || installed.ready !== true || installed.package_version !== st.package_version) {
       throw new Error('指定版未通过验证，无法继续。');
     }
     state.desktopChecking = null;
-    state.desktopStatus = installed;
-    if (state.transfer?.key === 'desktop' && state.transfer.error) state.transfer = null;
+    rememberDesktopStatus(installed);
     return result;
   } catch (err) {
     throw new Error(desktopInstallError(err.message, st));
@@ -2051,6 +2113,8 @@ async function downloadDesktop(route, onProgress, onLog) {
 
 async function runEnvInstall(key, endpoint, label) {
   if (state.envBusy) return;
+  const blocked = key === 'desktop' && macDesktopRestriction(state.desktopStatus);
+  if (blocked) return toast(blocked.hint, true);
   const download = endpoint.endsWith('/download');
   const select = $('env-route-select');
   const route = download ? select.value : '';
@@ -2362,12 +2426,17 @@ function drawTools(id, sb) {
   const choices = $(id+'-choices');
   choices.replaceChildren(...sandboxTools.map(tool => {
     const active = !!sb && hasFeature(sb, tool.key);
-    const blocked = globalThis.leeOnMac && tool.key === 'desktop' && state.desktopStatus?.issue === 'isolation_unavailable';
-    const input = el('input', {type:'checkbox', value:tool.key, disabled:active || !!blocked, checked:active || (!sb && tool.key==='terminal')});
+    const input = el('input', {type:'checkbox', value:tool.key, disabled:active, checked:active || (!sb && tool.key==='terminal')});
     let hint = tool.hint;
     if (!active && tool.key==='browser') hint = envItem('browser_engine')?.present ? '已安装，可直接使用' : '首次使用前安装引擎';
     if (globalThis.leeOnMac && tool.key === 'browser') hint = '内置 Chromium，独立保存书签和登录状态';
-    const description = el('small',{text:blocked?'隔离不可用':active?'已添加':hint});
+    const description = el('small',{text:active?'已添加':hint});
+    if (globalThis.leeOnMac && tool.key === 'desktop') bindDesktopStatus(input, blocked => {
+      input.disabled = active || !!blocked || !!input.dataset?.locked;
+      if (blocked && !active) input.checked = false;
+      description.textContent = blocked?.label || (active ? '已添加' : input.checked ? desktopPackageHint(state.desktopStatus) : hint);
+      description.title = blocked?.hint || '';
+    });
     if (!active && tool.key === 'desktop') input.onchange = () => {
       if (input.checked) showDesktopHint(description);
       else description.textContent = hint;
@@ -2389,7 +2458,11 @@ function lockWizard(id, busy) {
   dlg.oncancel = ev => { if (busy) ev.preventDefault(); };
   dlg.querySelectorAll('button,input,select').forEach(n => {
     if (busy && !n.disabled) { n.dataset.locked = '1'; n.disabled = true; }
-    else if (!busy && n.dataset.locked) { delete n.dataset.locked; n.disabled = false; }
+    else if (!busy && n.dataset.locked) {
+      delete n.dataset.locked;
+      n.disabled = false;
+      if (globalThis.leeOnMac) n.leeDesktopPaint?.(macDesktopRestriction(state.desktopStatus));
+    }
   });
 }
 function showDesktopHint(node) {
@@ -2425,7 +2498,8 @@ async function installSelectedTools(id, features, body) {
     if (features.includes('desktop')) {
       box.textContent = '正在检测本机版本…';
       const status = await readDesktopStatus();
-      if (globalThis.leeOnMac && status.issue === 'isolation_unavailable') throw new Error(desktopPackageHint(status));
+      const blocked = macDesktopRestriction(status);
+      if (blocked) throw new Error(blocked.hint);
       desktop = !status.package_ready;
     }
     if (!desktop && !browser) return;
@@ -2922,6 +2996,11 @@ function workspaceClients() {
         if (!await nativeConfirm(name + ' · ' + label(w), warning + ' 未保存的内容可能丢失，继续吗？')) return;
       }
       if (!valid(owner)) return;
+      if (globalThis.leeOnMac && action === 'window-show' && w?.kind === 'desktop') {
+        const blocked = macDesktopRestriction(await readDesktopStatus());
+        if (!valid(owner) || !job.windows?.includes(w)) return;
+        if (blocked) throw new Error(blocked.hint);
+      }
       if (action === 'allow') {
         const probe = job.probe;
         if (!probe?.firewall_scope || job.pending) return;
@@ -2952,6 +3031,7 @@ function workspaceClients() {
     const control = (text, action, w) => {
       const btn = actionButton(text, () => btn.isConnected && act(owner, action, w));
       btn.disabled = owner.busy || !idle(job.id) || serviceBusy() && ['allow','check'].includes(action);
+      if (globalThis.leeOnMac && (action === 'desktop' || (action === 'window-show' && w?.kind === 'desktop'))) bindDesktopLaunch(btn);
       return btn;
     };
     const row = (...children) => el('div', {class:'client-row'}, ...children);
@@ -3067,6 +3147,7 @@ function init() {
   }
   renderTabs();
 
+  if (globalThis.leeOnMac && !state.desktopStatus) loadDesktopComponent();
   loadEnvironment()
     .then((env) => {
       if (!env.ready && !explicitTab && !sandboxMatch) {

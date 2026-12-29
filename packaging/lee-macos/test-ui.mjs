@@ -128,6 +128,99 @@ test('Windows and older fixtures retain three enabled tool choices', () => {
   }
 });
 
+// Exercise the same status read, action handlers and session menu as the
+// workbench. A legacy box can have all features and a cached Desktop window.
+function mountDesktop(hostOs = 'darwin') {
+  const {context, state, nodes} = mount(hostOs);
+  const controls = new Set(), posts = [], progress = [];
+  const sb = {id:'existing', name:'Older sandbox', status:'running'};
+  const ready = {package_version:'20.3155.1', package_ready:true, ready:true, signature_valid:true};
+  const blocked = {...ready, package_ready:false, ready:false, issue:'isolation_unavailable', installed:true};
+  Object.assign(state, {sandboxes:[sb], selectedId:sb.id, busy:new Set(),
+    clients:{desktop:()=>({kind:'desktop'}),refresh(){}}, desktopStatus:ready});
+  context.document.querySelectorAll=()=>[...controls];
+  const button = (text, click) => ({
+    textContent:text, isConnected:true, click, disabled:false,
+    setAttribute(key) { if(key==='data-lee-desktop-control') controls.add(this); }
+  });
+  Object.assign(context,{
+    actionButton:button, cardButton:(name,icon,click)=>button(name,click),
+    owner:{busy:false}, job:{id:sb.id}, idle:()=>true, serviceBusy:()=>false,
+    detail:{sb,tab:'claude',openTurn:1}, detailSeq:1, detailActionsPending:new Set(),
+    getJSON:async url=>{ assert.equal(url,'/api/desktop/status'); return blocked; },
+    postStream:async url=>{posts.push(url);return {};},
+    openProgress:()=>()=>true,finishProgress:(...args)=>progress.push(args),
+    syncDetailHeader(){},renderSandboxes(){},toast(){},progressLog(){},
+  });
+  nodes['detail-dialog']={open:true};
+  const detailPart=(a,b)=>detailScript.slice(detailScript.indexOf(a),detailScript.indexOf(b,detailScript.indexOf(a)));
+  vm.runInContext([
+    section('function desktopInstallError(', 'async function loadDesktopComponent('),
+    section('async function downloadDesktop(', 'async function runEnvInstall('),
+    section('function cardClaudeButtons(', 'function renderSandboxes('),
+    section('const control = (text, action, w)', 'const row = (...children)'),
+    'globalThis.sessionControl = control;',
+    detailPart('async function runDetailAction(', 'function offerDesktopAction('),
+    detailPart('function desktopLaunchButton(', 'function canInstallCLI(')
+  ].join('\n'),context);
+  return {context, state, nodes, sb, posts, progress, ready, blocked};
+}
+
+test('Mac legacy Desktop launch and cached wake recheck isolation before offering a download',async()=>{
+  const {context:ctx,state,nodes,sb,posts,progress} = mountDesktop();
+  const card = ctx.cardClaudeButtons(sb)[0], cli = ctx.desktopLaunchButton(sb);
+  const launch = ctx.sessionControl('打开','desktop');
+  const wake = ctx.sessionControl('唤醒','window-show',{kind:'desktop'});
+  const close = ctx.sessionControl('退出','window-close',{kind:'desktop'});
+  const browser = ctx.sessionControl('浏览器','window-show',{kind:'browser'});
+  await cli.click();
+  for (const b of [card,cli,launch,wake]) {
+    assert.equal(b.disabled,true);
+    assert.match(b.title,/隔离/);
+    assert.doesNotMatch(b.textContent,/唤醒|打开/);
+  }
+  assert.equal(close.disabled,false);
+  assert.equal(browser.disabled,false);
+  assert.match(progress[0][1],/网络隔离/);
+  assert.equal(progress[0][2],false);
+  nodes['detail-dialog'].open=false;
+  await ctx.runDetailAction(sb.id,'desktop',undefined,{install:'20.3155.1'},true);
+  await assert.rejects(ctx.downloadDesktop('sandbox-route'),/网络隔离/);
+  assert.deepEqual(posts,[]);
+  assert.equal(state.desktopStatus.issue,'isolation_unavailable');
+});
+
+test('Mac failed or superseded status never leaves a stale Desktop action enabled',async()=>{
+  const {context:ctx,state,sb,blocked,ready} = mountDesktop();
+  const button=ctx.desktopLaunchButton(sb);
+  ctx.getJSON=async()=>{throw new Error('offline')};
+  await assert.rejects(ctx.readDesktopStatus(),/offline/);
+  assert.equal(state.desktopStatus.unavailable,true);
+  assert.equal(button.disabled,true);
+  let resolve;
+  ctx.getJSON=()=>new Promise(done=>{resolve=done});
+  const stale=ctx.readDesktopStatus();
+  state.desktopChecking=null;
+  ctx.rememberDesktopStatus(blocked);
+  resolve(ready);
+  assert.equal((await stale).issue,'isolation_unavailable');
+  assert.equal(button.disabled,true);
+  ctx.rememberDesktopStatus({...blocked,issue:'publisher_mismatch'});
+  assert.match(button.title,/签名/);
+  ctx.rememberDesktopStatus(ready);
+  assert.equal(button.disabled,false);
+  assert.match(button.textContent,/唤醒/);
+});
+
+test('Windows retains the already running Desktop wake path',async()=>{
+  const {context:ctx,sb,posts} = mountDesktop('windows');
+  let reads=0;
+  ctx.getJSON=async()=>{reads++;return {}};
+  await ctx.desktopLaunchButton(sb).click();
+  assert.equal(reads,0);
+  assert.deepEqual(posts,['/api/sandboxes/existing/claude-desktop']);
+});
+
 // Render the shared form and invoke its real click handlers. No OS dialog,
 // running guest, external DOM package or live HTTP service is needed.
 function mountForm(hostOs, status = 'stopped', mounts = []) {

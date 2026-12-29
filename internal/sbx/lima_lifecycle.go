@@ -91,6 +91,74 @@ func (r *Runtime) startLima(ctx context.Context, sb *Sandbox, log io.Writer, a *
 	return nil
 }
 
+// A live VM can be left behind between guestd installation and opening the
+// login service. A list refresh must never finish or repair that startup.
+// Recheck the effective route, requested shares and existing host pin before
+// changing the stored state, without creating credentials or changing mounts.
+func (s *Service) verifyLimaResumption(parent context.Context, sb *Sandbox, ports Ports) error {
+	ctx, cancel := context.WithTimeout(parent, 35*time.Second)
+	defer cancel()
+	r := s.runtime
+	if _, err := r.limaPlacement(sb); err != nil {
+		return err
+	}
+	if err := r.checkLimaNetwork(ctx, sb, ports); err != nil {
+		return err
+	}
+	shares, err := s.readMounts(sb.ID)
+	if err != nil {
+		return err
+	}
+	for _, m := range shares {
+		if ok, e := s.guestMount(ctx, sb, m, "check"); e != nil || !ok {
+			return errors.New("共享目录尚未就绪，请检查挂载状态")
+		}
+	}
+	if accessOf(sb).Enabled {
+		access, e := s.Paths.SSHAccess(sb)
+		if e != nil || access.Port != ports.SSH || access.Port < 1024 || access.Port > 65535 {
+			return errors.New("未确认虚拟机的 SSH 配置")
+		}
+		dir := filepath.Dir(access.Config)
+		if _, e = inspectWSLDirectory(dir); e != nil {
+			return e
+		}
+		path := filepath.Join(dir, "known_hosts")
+		st, e := os.Lstat(path)
+		if e != nil || !st.Mode().IsRegular() || st.Size() > 16384 {
+			return errors.New("未确认虚拟机的 SSH 主机密钥记录")
+		}
+		pin, e := os.ReadFile(path)
+		if e != nil {
+			return errors.New("无法读取虚拟机的 SSH 主机密钥记录")
+		}
+		host, e := r.RootExecContext(ctx, sb, limaLoginReadiness(ports.SSH))
+		if e != nil || !verifyTerminalPin(pin, hostKeyAlias(sb.SSHAlias(), sb.IdentityEpoch, ports.SSH), host) || !portsOpen(ports.SSH) {
+			return errors.New("虚拟机登录服务或主机密钥尚未确认")
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if cur, e := s.Paths.LookupPorts(sb.ID); e != nil || cur != ports {
+		return ErrLineRevisionConflict
+	}
+	_, err = r.limaPlacement(sb)
+	return err
+}
+
+func limaLoginReadiness(port int) string {
+	return fmt.Sprintf(`set -eu
+unit=lee-login.service
+systemctl is-active --quiet "$unit"
+pid=$(systemctl show -p MainPID --value "$unit")
+test "$pid" -gt 1
+test "/proc/$pid/exe" -ef /usr/sbin/sshd
+ss -H -lntp 'sport = :%d' | awk -v pid="$pid" '$4 == "127.0.0.1:%d" && index($0,"pid="pid","){ok++} END{exit !(NR==1 && ok==1)}'
+test "$pid" = "$(systemctl show -p MainPID --value "$unit")"
+cat /etc/ssh/ssh_host_ed25519_key.pub`, port, port)
+}
+
 func renderLimaLogin(sb *Sandbox, port int, workspace, root string) string {
 	opt := accessOf(sb)
 	users := "workspace"
