@@ -37,6 +37,20 @@ cd qemu-11.2.0
 grep -Fxq 'revision = b6910bec11614980a21e46fbccc35934b671bd81' subprojects/dtc.wrap
 mkdir subprojects/dtc
 tar -xzf "$work/dtc.tar.gz" --strip-components 1 -C subprojects/dtc
+# QEMU ships its Meson and QMP wheels. Provide the remaining build
+# prerequisites in the same local wheelhouse for offline configure.
+wheel() {
+  fetch "https://files.pythonhosted.org/packages/$1/$2" "python/wheels/$2" "$3"
+}
+wheel 94/b8/f1f62a5e3c0ad2ff1d189590bfa4c46b4f3b6e49cef6f26c6ee4e575394d setuptools-80.10.2-py3-none-any.whl \
+  95b30ddfb717250edb492926c92b5221f7ef3fbcc2b07579bcd4a27da21d0173
+wheel 5d/95/6b5cb3461ea5673ba0995989746db58eb18b91b54dbf331e72f569540946 pip-26.1.2-py3-none-any.whl \
+  382ff9f685ee3bc25864f820aa50505825f10f5458ffff07e30a6d96e5715cab
+wheel 0b/2c/87f3254fd8ffd29e4c02732eee68a83a1d3c346ae39bc6822dcbcb697f2b wheel-0.45.1-py3-none-any.whl \
+  708e7481cc80179af0e556bbf0cc00b8444c7321e2700b8d8580231d13017248
+wheel 7a/c2/920ef838e2f0028c8262f16101ec09ebd5969864e5a64c4c05fad0617c56 packaging-26.1-py3-none-any.whl \
+  5d9c0669c6285e491e0ced2eee587eaf67b670d94a19e94e3984a481aba6802f
+export PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_FIND_LINKS="$PWD/python/wheels"
 ./configure --prefix="$work" --target-list=aarch64-softmmu --without-default-features \
   --disable-download --disable-docs --disable-werror --enable-tcg --enable-tools --enable-fdt=internal \
   --extra-cflags="-O1 -g0"
