@@ -802,7 +802,7 @@ function cardClaudeButtons(sb) {
       return runDetailAction(sb.id, action, action === 'claude-code' ? '/workspace' : undefined, undefined, true);
     }, {title});
     button.disabled = sb.status !== 'running' || state.busy.has(sb.id) || detailActionsPending.has(sb.id);
-    if (globalThis.leeOnMac && feature === 'desktop') bindDesktopLaunch(button);
+    if (globalThis.leeOnMac && feature === 'desktop') bindDesktopLaunch(button, sb);
     buttons.push(button);
   };
   add('desktop', 'desktop', state.clients?.desktop(sb.id) ? '唤醒 Claude Desktop' : 'Claude 桌面版', 'claude', '使用此沙箱的代理和语言打开已签名的 Claude Desktop');
@@ -1921,6 +1921,9 @@ function macDesktopRestriction(st) {
   if (!globalThis.leeOnMac) return null;
   if (!st) return {label:'检测中…',hint:'正在检测本机版本…'};
   if (st.issue === 'isolation_unavailable') {
+    if (globalThis.leeOnAppleSilicon) {
+      return {label:'隔离不可用',hint:'桌面版无法启用网络隔离，已阻止启动。可选用沙箱浏览器访问 claude.ai。',browserAlternative:true};
+    }
     return {label:'隔离不可用',hint:'当前系统无法同时启用桌面版防护和沙箱网络隔离，已阻止启动。'};
   }
   if (globalThis.leeOnAppleSilicon) {
@@ -1950,13 +1953,19 @@ function bindDesktopStatus(node, paint) {
   paint(macDesktopRestriction(state.desktopStatus));
 }
 
-function bindDesktopLaunch(button) {
+function desktopBrowserHint(sb) {
+  if (!hasFeature(sb,'browser')) return '桌面版隔离不可用。可在「添加功能」中启用浏览器。';
+  if (sb.status !== 'running') return '桌面版隔离不可用。启动沙箱后可用浏览器访问 claude.ai。';
+  return '桌面版隔离不可用。可在沙箱浏览器中选 Claude 书签或输入 claude.ai。';
+}
+
+function bindDesktopLaunch(button, sb) {
   const label = button.querySelector?.('span') || button;
   const {disabled, title} = button;
   const normal = label.textContent;
   bindDesktopStatus(button, blocked => {
     button.disabled = !!disabled || !!blocked;
-    button.title = blocked?.hint || title || '';
+    button.title = blocked?.browserAlternative && sb ? desktopBrowserHint(sb) : blocked?.hint || title || '';
     label.textContent = blocked ? '桌面版 · ' + blocked.label : normal;
   });
 }

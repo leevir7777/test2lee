@@ -240,6 +240,72 @@ test('Apple Silicon allows the native audit to finish and reports a local timeou
   }
 });
 
+test('Apple Silicon isolation denial offers only an explicit same-sandbox browser action', async()=>{
+  const {context:ctx,state,nodes,sb,posts,progress,ready,blocked}=mountDesktop();
+  const actions=[];
+  ctx.leeOnAppleSilicon=true;
+  ctx.runAction=async (item,action)=>actions.push([item.id,action]);
+  const el=ctx.el;
+  ctx.el=(...args)=>Object.assign(el(...args),{setAttribute:ctx.actionButton().setAttribute});
+  const box=ctx.desktopBrowserHelp(sb.id);
+  ctx.syncDetailHeader=()=>box.updateStatus();
+  const [text,browser]=box.kids;
+  assert.equal(box.hidden,true);
+  const desktop=ctx.desktopLaunchButton(sb);
+  await desktop.click();
+  assert.equal(desktop.disabled,true);
+  assert.equal(box.hidden,false);
+  assert.match(text.textContent,/Claude 书签.*claude\.ai/);
+  assert.match(progress[0][1],/claude\.ai/);
+  const choice=nodes['progress-retry'];
+  assert.equal(choice.textContent,'打开沙箱浏览器');
+  assert.deepEqual(actions,[]);
+  state.selectedId='other';
+  await choice.onclick();
+  await browser.click();
+  assert.deepEqual(actions,[]);
+  state.selectedId=sb.id;
+  await choice.onclick();
+  await browser.click();
+  assert.deepEqual(actions,[[sb.id,'browser'],[sb.id,'browser']]);
+  state.busy.add(sb.id);
+  box.updateStatus();
+  assert.equal(browser.disabled,true);
+  state.busy.clear();
+  for(const issue of ['audit_timeout','signature_invalid','isolation_check_failed']) {
+    ctx.rememberDesktopStatus({...blocked,issue});
+    assert.equal(box.hidden,true);
+    await choice.onclick();
+    await browser.click();
+  }
+  ctx.rememberDesktopStatus(ready);
+  assert.equal(box.hidden,true);
+  assert.equal(desktop.disabled,false);
+  assert.equal(actions.length,2);
+  assert.deepEqual(posts,[]);
+});
+
+test('Apple Silicon shows how to enable the browser without installing or starting anything',async()=>{
+  const {context:ctx,sb,posts,progress,nodes,blocked}=mountDesktop();
+  ctx.leeOnAppleSilicon=true;
+  sb.features=['desktop'];
+  await ctx.desktopLaunchButton(sb).click();
+  assert.match(progress[0][1],/添加功能/);
+  assert.equal(nodes['progress-retry'],undefined);
+  const box=ctx.desktopBrowserHelp(sb.id);
+  const [text,button]=box.kids;
+  assert.equal(button.hidden,true);
+  assert.match(text.textContent,/添加功能/);
+  sb.features.push('browser');
+  sb.status='stopped';
+  box.updateStatus();
+  assert.equal(button.hidden,true);
+  assert.match(text.textContent,/启动沙箱/);
+  ctx.leeOnAppleSilicon=false;
+  assert.equal(ctx.macDesktopRestriction(blocked).browserAlternative,undefined);
+  assert.deepEqual(posts,[]);
+});
+
 test('Mac legacy Desktop launch and cached wake recheck isolation before offering a download',async()=>{
   const {context:ctx,state,nodes,sb,posts,progress} = mountDesktop();
   const card = ctx.cardClaudeButtons(sb)[0], cli = ctx.desktopLaunchButton(sb);

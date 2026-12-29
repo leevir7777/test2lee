@@ -19,6 +19,7 @@
   "需要可用的 Lima 虚拟机": "Lima virtualization is required",
   "启用完整沙箱": "Enable full sandbox",
   "＋ 添加功能": "＋ Add tools",
+  "打开沙箱浏览器": "Open sandbox browser",
   "运行模式": "Mode",
   "请核对 Lima 与内置组件。": "Check Lima and the bundled components.",
   "切换为仅浏览器": "Switch to browser only",

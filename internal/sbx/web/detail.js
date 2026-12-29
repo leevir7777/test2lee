@@ -515,12 +515,13 @@ function syncDetailHeader() {
   const wake = state.clients?.desktop(id);
   if (state.clients) $('detail-clients').replaceChildren(...(running ? [state.clients.button(sb)] : []));
   quick('desktop', 'claude', wake ? '唤醒 Claude Desktop' : 'Claude 桌面版', '使用此沙箱的代理和语言打开已签名的 Claude Desktop', 'desktop', busy || !running);
-  if (globalThis.leeOnMac) bindDesktopLaunch($('detail-desktop'));
+  if (globalThis.leeOnMac) bindDesktopLaunch($('detail-desktop'),sb);
+  if (globalThis.leeOnAppleSilicon) $('desktop-browser-help')?.updateStatus?.();
   const desktop = $('claude-open-desktop');
   if (desktop) {
     desktop.disabled = busy || !running;
     desktop.textContent = wake ? '唤醒 Claude Desktop' : '打开 Claude 桌面版';
-    if (globalThis.leeOnMac) { desktop.title = ''; bindDesktopLaunch(desktop); }
+    if (globalThis.leeOnMac) { desktop.title = ''; bindDesktopLaunch(desktop,sb); }
   }
   const cli = $('claude-open-code');
   if (cli) cli.disabled = busy || !running;
@@ -594,7 +595,16 @@ async function runDetailAction(id, action, cwd, desktopChoice, fromCard = false)
       }
       const blocked = globalThis.leeOnMac && macDesktopRestriction(st);
       if (blocked) {
-        finishProgress(desktopTitle, blocked.hint, false);
+        finishProgress(desktopTitle, blocked.browserAlternative ? desktopBrowserHint(sb) : blocked.hint, false);
+        if (blocked.browserAlternative && hasFeature(sb,'browser')) {
+          const button = $('progress-retry');
+          button.hidden = false;
+          button.textContent = '打开沙箱浏览器';
+          button.onclick = () => {
+            if (button.disabled || !desktopCurrent() || detailActionsPending.has(id) || state.desktopStatus?.issue !== 'isolation_unavailable') return;
+            return runDetailAction(id, 'browser', undefined, undefined, fromCard);
+          };
+        }
         return;
       }
       if (!st.package_ready && !(st.ready && desktopChoice?.existing === st.version && st.version)) {
@@ -673,6 +683,29 @@ async function runDetailAction(id, action, cwd, desktopChoice, fromCard = false)
       syncDetailHeader();
     }
   }
+}
+
+// Only offer the existing sandbox browser. Never navigate or launch on a status change.
+function desktopBrowserHelp(id) {
+  const turn = detailSeq;
+  const text = el('span', {});
+  const button = actionButton('打开沙箱浏览器', () => {
+    if (!button.isConnected || button.disabled || box.hidden || button.hidden || detailSeq !== turn ||
+        state.selectedId !== id || state.desktopStatus?.issue !== 'isolation_unavailable') return;
+    return runDetailAction(id, 'browser');
+  });
+  const box = el('div', {id:'desktop-browser-help', class:'note note-warn client-row'}, text, button);
+  const paint = blocked => {
+    const sb = state.sandboxes.find(item => item.id === id);
+    box.hidden = !blocked?.browserAlternative || !sb || !hasFeature(sb,'desktop');
+    if (box.hidden) return;
+    text.textContent = desktopBrowserHint(sb);
+    button.hidden = !hasFeature(sb,'browser') || sb.status !== 'running';
+    button.disabled = state.busy.has(id) || detailActionsPending.has(id);
+  };
+  box.updateStatus = () => paint(macDesktopRestriction(state.desktopStatus));
+  bindDesktopStatus(box, paint);
+  return box;
 }
 
 function offerDesktopAction(buttonID, label, id, current, choice, fromCard) {
@@ -864,6 +897,9 @@ function renderDetail() {
   const body = $('detail-body');
   body.replaceChildren();
   body.scrollTop=0;
+  if (globalThis.leeOnAppleSilicon && hasFeature(detail.sb,'desktop') && ['overview','claude'].includes(detail.tab)) {
+    body.append(desktopBrowserHelp(detail.sb.id));
+  }
   const map = { login:renderLogin, keys:renderKeysSection, overview: renderOverview, traffic: renderTrafficTab, usage: renderUsageTab, sessions: renderSessionsTab, lines: renderLinesTab, nodes: renderNodesTab, engine: renderEngineTab, egress: renderEgressTab, claude: renderClaudeTab, browser: renderBrowserTab, environment: renderEnvironmentTab };
   const fn = (window.DETAIL_RENDERERS && window.DETAIL_RENDERERS[detail.tab]) || map[detail.tab];
   if (fn) fn(body);
@@ -1430,7 +1466,7 @@ function desktopLaunchButton(sb) {
   });
   button.id = 'claude-open-desktop';
   button.disabled = sb.status !== 'running' || state.busy.has(id) || detailActionsPending.has(id);
-  if (globalThis.leeOnMac) bindDesktopLaunch(button);
+  if (globalThis.leeOnMac) bindDesktopLaunch(button,sb);
   return button;
 }
 
