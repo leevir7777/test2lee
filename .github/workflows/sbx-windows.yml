@@ -64,7 +64,6 @@ jobs:
         env:
           LEE_MAC_GUI_SMOKE: ${{ (github.event_name == 'push' || inputs.gui_smoke) && '1' || '0' }}
           LEE_TEST_MAC_GUEST: '1'
-          LEE_TEST_MAC_RUNNER: ${{ runner.environment }}
         run: |
           set -euo pipefail
           test "macos-$(go env GOARCH)" = "${{ matrix.platform }}"

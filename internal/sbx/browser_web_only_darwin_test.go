@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -156,44 +157,35 @@ func TestMacBundledBrowserWebOnly(t *testing.T) {
 	if os.Getenv("LEE_TEST_BUNDLED_BROWSER") != "1" || os.Getenv("LEE_MAC_GUI_SMOKE") != "1" {
 		t.Skip("requires the staged native GUI application")
 	}
-	t.Run("TemporaryHome", func(t *testing.T) { checkMacBrowserOnly(t, true) })
-	// Compare the same service, proxy, browser and isolated data roots
-	// with the stock login environment on an ephemeral hosted Mac only.
-	// Local tests must never touch the developer's Lima inventory.
-	if os.Getenv("GITHUB_ACTIONS") == "true" && os.Getenv("LEE_TEST_MAC_RUNNER") == "github-hosted" {
-		t.Run("HostedHome", func(t *testing.T) {
-			home, err := os.UserHomeDir()
-			r34must(t, err)
-			for _, name := range []string{".lee-sandbox", ".lsv"} {
-				if _, e := os.Lstat(filepath.Join(home, name)); !os.IsNotExist(e) {
-					t.Fatal("hosted account already has a VM inventory")
-				}
+	// Chromium on macOS 26 stalled before the first SOCKS request when
+	// the test replaced HOME. Keep the OS login home, isolate the actual
+	// workbench, SSH, browser and proxy data, and check both VM locations.
+	home, err := os.UserHomeDir()
+	r34must(t, err)
+	login, err := user.Current()
+	r34must(t, err)
+	a, err := os.Stat(home)
+	r34must(t, err)
+	b, err := os.Stat(login.HomeDir)
+	r34must(t, err)
+	if !filepath.IsAbs(home) || !os.SameFile(a, b) {
+		t.Fatal("real Chromium smoke test requires a native login home")
+	}
+	checkVacant := func() {
+		t.Helper()
+		for _, sub := range []string{".lee-sandbox/lima", ".lsv"} {
+			if _, e := os.Lstat(filepath.Join(home, sub)); !os.IsNotExist(e) {
+				t.Fatal("browser-only test requires an account without a VM inventory")
 			}
-			checkMacBrowserOnly(t, false)
-		})
-		if t.Failed() {
-			t.Run("BaselineWithTemporaryHome", func(t *testing.T) {
-				root, err := os.MkdirTemp("/private/tmp", "lb")
-				r34must(t, err)
-				t.Cleanup(func() { os.RemoveAll(root) })
-				t.Setenv("HOME", root)
-				checkMacBundledLaunch(t, true)
-			})
 		}
 	}
-}
-
-func checkMacBrowserOnly(t *testing.T, temporaryHome bool) {
+	checkVacant()
+	t.Cleanup(checkVacant)
 	ctx, cancel := context.WithTimeout(t.Context(), 110*time.Second)
 	defer cancel()
-	// Keep the same short, private HOME used by the VM lifecycle tests.
-	// Stop and Delete check that no previous guest exists at this identity.
 	root, err := os.MkdirTemp("/private/tmp", "lw")
 	r34must(t, err)
 	t.Cleanup(func() { os.RemoveAll(root) })
-	if temporaryHome {
-		t.Setenv("HOME", root)
-	}
 	t.Setenv("LIMA_HOME", filepath.Join(root, "no-vm"))
 	t.Setenv("LEE_SANDBOX_HOST_SSH", filepath.Join(root, ".ssh"))
 	for _, key := range []string{"LEE_SANDBOX_STATE_DB", "LEE_SANDBOX_DB_PATH", "LEE_SANDBOX_SINGBOX", "LEE_SANDBOX_CANDIDATE"} {
@@ -298,7 +290,8 @@ func checkMacBrowserOnly(t *testing.T, temporaryHome bool) {
 		got, err := s.OpenBrowser(ctx, sb.ID, nil)
 		r34must(t, err)
 		c := s.macWindowControl(sb)
-		if got != ports || c == nil || c.req.Exe != bundledChromiumPath() || !c.req.ownsPipe() {
+		if got != ports || c == nil || c.req.Exe != bundledChromiumPath() || !c.req.ownsPipe() ||
+			c.req.Want.ProfileDir != browserProfileDir(p, sb.ID) || !pathWithin(root, c.req.Want.ProfileDir) {
 			t.Fatal("wrong browser-only process, pipe or listener")
 		}
 		if count == 1 {
@@ -361,6 +354,18 @@ func checkMacBrowserOnly(t *testing.T, temporaryHome bool) {
 	second := open(1) // A click on a stopped environment starts its network first.
 	assertNetwork()
 	stop(second) // Stop must also close a live browser.
+	// Redirect HOME only for a filesystem-only check after Chromium has
+	// exited. A guest present at either location must prevent deletion.
+	for _, sub := range []string{".lee-sandbox/lima", ".lsv"} {
+		t.Run("ConflictingVM/"+filepath.Base(sub), func(t *testing.T) {
+			private := t.TempDir()
+			t.Setenv("HOME", private)
+			r34must(t, os.MkdirAll(filepath.Join(private, sub, sb.DistroName()), 0700))
+			if pending, e := s.webOnlyUnprovisioned(sb); e == nil || pending {
+				t.Fatal("an existing guest was misidentified as an empty browser environment")
+			}
+		})
+	}
 	profile, err := os.Lstat(browserProfileDir(p, sb.ID))
 	r34must(t, err)
 	for _, webOnly := range []bool{false, true} {
