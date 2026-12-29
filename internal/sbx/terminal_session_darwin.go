@@ -193,6 +193,10 @@ func runLimaTerminalSession(ticket string) error {
 }
 
 func runLimaTerminalPTY(conn *net.UnixConn, launch macTerminalLaunch) error {
+	foreground, err := unix.IoctlGetInt(0, unix.TIOCGPGRP)
+	if err != nil || foreground <= 1 || foreground != syscall.Getpgrp() {
+		return errors.New("终端前台会话无法确认")
+	}
 	cmd := exec.Command(launch.Tool, launch.Args...)
 	cmd.Env = append([]string{"TERM=xterm-256color"}, launch.Env...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
@@ -207,6 +211,22 @@ func runLimaTerminalPTY(conn *net.UnixConn, launch macTerminalLaunch) error {
 	}
 	pid := cmd.Process.Pid
 	start := macStart(pid)
+	// The helper owns this TTY. Giving the child the foreground does not
+	// automatically give it back on exit. A background TIOCSPGRP would
+	// suspend the helper with SIGTTOU, so ignore it only while restoring.
+	defer func() {
+		current, e := unix.IoctlGetInt(0, unix.TIOCGPGRP)
+		// Darwin may report NO_PID (-1 in the 32-bit pid_t field) once
+		// the final member of the foreground group has exited.
+		if e != nil || current != pid && current != 0 && int32(current) != -1 || syscall.Getpgrp() != foreground {
+			return
+		}
+		if !signal.Ignored(syscall.SIGTTOU) {
+			signal.Ignore(syscall.SIGTTOU)
+			defer signal.Reset(syscall.SIGTTOU)
+		}
+		_ = unix.IoctlSetPointerInt(0, unix.TIOCSPGRP, foreground)
+	}()
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 	disconnected := make(chan struct{})
@@ -227,11 +247,20 @@ func runLimaTerminalPTY(conn *net.UnixConn, launch macTerminalLaunch) error {
 	case <-stop:
 	case <-disconnected:
 	}
-	group, e := syscall.Getpgid(pid)
-	if e == nil && group == pid && pid > 1 && start > 0 && macStart(pid) == start {
-		_ = syscall.Kill(-group, syscall.SIGHUP)
-	} else {
-		_ = cmd.Process.Signal(syscall.SIGHUP)
+	// Recheck ownership before each signal and never target a PID supplied
+	// by the UI or an inherited Terminal.app process group.
+	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGTERM, syscall.SIGKILL} {
+		group, e := syscall.Getpgid(pid)
+		if e == nil && group == pid && pid > 1 && start > 0 && macStart(pid) == start {
+			_ = syscall.Kill(-group, sig)
+		} else {
+			_ = cmd.Process.Signal(sig)
+		}
+		select {
+		case <-done:
+			return nil
+		case <-time.After(time.Second):
+		}
 	}
 	<-done
 	return nil

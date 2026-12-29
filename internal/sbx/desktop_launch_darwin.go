@@ -28,6 +28,9 @@ const macDesktopPolicy = `(version 1)
 (deny network-bind (local ip "*:*"))
 (allow network-outbound (remote tcp "localhost:%d"))
 (deny file-read* file-write* (subpath (param "LEE_LOCAL")) (subpath (param "LEE_ROAMING")) (subpath (param "HOST_CLAUDE")))
+; realpath(3) needs the metadata of each directory leading to the application and its own profile.
+; No directory enumeration, sibling data or writes are granted on these ancestors.
+(allow file-read-metadata (literal (param "LEE_LOCAL")) (literal (param "LEE_ASSETS")) (literal (param "LEE_VERSION")) (literal (param "LEE_BROWSERS")) (literal (param "LEE_BOX")))
 (allow file-read* (subpath (param "LEE_APP")))
 (allow file-read* file-write* (subpath (param "LEE_HOME")))
 `
@@ -65,8 +68,7 @@ func macDesktopCommand(p Paths, id string, st DesktopStatus, settings *desktopLa
 	canon := Paths{Local: local}
 	home := macDesktopHome(canon, id)
 	profile := filepath.Join(home, "user-data")
-	temp := filepath.Join(home, "tmp")
-	for _, path := range []string{home, profile, temp, filepath.Join(home, "Library")} {
+	for _, path := range []string{home, profile, filepath.Join(home, "Library")} {
 		if os.MkdirAll(path, 0700) != nil {
 			return nil, "", errDesktopProfile
 		}
@@ -82,13 +84,15 @@ func macDesktopCommand(p Paths, id string, st DesktopStatus, settings *desktopLa
 	policy := fmt.Sprintf(macDesktopPolicy, t.listener.Addr().(*net.TCPAddr).Port)
 	cmd := exec.Command("/usr/bin/sandbox-exec",
 		"-D", "LEE_LOCAL="+local, "-D", "LEE_ROAMING="+roaming, "-D", "LEE_HOME="+home,
+		"-D", "LEE_ASSETS="+filepath.Dir(macDesktopRoot(local)), "-D", "LEE_VERSION="+macDesktopRoot(local),
+		"-D", "LEE_BROWSERS="+canon.BrowsersDir(), "-D", "LEE_BOX="+canon.BrowserDir(id),
 		"-D", "LEE_APP="+filepath.Join(macDesktopRoot(local), "Claude.app"), "-D", "HOST_CLAUDE="+hostClaude,
 		"-p", policy, exe,
 		"--user-data-dir="+profile, "--proxy-server="+endpoint, "--lang="+settings.lang)
 	cmd.Dir = home
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	locale := strings.ReplaceAll(settings.lang, "-", "_") + ".UTF-8"
-	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + home, "TMPDIR=" + temp + "/", "LANG=" + locale, "LC_ALL=" + locale,
+	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + home, "LANG=" + locale, "LC_ALL=" + locale,
 		"TZ=" + settings.timezone, "HTTP_PROXY=" + endpoint, "HTTPS_PROXY=" + endpoint, "http_proxy=" + endpoint, "https_proxy=" + endpoint}
 	return cmd, profile, nil
 }
@@ -144,6 +148,7 @@ type macDesktopIdentity struct {
 	pid            int
 	started        int64
 	profile, image string
+	releaseTemp    func()
 }
 
 func (i macDesktopIdentity) owns() bool {
@@ -175,18 +180,43 @@ func (i macDesktopIdentity) peer(ctx context.Context, client, relay string) bool
 	return false
 }
 
+// Electron's Unix-domain socket paths must fit even for deep sandbox roots.
+// Hold a private, per-process directory and never remove a substituted path.
+func macDesktopTemp(cmd *exec.Cmd) (func(), error) {
+	dir, e := os.MkdirTemp("/private/tmp", "lee-")
+	if e != nil {
+		return nil, errDesktopCache
+	}
+	original, e := os.Lstat(dir)
+	if e != nil || !original.IsDir() || original.Mode().Perm() != 0700 {
+		return nil, errDesktopCache
+	}
+	cmd.Env = append(cmd.Env, "TMPDIR="+dir+"/")
+	return func() {
+		st, e := os.Lstat(dir)
+		if e == nil && st.IsDir() && os.SameFile(st, original) {
+			_ = os.RemoveAll(dir)
+		}
+	}, nil
+}
+
 func startMacDesktop(ctx context.Context, cmd *exec.Cmd, profile, exe string) (macDesktopIdentity, error) {
 	if ctx.Err() != nil {
 		return macDesktopIdentity{}, ctx.Err()
 	}
+	release, e := macDesktopTemp(cmd)
+	if e != nil {
+		return macDesktopIdentity{}, e
+	}
 	if cmd.Start() != nil {
+		release()
 		return macDesktopIdentity{}, errors.New("无法启动受限 Claude Desktop，未切换为直接启动")
 	}
 	// PID belongs to this unreaped exec.Cmd even while sandbox-exec is
 	// entering the profile. Never signal any PID obtained by process name.
 	limit := time.Now().Add(4 * time.Second)
 	for time.Now().Before(limit) && ctx.Err() == nil {
-		id := macDesktopIdentity{cmd.Process.Pid, processCreationMS(cmd.Process.Pid), profile, exe}
+		id := macDesktopIdentity{cmd.Process.Pid, processCreationMS(cmd.Process.Pid), profile, exe, release}
 		if id.owns() {
 			return id, nil
 		}
@@ -194,6 +224,7 @@ func startMacDesktop(ctx context.Context, cmd *exec.Cmd, profile, exe string) (m
 	}
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait()
+	release()
 	if ctx.Err() != nil {
 		return macDesktopIdentity{}, ctx.Err()
 	}
@@ -287,6 +318,7 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	if e = s.rememberDesktopStart(id, launch, owner.pid, owner.started); e != nil {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+		owner.releaseTemp()
 		return fail(errDesktopInventoryChanged)
 	}
 	s.desktopMu.Lock()
@@ -294,7 +326,7 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	session.cmd, session.image, session.Profile, session.relay = cmd, image, profile, tunnel
 	session.LaunchID, session.StagedPath, session.State = randomHex(16), image, DesktopStateRunning
 	s.desktopMu.Unlock()
-	go s.waitDesktop(id, session, cmd, tunnel)
+	go func() { defer owner.releaseTemp(); s.waitDesktop(id, session, cmd, tunnel) }()
 	s.beginDesktopLaunchSample(*sb, session)
 	current := func(ctx context.Context) bool {
 		return owner.owns() && s.sameDesktopRoute(ctx, sb, ports, launch.routeKey) && s.verifyLaunchRoute(sb, ports) == nil

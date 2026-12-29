@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -119,6 +120,7 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 		go server.Serve(l)
 		defer server.Close()
 		r := s.Runtime()
+		t.Log("Creating isolated Ubuntu instance with the staged VZ driver")
 		if err := r.createLima(ctx, sb, ports, io.Discard); err != nil {
 			t.Fatal(err)
 		}
@@ -132,13 +134,39 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 			}
 		}()
 		for i := 1; i <= 2; i++ {
+			t.Logf("Starting VZ instance for boot %d", i)
 			if err := r.startLima(ctx, sb, io.Discard, &startAttempt{}, func(c context.Context, b *Sandbox) error {
+				t.Log("Bootstrapped Ubuntu. Installing the guest service")
 				if err := s.prepareSSHLogin(c, b); err != nil {
 					return err
 				}
-				return r.ensureGuestAgentContext(c, b)
+				err := r.ensureGuestAgentContext(c, b)
+				if err == nil {
+					t.Log("Guest service started")
+				}
+				return err
 			}); err != nil {
 				t.Fatal(err)
+			}
+			hostKey, err := r.HostKey(sb)
+			if err != nil || strings.TrimSpace(hostKey) == "" {
+				t.Fatal("no verified login service host key", err)
+			}
+			login, err := p.WriteSSHAccess(sb, ports.SSH, hostKey)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.ApplyLocaleTimezone(sb); err != nil {
+				t.Fatal("applying guest locale", err)
+			}
+			sshCtx, closeSSH := context.WithTimeout(ctx, 15*time.Second)
+			loginTest := exec.CommandContext(sshCtx, "/usr/bin/ssh", "-F", login.Config, "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
+				"-oIdentityAgent=none", "-oConnectTimeout=7", login.Alias, "id -un")
+			loginTest.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+			user, sshErr := loginTest.Output()
+			closeSSH()
+			if sshErr != nil || strings.TrimSpace(string(user)) != "workspace" {
+				t.Fatal("SSH alias with pinned host key and managed workspace key failed", sshErr)
 			}
 			check := `set -eu
 systemctl is-active --quiet lee-sandbox-guestd.service lee-login.service

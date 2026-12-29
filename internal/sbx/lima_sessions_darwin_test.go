@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 )
 
 func TestLimaTerminalKernelPeer(t *testing.T) {
@@ -85,6 +86,9 @@ func TestLimaTerminalPTY(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if fg, e := unix.IoctlGetInt(0, unix.TIOCGPGRP); e != nil || fg != os.Getpid() {
+			t.Fatal("foreground not returned to helper", fg, e)
+		}
 		return
 	}
 	exe, err := os.Executable()
@@ -114,12 +118,14 @@ func TestLimaTerminalPTY(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer master.Close()
+	// Darwin can wait for output to be drained before reaping a session
+	// leader. Keep draining after the expected response, and close the PTY
+	// before any error-path wait. No blocking Cmd.Wait on the test thread.
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
 	defer func() {
+		_ = master.Close()
 		cancel()
-		if cmd.ProcessState == nil {
-			_ = cmd.Wait()
-		}
 	}()
 	conn, err := listener.AcceptUnix()
 	if err != nil {
@@ -151,6 +157,7 @@ func TestLimaTerminalPTY(t *testing.T) {
 		for lines.Scan() {
 			if strings.TrimSpace(lines.Text()) == "reply-test" {
 				reply <- true
+				_, _ = io.Copy(io.Discard, master)
 				return
 			}
 		}
@@ -167,7 +174,12 @@ func TestLimaTerminalPTY(t *testing.T) {
 	if err = s.controlLimaTerminal(ctx, id, true); err != nil {
 		t.Fatal(err)
 	}
-	if err = cmd.Wait(); err != nil {
-		t.Fatal("private terminal helper did not exit cleanly", err)
+	select {
+	case err = <-exited:
+		if err != nil {
+			t.Fatal("private terminal helper did not exit cleanly", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("private terminal helper did not exit within the deadline")
 	}
 }

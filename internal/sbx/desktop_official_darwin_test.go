@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -78,7 +79,7 @@ func checkMacDesktopNetworkPolicy(t *testing.T, cmd *exec.Cmd, allowed int) {
 		t.Fatal(e)
 	}
 	defer blocked.Close()
-	check := func(port int) error {
+	probePolicy := func(probeArgs ...string) error {
 		n := 0
 		for i, arg := range cmd.Args {
 			if arg == "-p" {
@@ -90,11 +91,28 @@ func checkMacDesktopNetworkPolicy(t *testing.T, cmd *exec.Cmd, allowed int) {
 			t.Fatal("missing OS policy")
 		}
 		args := append([]string{}, cmd.Args[1:n]...)
-		args = append(args, "/usr/bin/nc", "-4", "-z", "-w", "2", "127.0.0.1", strconv.Itoa(port))
+		args = append(args, probeArgs...)
 		probe := exec.Command(cmd.Path, args...)
 		probe.Env = cmd.Env
 		probe.Dir = cmd.Dir
 		return probe.Run()
+	}
+	check := func(port int) error {
+		return probePolicy("/usr/bin/nc", "-4", "-z", "-w", "2", "127.0.0.1", strconv.Itoa(port))
+	}
+	for i, arg := range cmd.Args {
+		if arg != "-p" {
+			continue
+		}
+		exe := cmd.Args[i+2]
+		fw := filepath.Join(filepath.Dir(filepath.Dir(exe)), "Frameworks")
+		helper := filepath.Join(fw, "Claude Helper.app", "Contents", "MacOS", "Claude Helper")
+		if _, e := os.Stat(helper); os.IsNotExist(e) {
+			helper = filepath.Join(fw, "Electron Helper.app", "Contents", "MacOS", "Electron Helper")
+		}
+		t.Logf("OS policy: executable realpath=%t, helper realpath=%t, helper executable=%t, own profile realpath=%t",
+			probePolicy("/usr/bin/realpath", exe) == nil, probePolicy("/usr/bin/realpath", helper) == nil, probePolicy("/bin/test", "-x", helper) == nil, probePolicy("/usr/bin/realpath", cmd.Dir) == nil)
+		break
 	}
 	if e := check(allowed); e != nil {
 		t.Fatalf("macOS policy rejected the assigned relay: %v", e)
@@ -245,8 +263,10 @@ func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopSt
 	owner, e := startMacDesktop(ctx, cmd, profile, st.Exe)
 	if e != nil {
 		t.Logf("Launch stderr categories=%s", desktopErrorTags(stderr.buf.Bytes()))
+		logDesktopFatal(t, stderr.buf.Bytes())
 		t.Fatal(e)
 	}
+	defer owner.releaseTemp()
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait(); close(done) }()
 	defer func() {
@@ -303,6 +323,7 @@ func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopSt
 		}
 	case e := <-done:
 		t.Logf("Launch stderr categories=%s", desktopErrorTags(stderr.buf.Bytes()))
+		logDesktopFatal(t, stderr.buf.Bytes())
 		logDesktopCrash(t, owner, started)
 		t.Fatalf("signed Claude exited before a vendor CONNECT: %v", e)
 	case <-time.After(50 * time.Second):
@@ -313,6 +334,39 @@ func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopSt
 // Test-only diagnostics. Never print paths, command lines, log content or
 // crash payloads. Emit only known labels and numeric source line numbers.
 type desktopTestErrors struct{ buf bytes.Buffer }
+
+// Keep source locations and useful words only from the Chromium FATAL
+// line. Strip every path, quoted string, flag and unrecognized token.
+func logDesktopFatal(t *testing.T, data []byte) {
+	t.Helper()
+	loc := regexp.MustCompile(`(?i)(?:^|[/ :])((?:electron|chrome|sandbox|crashpad|process|mac|path|content|gpu|file|base|helper|browser|seatbelt|os|platform|logging|app|thread|child|global|command|shell|icu|check|main)[a-z0-9_]{0,48}\.(?:cc|mm|cpp|m|h))[:(]([0-9]{1,5})`)
+	allowed := " a an and is are was were to not no in on at of for the this as or has be must should can could cannot will with from failed failure found find helper executable process subprocess app application bundle directory exists exist does invalid path get locate missing create load initialize init open set provide unset check fatal error unexpected empty main same different framework browser crashpad gpu renderer utility child service subprocess sandbox seatbelt temporary temp tmpdir socket too long exceeds length limit size permission denied operation permitted access read write resources resource file binary info plist identifier code signature mach port register launch spawn name data root user home library support current default profile unavailable valid apple delegate result required clang electron chromium content mac macos helper_path helperpath helper_app_path helper_bundle pathservice path_service child_process_exe path_child_process_exe path_framework_bundle gethelperpath filepathexists pathexists external_helpers electron_framework_bundle_path failed_to_load "
+	for _, line := range strings.Split(strings.ToLower(string(data)), "\n") {
+		if !strings.Contains(line, "fatal") {
+			continue
+		}
+		location := "unknown"
+		if m := loc.FindStringSubmatch(line); m != nil {
+			location = m[1] + ":" + m[2]
+		}
+		_, msg, ok := strings.Cut(line, "]")
+		if !ok {
+			msg = line
+		}
+		var safe []string
+		for _, raw := range strings.Fields(msg) {
+			token := strings.Trim(raw, ".:,()[]!;")
+			if token != "" && strings.Contains(allowed, " "+token+" ") {
+				safe = append(safe, token)
+			}
+			if len(safe) >= 36 {
+				break
+			}
+		}
+		t.Logf("Fatal source=%s description=%s", location, strings.Join(safe, " "))
+		return
+	}
+}
 
 func (w *desktopTestErrors) Write(b []byte) (int, error) {
 	if left := (128 << 10) - w.buf.Len(); left > 0 {

@@ -39,7 +39,7 @@ class ChromiumTest(unittest.TestCase):
                 steps = [c.args[0] for c in run.call_args_list]
                 self.assertEqual([c[-1] for c in steps if "-verify_arch" in c], [machine, machine])
                 self.assertTrue(any("--deep" in c and "--strict" in c for c in steps))
-                self.assertTrue(any("-R" in c and chromium.TEAM_ID in c[-2] for c in steps))
+                self.assertTrue(any(c[-2].startswith("-R=identifier ") and chromium.TEAM_ID in c[-2] for c in steps))
                 self.assertTrue(all(c.kwargs["check"] for c in run.call_args_list))
 
     def test_unsupported_layout(self):
@@ -69,7 +69,7 @@ class ChromiumTest(unittest.TestCase):
                 steps = [c.args[0] for c in run.call_args_list]
                 self.assertEqual(sum("-verify_arch" in c for c in steps), 4)
                 self.assertTrue(any("--deep" in c for c in steps))
-                self.assertTrue(any("-R" in c and chromium.TEAM_ID in c[-2] for c in steps))
+                self.assertTrue(any(c[-2].startswith("-R=identifier ") and chromium.TEAM_ID in c[-2] for c in steps))
 
     def test_invalid_nested_signature_rejected(self):
         source = self.fixture()

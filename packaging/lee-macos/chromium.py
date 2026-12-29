@@ -56,7 +56,7 @@ def check_bundle(browser, arch):
     exe = check_layout(browser, arch)
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(browser)], check=True)
     requirement = f'identifier "{BUNDLE_ID}" and anchor apple generic and certificate leaf[subject.OU] = "{TEAM_ID}"'
-    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R", requirement, str(browser)], check=True)
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R=" + requirement, str(browser)], check=True)
     return exe
 
 
