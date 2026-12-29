@@ -24,10 +24,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 
@@ -310,6 +312,9 @@ func runDaemon(configPath string) error {
 // file WSL generated is kept beside it so that firewall-clear can put it back.
 func installResolvConf(cfg sbxguest.Config) error {
 	cfg = cfg.WithDefaults()
+	if runtime.GOOS == "linux" && runtime.GOARCH == "arm64" && cfg.DedicatedNetwork && cfg.TunInterface == "lee-tun0" {
+		return installTunResolver(cfg)
+	}
 	backup := cfg.ResolvConf + ".lee-sandbox"
 	if _, err := os.Stat(backup); errors.Is(err, os.ErrNotExist) {
 		if data, err := os.ReadFile(cfg.ResolvConf); err == nil {
@@ -319,6 +324,56 @@ func installResolvConf(cfg sbxguest.Config) error {
 		}
 	}
 	return replaceFile(cfg.ResolvConf, []byte(sbxguest.ResolvConf(cfg)), 0o644)
+}
+
+// The service has UMask=0077. Only a freshly generated loopback nameserver
+// line should be readable by workspace, never the original resolver or backup.
+func installTunResolver(cfg sbxguest.Config) (err error) {
+	addr, err := netip.ParseAddrPort(cfg.DNSListen)
+	if err != nil || !addr.Addr().IsLoopback() || addr.Addr().Zone() != "" || addr.Port() != 53 {
+		return errors.New("expected a loopback DNS listener on port 53")
+	}
+	path := cfg.ResolvConf
+	backup := path + ".lee-sandbox"
+	if info, statErr := os.Lstat(backup); errors.Is(statErr, os.ErrNotExist) {
+		data, readErr := os.ReadFile(path)
+		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
+			return readErr
+		}
+		if readErr == nil {
+			b, err := os.OpenFile(backup, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+			if err != nil {
+				return err
+			}
+			_, err = b.Write(data)
+			if err = errors.Join(err, b.Close()); err != nil {
+				return errors.Join(err, os.Remove(backup))
+			}
+		}
+	} else if statErr != nil {
+		return statErr
+	} else if !info.Mode().IsRegular() {
+		return errors.New("unexpected resolver backup type")
+	}
+
+	// Rename over the resolver itself, including when it is a systemd symlink.
+	// Never chmod a previously existing inode, even on a service restart.
+	f, err := os.CreateTemp(filepath.Dir(path), ".lee-resolver-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.Remove(f.Name()))
+		}
+	}()
+	if _, err = f.WriteString("nameserver " + addr.Addr().String() + "\n"); err == nil {
+		err = f.Chmod(0o644)
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
 }
 
 func restoreResolvConf(cfg sbxguest.Config) {

@@ -14,13 +14,14 @@ func TestLimaArmRelayBindings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, part := range []string{cfg.ProxyUsername, cfg.ProxyPassword, "@PORT@", "@GATEWAY@", "ip route replace", "network.host"} {
+	for _, part := range []string{cfg.ProxyUsername, cfg.ProxyPassword, "@PORT@", "@GATEWAY@", "ip route replace", "network.host", "rp_filter=0", "/etc/systemd/system/"} {
 		if strings.Contains(script, part) {
 			t.Fatal("unexpected content in the install script")
 		}
 	}
 	for _, part := range []string{"BindsTo=lee-sandbox-guestd.service", "BindsTo=lee-tun.service", "user + \"-\" + user",
-		"CAP_NET_ADMIN", "auto_route\": False", limaArmTunSHA, limaArmTunName, limaGateway, "25080"} {
+		"/run/systemd/system/lee-tun.service", "/run/systemd/system/lee-login.service.d/lee-network.conf",
+		`ip("-4", "rule", "add", *return_rule())`, `ip("-4", "rule", "del", *return_rule()`, "CAP_NET_ADMIN", "auto_route\": False", limaArmTunSHA, limaArmTunName, limaGateway, "25080"} {
 		if !strings.Contains(script, part) {
 			t.Fatal("missing binding", part)
 		}

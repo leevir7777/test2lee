@@ -185,6 +185,8 @@ class ArmGuestQA(unittest.TestCase):
         self.assertIn('systemctl stop lee-login.service', spec["close"])
         self.assertIn("ExecStop=/bin/bash /etc/ssh/lee-login-stop 23452 stop", spec["login"])
         self.assertIn("ExecStopPost=/bin/bash /etc/ssh/lee-login-stop 23452 verify", spec["login"])
+        self.assertIn("locale-gen", spec["check_image"])
+        self.assertIn('check(script(spec["check_image"]) == "")', qa.GUEST)
         self.assertIn("nproc", spec["resources"])
         self.assertIn("MemTotal:", spec["resources"])
         self.assertIn("CONNECT example.invalid", spec["challenge"])

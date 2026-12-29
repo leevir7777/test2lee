@@ -99,7 +99,7 @@ def fixture(work):
             "Invalid guest fixture")
     raw = path.read_bytes()
     spec = json.loads(raw)
-    require(set(spec) == {"port", "login", "close", "ready", "hostname", "bootstrap",
+    require(set(spec) == {"port", "login", "close", "ready", "hostname", "bootstrap", "check_image",
                           "resources", "challenge", "tunnel", "verify_tunnel"} and spec["port"] == 23452
             and "lee-tun.service" in spec["tunnel"]
             and spec["login"].count("'LEE_QA_WORKSPACE_PUB'") == 1
@@ -302,6 +302,7 @@ def prepare_workspace():
         if run("systemctl", "show", "-p", "ActiveState", "--value", unit) == "active":
             run("systemctl", "stop", unit)
     run("ssh-keygen", "-A")
+    check(script(spec["check_image"]) == "")
     run("useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", "leeops")
     script(spec["hostname"])
     script(spec["bootstrap"])
@@ -333,7 +334,13 @@ print("success" if reply == b"lee-ok" else "unexpected" if reply else "blocked")
         (base / "proxied").unlink()
 
 def start_tunnel():
+    # Both the initial launch and the service restart run under umask 077.
+    # Verify the unprivileged application sees only the local DNS forwarder.
+    check(run("runuser", "-u", "workspace", "--", "/usr/bin/cat", "/etc/resolv.conf")
+          == "nameserver 127.0.0.1")
     run("systemctl", "start", tunnel)
+    check(run("systemctl", "show", "-p", "FragmentPath", "--value", tunnel)
+          == "/run/systemd/system/lee-tun.service")
     wait_for(lambda: Path("/sys/class/net/lee-tun0").is_dir())
     script(spec["verify_tunnel"])
     check("dev qa0" in run("ip", "-4", "route", "get", peer, "uid", "21001"))
@@ -344,6 +351,11 @@ def verify_tunnel():
     (base / "tunnel").touch()
     script(spec["tunnel"])
     start_tunnel()
+    # The guest has no main default route. Its reverse lookup must use
+    # only the TUN's own address, with the image's rp_filter still enabled.
+    check(max(int(Path("/proc/sys/net/ipv4/conf", name, "rp_filter").read_text())
+              for name in ("all", "lee-tun0")) > 0)
+    check("dev lee-tun0" in run("ip", "-4", "route", "get", "203.0.113.52", "from", "198.18.249.1"))
     stage("tunnel-ready")
     workspace_probe(True)
     stage("workspace-tcp")
@@ -447,6 +459,8 @@ def lifecycle(proc, initial, secret_dir):
     check(run("systemctl", "show", "-p", "ActiveState", "--value", service) == "inactive")
     wait_for(lambda: run("systemctl", "show", "-p", "ActiveState", "--value", tunnel) == "inactive")
     wait_for(lambda: not Path("/sys/class/net/lee-tun0").exists())
+    rules = run("ip", "-4", "rule", "show").splitlines()
+    check(not any(row.startswith(("29752:", "29753:")) for row in rules))
     workspace_probe(False)
     # Do not shut down login ourselves: exercise production BindsTo/PartOf.
     assert_closed()

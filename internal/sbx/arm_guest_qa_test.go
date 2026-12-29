@@ -46,7 +46,7 @@ func TestArmGuestQAFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := json.Marshal(map[string]any{
-		"port": port, "bootstrap": bootstrap, "hostname": limaLocalHostname,
+		"port": port, "bootstrap": bootstrap, "hostname": limaLocalHostname, "check_image": limaCheckImage,
 		"tunnel": tunnel, "verify_tunnel": limaArmTunReady,
 		"login": renderLimaLogin(sb, port, "LEE_QA_WORKSPACE_PUB", ""),
 		"ready": limaLoginReadiness(port), "close": limaCloseLogin,

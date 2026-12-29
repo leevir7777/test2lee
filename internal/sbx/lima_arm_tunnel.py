@@ -11,6 +11,8 @@ import time
 
 DEVICE = "lee-tun0"
 TABLE = "29752"
+RETURN_PRIORITY = "29753"
+TUN4 = "198.18.249.1"
 GATEWAY = "@GATEWAY@"
 PORT = int("@PORT@")
 RUN = Path("/run/lee-tun")
@@ -49,6 +51,13 @@ def route_rule(user):
     return ["priority", TABLE, "uidrange", user + "-" + user, "lookup", TABLE]
 
 
+def return_rule():
+    # The kernel validates a TUN reply against the address of the local
+    # socket, without the workspace UID. Match only the tunnel's own IPv4
+    # address. Leave rp_filter and the system's main routing table alone.
+    return ["priority", RETURN_PRIORITY, "from", TUN4 + "/32", "lookup", TABLE]
+
+
 def routes(family):
     # Only the exact, authenticated relay is exempt. The independent guest
     # firewall still filters this host by the assigned proxy port.
@@ -69,7 +78,8 @@ def prepare():
             and cfg["proxy_host"] == GATEWAY and cfg["proxy_port"] == PORT
             and cfg["vm_username"] and cfg["vm_password"])
     # Never take over an existing table or replace the guest's default route.
-    addresses = ["198.18.249.1/30"]
+    addresses = [TUN4 + "/30"]
+    require(not any(line.startswith(RETURN_PRIORITY + ":") for line in ip("-4", "rule", "show").splitlines()))
     for family in families():
         require(not any(line.startswith(TABLE + ":") for line in ip(family, "rule", "show").splitlines()))
         require(not ip(family, "route", "show", "table", TABLE, check=False).strip())
@@ -93,6 +103,7 @@ def verify():
     user = uid()
     require(user == (RUN / "uid").read_text())
     require(" dev " + DEVICE + " " not in ip("-4", "route", "get", GATEWAY, "uid", user))
+    require(" dev " + DEVICE + " " in ip("-4", "route", "get", "203.0.113.52", "from", TUN4))
     for family in families():
         target = "203.0.113.52" if family == "-4" else "2001:db8::52"
         require(" dev " + DEVICE + " " in ip(family, "route", "get", target, "uid", user))
@@ -111,6 +122,7 @@ def up():
         for route in routes(family):
             ip(family, "route", "add", *route, "table", TABLE)
         ip(family, "rule", "add", *route_rule(user))
+    ip("-4", "rule", "add", *return_rule())
     verify()
 
 
@@ -120,6 +132,7 @@ def down():
         return
     user = marker.read_text()
     require(user.isdecimal() and int(user) >= 500)
+    ip("-4", "rule", "del", *return_rule(), check=False)
     for family in ("-4", "-6"):
         ip(family, "rule", "del", *route_rule(user), check=False)
         for route in routes(family):

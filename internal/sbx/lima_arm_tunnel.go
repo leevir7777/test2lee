@@ -94,10 +94,12 @@ LEE_ROUTER
 cat >"$tmp/lee-tun.service" <<'LEE_NETWORK'
 ` + limaArmTunUnit + `LEE_NETWORK
 install -m 0700 "$tmp/route.py" route.py
-install -m 0644 "$tmp/lee-tun.service" /etc/systemd/system/lee-tun.service
-install -d -m 0755 /etc/systemd/system/lee-sandbox-guestd.service.d /etc/systemd/system/lee-login.service.d
-printf '%s\n' '[Unit]' 'Wants=lee-tun.service' > /etc/systemd/system/lee-sandbox-guestd.service.d/lee-network.conf
-printf '%s\n' '[Unit]' 'BindsTo=lee-tun.service' 'After=lee-tun.service' > /etc/systemd/system/lee-login.service.d/lee-network.conf
+# Scope service dependencies to this boot. A previous Lee version may
+# reuse this disk after shutdown with a different runtime configuration.
+install -m 0644 "$tmp/lee-tun.service" /run/systemd/system/lee-tun.service
+install -d -m 0755 /run/systemd/system/lee-sandbox-guestd.service.d /run/systemd/system/lee-login.service.d
+printf '%s\n' '[Unit]' 'Wants=lee-tun.service' > /run/systemd/system/lee-sandbox-guestd.service.d/lee-network.conf
+printf '%s\n' '[Unit]' 'BindsTo=lee-tun.service' 'After=lee-tun.service' > /run/systemd/system/lee-login.service.d/lee-network.conf
 systemctl daemon-reload
 `, nil
 }
