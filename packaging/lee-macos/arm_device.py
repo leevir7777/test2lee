@@ -25,8 +25,13 @@ def check_arm_app(app, version, commit):
         archs = subprocess.check_output(["/usr/bin/lipo", "-archs", str(binary)], text=True).split()
         check(archs == ["arm64"], "Expected only ARM64 in " + binary.name)
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(binary)], check=True, timeout=60)
-    raw = subprocess.check_output(["/usr/bin/codesign", "-d", "--entitlements", "-", str(manager)], timeout=20)
-    entitlements = plistlib.loads(raw)
+    # Modern codesign defaults to a human-readable rendering of DER claims.
+    # Request XML explicitly and normalize it before comparing all keys.
+    raw = subprocess.check_output(["/usr/bin/codesign", "--display", "--entitlements", "-", "--xml",
+                                   str(manager)], timeout=20)
+    normalized = subprocess.check_output(["/usr/bin/plutil", "-convert", "xml1", "-o", "-", "-"],
+                                         input=raw, timeout=20)
+    entitlements = plistlib.loads(normalized)
     check(entitlements == {"com.apple.security.virtualization": True,
                            "com.apple.security.network.client": True,
                            "com.apple.security.network.server": True},
