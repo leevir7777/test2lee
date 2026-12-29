@@ -1,15 +1,15 @@
 name: Apple Silicon device DMG
 on:
   push:
-    branches: [arm-device]
+    branches: [arm-device, arm-guest-qa]
 permissions:
   contents: read
 concurrency:
-  group: arm-device-${{ github.sha }}
+  group: arm-device-${{ github.ref_name }}-${{ github.sha }}
   cancel-in-progress: false
 jobs:
   device:
-    name: Build and verify Apple Silicon image
+    name: ${{ github.ref_name == 'arm-device' && 'Build and verify Apple Silicon image' || 'Check Apple Silicon guest test inputs' }}
     # Keep the target fixed. A re-run uses the native build host pool.
     runs-on: ${{ github.run_attempt == 1 && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 45
@@ -24,7 +24,16 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - name: Prepare and check the offline Linux ARM64 verification inputs
+        run: |
+          set -euo pipefail
+          # The offline fixture runs with GOPROXY=off. Cross-building the
+          # application does not populate native test dependencies.
+          go test -mod=readonly -count=1 -run '^TestArmGuestQAFixture$' ./internal/sbx
+          go mod verify
+          python3 -B packaging/lee-macos/test_arm_guest_qa.py
       - name: Check device build inputs
+        if: github.ref_name == 'arm-device'
         env:
           RECIPIENT: ${{ vars.LEE_ARM_TEST_RECIPIENT }}
         run: |
@@ -41,8 +50,10 @@ jobs:
           go mod verify
           python3 -B packaging/lee-macos/test_bundle.py
       - name: Create ARM64 DMG and verify both packages without executing target code
+        if: github.ref_name == 'arm-device'
         run: bash scripts/build-lee-macos.sh --arm-device
       - name: Encrypt the test DMG for local retrieval
+        if: github.ref_name == 'arm-device'
         run: |
           set -euo pipefail
           cd dist
@@ -54,6 +65,7 @@ jobs:
           printf '%s\n' "$GITHUB_SHA" > "$prefix-commit.txt"
           echo "Apple Silicon test DMG only. Runtime and GUI checks pending on device." >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.ref_name == 'arm-device'
         with:
           name: AppleSilicon-device-${{ github.sha }}
           path: |
@@ -64,13 +76,13 @@ jobs:
           retention-days: 1
           compression-level: 0
       - name: Verify Linux ARM64 tunnel, firewall, service and SSH in an offline guest
+        if: github.ref_name == 'arm-device'
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
         timeout-minutes: 25
         run: |
           set -euo pipefail
-          python3 -B packaging/lee-macos/test_arm_guest_qa.py
           if ! command -v qemu-system-aarch64 >/dev/null || ! command -v qemu-img >/dev/null; then
             brew install qemu
           fi
