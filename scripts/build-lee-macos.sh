@@ -66,6 +66,9 @@ if [[ "$failed" == 0 ]]; then
   LEE_TEST_BUNDLED_BROWSER=1 "$bin/lee-browser.test" -test.v -test.timeout=240s -test.run '^TestMacBundledBrowser' | tee "$stage/browser-check.log" || failed=1
   grep -q '^--- PASS: TestMacBundledBrowserLaunch ' "$stage/browser-check.log" || failed=1
   grep -q '^--- PASS: TestMacBundledBrowserDual ' "$stage/browser-check.log" || failed=1
+  if [[ "${LEE_MAC_GUI_SMOKE:-0}" == 1 ]]; then
+    grep -Eq '^[[:space:]]*--- PASS: TestMacBundledBrowserLaunch/WindowServer ' "$stage/browser-check.log" || failed=1
+  fi
 fi
 go build -trimpath -mod=readonly -ldflags "$flags" -o "$bin/LeeSandbox" ./cmd/leesandbox
 go build -trimpath -mod=readonly -ldflags "$flags" -o "$bin/sandbox" ./cmd/sbx
@@ -97,6 +100,9 @@ done
 if [[ "${LEE_TEST_MAC_GUEST:-0}" == 1 ]]; then
   "$bin/lee-browser.test" -test.v -test.timeout=27m -test.run '^TestMacLimaInstalledRuntime$' | tee "$stage/lima-check.log"
   grep -q '^--- PASS: TestMacLimaInstalledRuntime ' "$stage/lima-check.log"
+  if [[ "${LEE_TEST_VZ:-0}" == 1 ]]; then
+    grep -Eq '^[[:space:]]*--- PASS: TestMacLimaInstalledRuntime/LiveBoot ' "$stage/lima-check.log"
+  fi
 fi
 [[ "$failed" == 0 ]] || { echo 'Browser verification failed. No package produced.' >&2; exit 1; }
 rm -f -- "$bin/lee-browser.test"

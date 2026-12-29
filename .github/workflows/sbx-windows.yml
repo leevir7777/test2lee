@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(github.ref_name == 'mac-arm-qa' && '[{"platform":"macos-arm64","runner":"macos-latest"}]' || github.ref_name == 'mac-qa' && '[{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]' || '[{"platform":"windows-amd64","runner":"windows-2025"},{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]') }}
+        include: ${{ fromJSON(github.ref_name == 'mac-arm-qa' && '[{"platform":"macos-arm64","runner":"macos-15"}]' || github.ref_name == 'mac-qa' && '[{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]' || '[{"platform":"windows-amd64","runner":"windows-2025"},{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
     defaults:
@@ -76,6 +76,10 @@ jobs:
             *) exit 1 ;;
           esac
           LEE_TEST_VZ="$vz" bash scripts/build-lee-macos.sh
+          if [[ "$GITHUB_REF_NAME" == main && ( "$vz" != 1 || "$LEE_MAC_GUI_SMOKE" != 1 ) ]]; then
+            echo "::error::Main artifacts require live Apple virtualization and graphical checks on this architecture."
+            exit 1
+          fi
       - name: Native macOS service, terminal and sandbox checks
         if: ${{ !cancelled() && runner.os == 'macOS' && env.LEE_VERSION != '' }}
         run: |
@@ -103,6 +107,9 @@ jobs:
           set -euo pipefail
           LEE_TEST_MAC_DESKTOP=1 go test -mod=readonly -count=1 -timeout 12m -v -run '^Test(MacDesktopOfficial(Login)?|MacDesktopIdentityBoundaries|DesktopTunnel(Boundaries|DownloadPin))$' ./internal/sbx | tee "$RUNNER_TEMP/lee-desktop-test.log"
           grep -q '^--- PASS: TestMacDesktopOfficial ' "$RUNNER_TEMP/lee-desktop-test.log"
+          for scenario in LocalSOCKS OfficialTLS; do
+            grep -Eq "^[[:space:]]*--- PASS: TestMacDesktopOfficial/$scenario " "$RUNNER_TEMP/lee-desktop-test.log"
+          done
       - name: Verify both formats and hashes
         run: |
           set -euo pipefail
