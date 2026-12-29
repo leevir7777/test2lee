@@ -99,12 +99,14 @@ cp scripts/sbx-guestd.service "$runtime/sbx-guestd.service"
 
 # Sign nested native executables before hashing. Only the VM manager gets VZ.
 sign=(codesign --force --sign "${LEE_MAC_SIGN_IDENTITY:--}")
+target_cpu="$arch"
+if [[ "$target_cpu" == amd64 ]]; then target_cpu=x86_64; fi
 if [[ "${LEE_MAC_SIGN_IDENTITY:--}" != '-' ]]; then
   sign+=(--timestamp --options runtime)
 fi
 for exe in "$bin/LeeSandbox" "$bin/sandbox" "$runtime/bin/limactl" \
     "$runtime/sing-box-darwin-$arch" "$runtime/mihomo-darwin-$arch" "$runtime/xray-darwin-$arch"; do
-  lipo "$exe" -verify_arch "$(uname -m)"
+  lipo "$exe" -verify_arch "$target_cpu"
   [[ "$exe" != "$bin/LeeSandbox" ]] || continue
   if [[ "$exe" == "$runtime/bin/limactl" ]]; then
     "${sign[@]}" --entitlements third_party/lima/vz.entitlements "$exe"
