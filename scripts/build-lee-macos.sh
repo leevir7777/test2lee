@@ -63,8 +63,9 @@ flags="$flags -X $module/internal/sbx.bundledChromiumSHA256=$browser_sha"
 # this binary out of the signed bundle and out of both final archives.
 go test -mod=readonly -c -ldflags "$flags" -o "$bin/lee-browser.test" ./internal/sbx
 if [[ "$failed" == 0 ]]; then
-  LEE_TEST_BUNDLED_BROWSER=1 "$bin/lee-browser.test" -test.v -test.timeout=120s -test.run '^TestMacBundledBrowser' | tee "$stage/browser-check.log" || failed=1
+  LEE_TEST_BUNDLED_BROWSER=1 "$bin/lee-browser.test" -test.v -test.timeout=240s -test.run '^TestMacBundledBrowser' | tee "$stage/browser-check.log" || failed=1
   grep -q '^--- PASS: TestMacBundledBrowserLaunch ' "$stage/browser-check.log" || failed=1
+  grep -q '^--- PASS: TestMacBundledBrowserDual ' "$stage/browser-check.log" || failed=1
 fi
 go build -trimpath -mod=readonly -ldflags "$flags" -o "$bin/LeeSandbox" ./cmd/leesandbox
 go build -trimpath -mod=readonly -ldflags "$flags" -o "$bin/sandbox" ./cmd/sbx
@@ -111,8 +112,22 @@ codesign --verify --deep --strict "$stage/recheck/LeeSandbox.app"
 codesign --verify --deep --strict "$stage/recheck/LeeSandbox.app/Contents/Helpers/Chromium.app"
 test ! -e "$stage/recheck/LeeSandbox.app/Contents/MacOS/lee-browser.test"
 ln -s /Applications "$stage/image/Applications"
+cat > "$stage/image/安装说明 - Install.txt" <<'EOF'
+Lee Sandbox  ·  macOS
+
+将 LeeSandbox 拖到 Applications 文件夹，复制完成后推出磁盘映像。
+从“应用程序”打开 LeeSandbox，按工作台引导完成初始化。
+更新前请先保存工作，从菜单栏退出 Lee Sandbox，再替换原应用。
+共享文件夹时，请核对目录和读写权限。默认只读。
+
+Drag LeeSandbox to Applications, then eject this disk image.
+Open LeeSandbox from Applications and follow the setup steps.
+To update, save your work, quit Lee Sandbox from the menu bar and replace the app.
+Check the folder and its access mode before sharing. New shares are read-only by default.
+EOF
 hdiutil create -quiet -fs HFS+ -format UDZO -volname 'Lee Sandbox' -srcfolder "$stage/image" "$stage/$prefix.dmg"
 hdiutil verify -quiet "$stage/$prefix.dmg"
+python3 -B "$tools/verify_install.py" "$stage/$prefix.dmg" "$stage/recheck/LeeSandbox.app" "$arch" "$version" "$commit"
 (
   cd "$stage"
   shasum -a 256 "$prefix.dmg" "$prefix.zip" > "$prefix-SHA256SUMS.txt"

@@ -10,9 +10,33 @@ import zipfile
 
 import bundle
 from smoke import verify_resources
+from verify_install import validate_layout
 
 
 class PackagingTest(unittest.TestCase):
+    def test_install_image_layout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            alias = root / "Applications"
+            alias.touch()
+            app = root / "LeeSandbox.app"
+            app.mkdir()
+            guide = root / "安装说明 - Install.txt"
+            guide.write_text("Lee Sandbox")
+            with self.assertRaisesRegex(RuntimeError, "installation link"):
+                validate_layout(root)
+            # Windows does not require link privileges to run the layout cases.
+            def linked(path):
+                return path == alias
+            with mock.patch.object(Path, "is_symlink", linked), mock.patch("os.readlink", return_value="/Applications"):
+                self.assertEqual(validate_layout(root), app)
+                guide.write_bytes(b"")
+                with self.assertRaisesRegex(RuntimeError, "instructions"):
+                    validate_layout(root)
+                (root / "stray-file").touch()
+                with self.assertRaisesRegex(RuntimeError, "Unexpected files"):
+                    validate_layout(root)
+
     def test_installer_icon(self):
         icons = bundle.icon_images((bundle.ROOT / "packaging/windows/LeeSandbox.ico").read_bytes())
         self.assertEqual(icons[128], (bundle.ROOT / "internal/sbx/web/lee-icon.png").read_bytes())

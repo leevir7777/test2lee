@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(github.ref_name == 'mac-arm-qa' && '[{"platform":"macos-arm64","runner":"macos-15"}]' || github.ref_name == 'mac-qa' && '[{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]' || '[{"platform":"windows-amd64","runner":"windows-2025"},{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]') }}
+        include: ${{ fromJSON(github.ref_name == 'mac-arm-qa' && '[{"platform":"macos-arm64","runner":"macos-latest"}]' || github.ref_name == 'mac-qa' && '[{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]' || '[{"platform":"windows-amd64","runner":"windows-2025"},{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
     defaults:

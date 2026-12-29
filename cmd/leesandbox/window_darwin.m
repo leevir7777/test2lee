@@ -5,6 +5,8 @@
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
 #import <QuartzCore/QuartzCore.h>
+#include <stdio.h>
+#include <sys/stat.h>
 #include <string.h>
 #include "window_darwin.h"
 #include "_cgo_export.h"
@@ -35,6 +37,9 @@
 - (void)reloadWorkbench:(id)sender;
 - (void)showRecovery;
 - (void)smokeAfterAuthentication;
+- (void)smokeCancelPicker;
+- (void)smokeAwaitPanel:(NSOpenPanel *)panel deadline:(NSTimeInterval)deadline;
+- (void)smokeAwaitRecovery:(NSTimeInterval)deadline;
 @end
 
 static LeeWorkbench *host;
@@ -50,6 +55,34 @@ static void showNotice(NSString *title, NSString *body) {
     alert.informativeText = body;
     [alert addButtonWithTitle:label(@"确定", @"OK")];
     [alert runModal];
+}
+
+// Both the native picker and the isolated GUI check use the same controls
+// and selection decoder. No URL is read for Cancel, Abort or a smoke run.
+static NSOpenPanel *leeMountPanel(void) {
+    NSOpenPanel *panel = [NSOpenPanel openPanel];
+    panel.canChooseFiles = NO;
+    panel.canChooseDirectories = YES;
+    panel.allowsMultipleSelection = NO;
+    panel.resolvesAliases = NO;
+    panel.canCreateDirectories = NO;
+    panel.showsHiddenFiles = NO;
+    panel.treatsFilePackagesAsDirectories = NO;
+    panel.prompt = label(@"选择目录", @"Choose Folder");
+    panel.message = label(@"选择要共享的项目目录", @"Choose the project folder to share");
+    return panel;
+}
+
+static int leeMountResult(NSOpenPanel *panel, NSModalResponse response, char **value) {
+    if (response == NSModalResponseCancel) return 0;
+    if (response != NSModalResponseOK || !host || host.smoke || !host.ready ||
+        host.ending || host.stopping || !value) return -1;
+    NSURL *url = panel.URL;
+    if (!url.isFileURL || !url.path.isAbsolutePath) return -1;
+    const char *path = url.fileSystemRepresentation;
+    if (!path) return -1;
+    *value = strdup(path);
+    return *value ? 1 : -1;
 }
 
 @implementation LeeWorkbench
@@ -334,18 +367,90 @@ static void showNotice(NSString *title, NSString *body) {
         if (show.target != self || show.action != @selector(focus:)) { [self finish:13]; return; }
         [menu performActionForItemAtIndex:0];
         if (!self.window.isVisible || !self.status.button) { [self finish:14]; return; }
-        // Simulate a navigation failure, then issue a real request through the
-        // native retry button. Authentication must succeed again before exit.
-        [self showRecovery];
-        if (!self.web.hidden || !self.retry.enabled || self.ready) { [self finish:15]; return; }
-        self.smokeStage = 2;
-        [self.retry performClick:nil];
+        [self smokeCancelPicker];
         return;
     }
     if (self.smokeStage != 2 || !leeSmokeClosePref(2)) { [self finish:16]; return; }
     self.smokeStage = 3;
     [self.window performClose:nil];
     if (!self.stopping || !self.progress || !self.web.hidden) [self finish:17];
+}
+
+// Only the empty temporary HOME accepted by Go can enter this state.
+// Never call leeChooseMount on the main queue: it is a synchronous bridge
+// for a background HTTP handler. Use a sheet and keep AppKit processing events.
+- (void)smokeCancelPicker {
+    if (!self.smoke || self.smokeStage != 1 || self.ending || self.stopping) return;
+    self.smokeStage = 4;
+    NSString *home = NSProcessInfo.processInfo.environment[@"HOME"];
+    if (![home isAbsolutePath] || ![home.lastPathComponent hasPrefix:@"lee-wk-smoke-"] ||
+        self.window.attachedSheet || NSApp.modalWindow) { [self finish:19]; return; }
+    NSString *fixture = [home stringByAppendingPathComponent:@"PanelFixture"];
+    const char *diskPath = fixture.fileSystemRepresentation;
+    struct stat st;
+    if (!diskPath || lstat(diskPath, &st) != 0 || !S_ISDIR(st.st_mode) ||
+        (st.st_mode & 0777) != 0700) { [self finish:19]; return; }
+    NSOpenPanel *panel = leeMountPanel();
+    panel.directoryURL = [NSURL fileURLWithPath:fixture isDirectory:YES];
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (self.ending) return;
+        char *value = NULL;
+        if (self.smokeStage != 5 || response != NSModalResponseCancel ||
+            leeMountResult(panel, response, &value) != 0 || value != NULL) {
+            [self finish:20];
+            return;
+        }
+        self.smokeStage = 6;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self smokeAwaitRecovery:NSProcessInfo.processInfo.systemUptime + 5.0];
+        });
+    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 250*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        [self smokeAwaitPanel:panel deadline:NSProcessInfo.processInfo.systemUptime + 10.0];
+    });
+}
+
+- (void)smokeAwaitPanel:(NSOpenPanel *)panel deadline:(NSTimeInterval)deadline {
+    if (!self.smoke || self.ending || self.smokeStage != 4) return;
+    if ((self.window.attachedSheet == panel || panel.sheetParent == self.window) && panel.isVisible) {
+        self.smokeStage = 5;
+        // Only cancel this exact picker. Never send keystrokes, global
+        // dismissals, simulated approvals or actions to a permission prompt.
+        [panel cancel:nil];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5*NSEC_PER_SEC),dispatch_get_main_queue(),^{
+            if (!self.ending && self.smokeStage == 5) [self finish:21];
+        });
+        return;
+    }
+    if (NSProcessInfo.processInfo.systemUptime >= deadline) {
+        [panel cancel:nil];
+        [self finish:22];
+        return;
+    }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        [self smokeAwaitPanel:panel deadline:deadline];
+    });
+}
+
+- (void)smokeAwaitRecovery:(NSTimeInterval)deadline {
+    if (!self.smoke || self.ending || self.smokeStage != 6) return;
+    if (self.window.attachedSheet || NSApp.modalWindow) {
+        if (NSProcessInfo.processInfo.systemUptime >= deadline) { [self finish:23]; return; }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+            [self smokeAwaitRecovery:deadline];
+        });
+        return;
+    }
+    [self focus:nil];
+    if (!self.ready || !self.window.isVisible || self.web.hidden || !self.status.button) { [self finish:24]; return; }
+    puts("Lee Sandbox NSOpenPanel visible, cancelled and dismissed");
+    fflush(stdout);
+    // Exercise recovery and require a new authenticated request after Cancel.
+    self.smokeStage = 1;
+    [self showRecovery];
+    if (!self.web.hidden || !self.retry.enabled || self.ready) { [self finish:15]; return; }
+    self.smokeStage = 2;
+    [self.retry performClick:nil];
 }
 
 - (void)requestClose:(BOOL)explicitQuit {
@@ -467,23 +572,8 @@ int leeChooseMount(char **value) {
             if (!host || host.ending || host.stopping || host.smoke || !host.ready ||
                 host.requesting || NSApp.modalWindow || host.window.attachedSheet) return;
             [host focus:nil];
-            NSOpenPanel *panel = [NSOpenPanel openPanel];
-            panel.canChooseFiles = NO;
-            panel.canChooseDirectories = YES;
-            panel.allowsMultipleSelection = NO;
-            panel.resolvesAliases = NO;
-            panel.canCreateDirectories = NO;
-            panel.showsHiddenFiles = NO;
-            panel.treatsFilePackagesAsDirectories = NO;
-            panel.prompt = label(@"选择目录", @"Choose Folder");
-            panel.message = label(@"选择要共享的项目目录", @"Choose the project folder to share");
-            if ([panel runModal] != NSModalResponseOK) { result = 0; return; }
-            NSURL *url = panel.URL;
-            if (!url.isFileURL || !url.path.isAbsolutePath || !host.ready || host.ending || host.stopping) return;
-            const char *path = url.fileSystemRepresentation;
-            if (!path) return;
-            *value = strdup(path);
-            if (*value) result = 1;
+            NSOpenPanel *panel = leeMountPanel();
+            result = leeMountResult(panel, [panel runModal], value);
         }
     });
     return result;

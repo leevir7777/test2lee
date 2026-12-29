@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -93,7 +94,11 @@ def window_lifecycle(gui, env):
                         LEE_SANDBOX_HOST_SSH=str(home / ".ssh"), LIMA_HOME=str(home / "lima"))
         for key in ("LEE_SANDBOX_LOCAL", "LEE_SANDBOX_ROAMING", "LEE_SANDBOX_HOST_SSH", "LIMA_HOME"):
             Path(isolated[key]).mkdir(mode=0o700)
+        fixture = home / "PanelFixture"
+        fixture.mkdir(mode=0o700)
         output = subprocess.check_output([str(gui)], cwd=home, env=isolated, timeout=90, text=True)
+        check("Lee Sandbox NSOpenPanel visible, cancelled and dismissed" in output.splitlines(),
+              "Native picker cancellation was not observed")
         check("WKWebView authenticated, hidden, restored, reconnected and stopped" in output,
               "macOS window lifecycle did not reach verified shutdown")
         roaming = home / "Roaming"
@@ -101,7 +106,20 @@ def window_lifecycle(gui, env):
               "macOS close preference was not persisted")
         check(not (roaming / "leesandbox.lock").read_bytes().strip(b"\x00"),
               "macOS workbench did not clear its focus record")
-        print("Verified WKWebView authentication, menu bar hide/restore, native reconnect and full exit")
+        check(not any(fixture.iterdir()), "Folder picker changed its fixture")
+        db = roaming / "state.db"
+        check(db.is_file() and not db.is_symlink() and db.resolve().parent == roaming, "Missing isolated state DB")
+        connection = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=2)
+        try:
+            check(not connection.execute("SELECT 1 FROM sandboxes LIMIT 1").fetchone(),
+                  "Window test encountered a registered guest")
+            check(not connection.execute("SELECT 1 FROM settings WHERE key GLOB 'directory_grants:*' "
+                                         "OR key GLOB 'mounts:*' LIMIT 1").fetchone(),
+                  "Cancelling the native picker created a grant or a mount")
+        finally:
+            connection.close()
+        print("Verified WKWebView authentication, menu bar hide/restore, native folder cancellation "
+              "without shares, reconnect and full exit")
 
 
 def main(app, arch, version, commit):
