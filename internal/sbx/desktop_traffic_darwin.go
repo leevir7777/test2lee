@@ -13,6 +13,12 @@ func (s *Service) observeDesktopRoute(sb *Sandbox) desktopRouteEvidence {
 // through the selected tunnel during the observation. An IP checker, an
 // idle socket or an earlier launch cannot satisfy a fresh traffic check.
 func (s *Service) watchDesktopRoute(ctx context.Context, sb *Sandbox, profile string, span time.Duration) (ev desktopRouteEvidence) {
+	return s.watchMacDesktopRoute(ctx, sb, profile, span, nil)
+}
+
+// Manual observations start at call time. A launch observation alone can
+// include traffic from before the window became visible, on its own relay.
+func (s *Service) watchMacDesktopRoute(ctx context.Context, sb *Sandbox, profile string, span time.Duration, initial *desktopRelayBaseline) (ev desktopRouteEvidence) {
 	if sb == nil || ctx.Err() != nil {
 		ev.Unavailable = true
 		return
@@ -34,8 +40,20 @@ func (s *Service) watchDesktopRoute(ctx context.Context, sb *Sandbox, profile st
 	ev.Running, ev.MainPID, ev.MainStarted = true, sess.PID, sess.StartedMS
 	ev.observedExe = sess.image
 	t, launch := sess.relay, sess.launchSettings
+	owner := macDesktopIdentity{pid: sess.PID, started: sess.StartedMS, profile: sess.Profile, image: sess.image}
 	s.desktopMu.Unlock()
-	start := t.received.Load()
+	start, ok := initial.begin(t)
+	if !ok || limaARMGuest && t.listener == nil {
+		ev.Unavailable = true
+		return
+	}
+	if limaARMGuest {
+		owner.endpoint = t.endpoint()
+		if !owner.owns() {
+			ev.Conflict = true
+			return
+		}
+	}
 	ev.Locale = launch.lang
 	ev.LocaleState = "unknown"
 	ev.WindowState = desktopWindowState(ev.MainPID, ev.MainStarted)
@@ -69,13 +87,13 @@ func (s *Service) watchDesktopRoute(ctx context.Context, sb *Sandbox, profile st
 	case <-time.After(span):
 	}
 	s.desktopMu.Lock()
-	owned := s.desktops[sb.ID] == sess && sess.State == DesktopStateRunning && s.desktopProcessOwnsLocked(sess)
+	owned := s.desktops[sb.ID] == sess && sess.State == DesktopStateRunning && sess.relay == t && s.desktopProcessOwnsLocked(sess)
 	s.desktopMu.Unlock()
-	if !owned || ctx.Err() != nil || t.ctx.Err() != nil {
+	if !owned || ctx.Err() != nil || t.ctx.Err() != nil || limaARMGuest && !owner.owns() {
 		ev.Unavailable = true
 		return
 	}
-	if s.confirmDesktopRoute(ctx, sb, p, launch.routeKey) != nil {
+	if s.confirmDesktopRoute(ctx, sb, p, launch.routeKey) != nil || t.ctx.Err() != nil {
 		ev.Conflict = true
 		return
 	}
@@ -83,6 +101,10 @@ func (s *Service) watchDesktopRoute(ctx context.Context, sb *Sandbox, profile st
 	ev.Expected = int(t.accepted.Load())
 	ev.Vendor = int(t.vendor.Load())
 	ev.Received = t.received.Load() - start
+	if ev.Received < 0 {
+		ev.Unavailable = true
+		return
+	}
 	ev.DeltaOnly = true
 	if ev.Vendor > 0 && ev.Received > 0 && desktopLaunchCheck(ev, sb) == nil {
 		ev.Matches = 1 // lower bound. No HTTP bodies or domain history are stored.

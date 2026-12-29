@@ -1,13 +1,146 @@
 package sbx
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestLimaArmResumptionChecksAllExports(t *testing.T) {
+	const home = "/qa/home"
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	a := DirMount{HostPath: home + "/项目 one", ReadOnly: true}
+	b := DirMount{HostPath: home + "/Code"}
+	share := func(m DirMount) map[string]any {
+		target, err := limaPathUnder(m.HostPath, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{"location": m.HostPath, "mountPoint": target, "writable": !m.ReadOnly}
+	}
+	makeConfig := func(items ...map[string]any) []byte {
+		if items == nil {
+			items = []map[string]any{}
+		}
+		data, err := json.Marshal(items)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return []byte("vmType: vz\nmountType: virtiofs\nmounts: " + string(data))
+	}
+	changed := share(a)
+	changed["mountPoint"] = "/mnt/lee/wrong"
+	unknown := share(a)
+	unknown["extra"] = true
+	for _, tc := range []struct {
+		name   string
+		config []byte
+		wanted []DirMount
+		valid  bool
+	}{
+		{"empty", makeConfig(), nil, true},
+		{"reordered", makeConfig(share(b), share(a)), []DirMount{a, b}, true},
+		{"last removed", makeConfig(share(a)), nil, false},
+		{"extra share", makeConfig(share(b), share(a)), []DirMount{a}, false},
+		{"missing share", makeConfig(share(a)), []DirMount{a, b}, false},
+		{"repeated", makeConfig(share(a), share(a)), []DirMount{a, b}, false},
+		{"write upgrade", makeConfig(share(DirMount{HostPath: a.HostPath})), []DirMount{a}, false},
+		{"write removed", makeConfig(share(DirMount{HostPath: b.HostPath, ReadOnly: true})), []DirMount{b}, false},
+		{"moved mount", makeConfig(changed), []DirMount{a}, false},
+		{"extra option", makeConfig(unknown), []DirMount{a}, false},
+		{"missing list", []byte("vmType: vz"), nil, false},
+		{"unexpected driver", []byte(strings.Replace(string(makeConfig(share(a))), "virtiofs", "9p", 1)), []DirMount{a}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := checkLimaArmExports(tc.config, tc.wanted); (err == nil) != tc.valid {
+				t.Fatal("unexpected export decision", err)
+			}
+		})
+	}
+}
+
+func TestLimaArmMountProgramSelection(t *testing.T) {
+	for _, op := range []string{"ensure", "check", "remove"} {
+		for _, tag := range []string{"", "lima-0000000000000001"} {
+			script := guestMountScriptTagged(op, "/mnt/lee/test", "/workspace/project", true, tag)
+			if strings.Contains(script, "os.initgroups(") != (limaARMGuest && tag != "" && op != "remove") {
+				t.Fatal("unexpected permission check", op, tag)
+			}
+			if strings.Count(script, "/usr/bin/python3") != 1 {
+				t.Fatal("extra permission process")
+			}
+		}
+	}
+}
+
+func TestLimaArmMountPermissionLogic(t *testing.T) {
+	python := "/usr/bin/python3"
+	if runtime.GOOS == "windows" {
+		python, _ = exec.LookPath("python.exe")
+		if python == "" || strings.Contains(strings.ToLower(python), "windowsapps") {
+			t.Skip("requires local Python")
+		}
+	}
+	program := limaArmMountProgram(501)
+	for _, forbidden := range []string{"os.chown(", "os.chmod(", "usermod", "subprocess."} {
+		if strings.Contains(program, forbidden) {
+			t.Fatal("unexpected guest change", forbidden)
+		}
+	}
+	// Parse the entire program but exercise only the permission callback with
+	// synthetic descriptors and account lookups. No OS credentials are changed.
+	const check = `
+import sys,types
+script=sys.stdin.buffer.read().decode("utf-8")
+compile(script,'guest-mount','exec')
+handler=script[script.index("import pwd"):script.rindex("try:\n    run()")]
+def exercise(uid,ro,read,write,mode,expect,same_dir=True):
+    calls=[]
+    def note(*args):
+        calls.append(args)
+    def refuse(msg):
+        raise ValueError(msg)
+    def opened(dst):
+        assert calls==[("workspace",501), (501,), (501,)]
+        return 2 if same_dir else 3
+    account=types.SimpleNamespace(pw_name="workspace",pw_gid=501,pw_uid=uid)
+    sys.modules["pwd"]=types.SimpleNamespace(getpwnam=lambda name:account)
+    fake=types.SimpleNamespace(initgroups=note,setgid=note,setuid=note,getresuid=lambda:(uid,)*3,
+          access=lambda p,m,dir_fd: read if m==5 else write,R_OK=4,X_OK=1,W_OK=2)
+    scope=dict(os=fake,ro=ro,done=note,refuse=refuse,open_dir=opened,
+               dst="/workspace/test",same=lambda a,b:a==b,readonly=lambda d:mode)
+    try:
+        exec(handler,scope)
+        scope["mounted"](2)
+    except ValueError:
+        assert not expect and (uid==501 or not calls)
+    else:
+        assert expect and calls[-1]==("mounted",)
+exercise(501,True,True,False,True,True)
+exercise(501,False,True,True,False,True)
+exercise(502,False,True,True,False,False)
+exercise(501,False,True,False,False,False)
+exercise(501,True,False,False,True,False)
+exercise(501,True,True,True,True,False)
+exercise(501,True,True,False,False,False)
+exercise(501,False,True,True,False,False,False)
+`
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, python, "-I", "-S", "-B", "-c", check)
+	cmd.Stdin = strings.NewReader(program)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("guest permission simulation: %v: %s", err, out)
+	}
+}
 
 func TestLimaSharePath(t *testing.T) {
 	const base = "/Users/test"

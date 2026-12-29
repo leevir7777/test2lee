@@ -9,6 +9,32 @@ package sbx
 #include <stdlib.h>
 #include <string.h>
 
+// Check the actual running code, including helpers. A valid file on disk
+// cannot by itself prove which image owns a particular TCP connection.
+static int leeCheckRunningSignature(int pid, const char *identity) {
+    int ok = 0;
+    SecCodeRef code = NULL;
+    SecRequirementRef requirement = NULL;
+    CFNumberRef number = CFNumberCreate(NULL, kCFNumberIntType, &pid);
+    CFStringRef spec = CFStringCreateWithCString(NULL, identity, kCFStringEncodingUTF8);
+    const void *keys[] = { kSecGuestAttributePid };
+    const void *values[] = { number };
+    CFDictionaryRef attrs = NULL;
+    if (!number || !spec) goto done;
+    attrs = CFDictionaryCreate(NULL, keys, values, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (!attrs || SecCodeCopyGuestWithAttributes(NULL, attrs, kSecCSDefaultFlags, &code) != errSecSuccess ||
+        !code || SecRequirementCreateWithString(spec, kSecCSDefaultFlags, &requirement) != errSecSuccess ||
+        !requirement) goto done;
+    ok = SecCodeCheckValidity(code, kSecCSDefaultFlags, requirement) == errSecSuccess;
+done:
+    if (requirement) CFRelease(requirement);
+    if (code) CFRelease(code);
+    if (attrs) CFRelease(attrs);
+    if (spec) CFRelease(spec);
+    if (number) CFRelease(number);
+    return ok;
+}
+
 // Static verification only. Never request kSecCSAllowNetworkAccess,
 // notarization, a signing identity, or access to a user's keychain.
 static int leeCheckStaticSignature(const char *path, int directory, const char *identity, int lima) {
@@ -53,6 +79,14 @@ import "C"
 import "unsafe"
 
 func init() {
+	macCheckRunning = func(pid int, requirement string) bool {
+		if pid < 2 || int(C.int(pid)) != pid || requirement == "" {
+			return false
+		}
+		req := C.CString(requirement)
+		defer C.free(unsafe.Pointer(req))
+		return C.leeCheckRunningSignature(C.int(pid), req) == 1
+	}
 	macCheckStatic = func(path, requirement string, directory, lima bool) int {
 		cpath, req := C.CString(path), C.CString(requirement)
 		defer C.free(unsafe.Pointer(cpath))

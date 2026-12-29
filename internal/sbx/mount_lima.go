@@ -9,7 +9,10 @@ import (
 	"os"
 	"path"
 	"runtime"
+	"strconv"
 	"strings"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // A cached Stopped row can survive a crash while VZ still exposes the
@@ -113,6 +116,76 @@ func limaMountTag(source, guest string) string {
 	return fmt.Sprintf("lima-%x", hash[:8])
 }
 
+// Verify permissions in the existing short-lived helper. The same bounded
+// guest call handles initial mounts, read-only observations and reconnects.
+// Drop this process's privileges permanently before reopening the target.
+func limaArmMountProgram(hostUID int) string {
+	return guestMountHelpers + `
+import pwd
+host_uid = ` + strconv.Itoa(hostUID) + `
+try:
+    workspace = pwd.getpwnam("workspace")
+except KeyError:
+    refuse("虚拟机缺少工作账户")
+if not (500 <= host_uid < 2**31 and host_uid != 65534 and workspace.pw_uid == host_uid):
+    refuse("工作账户与 Mac 用户的 UID 不一致，请使用创建沙箱的用户，或迁移到新沙箱")
+
+def mounted(target):
+    os.initgroups(workspace.pw_name, workspace.pw_gid)
+    os.setgid(workspace.pw_gid)
+    os.setuid(workspace.pw_uid)
+    if os.getresuid() != (host_uid,)*3:
+        refuse("未能确认共享目录的工作账户")
+    try:
+        current = open_dir(dst)
+        if not same(current,target) or readonly(current) != ro:
+            refuse("工作账户看到的目录或只读属性不一致")
+        if not os.access(".",os.R_OK | os.X_OK,dir_fd=current):
+            refuse("工作账户无法读取共享目录，请检查 Mac 的目录权限")
+        if os.access(".",os.W_OK,dir_fd=current) == ro:
+            refuse("工作账户的写入权限与共享设置不一致，请检查 Mac 的目录权限")
+    except PermissionError:
+        refuse("工作账户无法进入共享目录，请检查 Mac 的目录权限")
+    done("mounted")
+` + guestMountInvoke
+}
+
+// A lease pins the configuration to the VM. It does not prove the saved
+// selection still includes every export, especially after the last removal.
+// Recovery is read-only and must not rewrite a running VM's configuration.
+func checkLimaArmExports(config []byte, mounts []DirMount) error {
+	mismatch := errors.New("虚拟机共享目录与当前授权不一致，请停止沙箱后重新启动")
+	var doc map[string]any
+	if yaml.Unmarshal(config, &doc) != nil || doc["vmType"] != "vz" {
+		return mismatch
+	}
+	rows, ok := doc["mounts"].([]any)
+	if !ok || len(rows) != len(mounts) || len(rows) > 0 && doc["mountType"] != "virtiofs" {
+		return mismatch
+	}
+	expected := make(map[string]DirMount, len(mounts))
+	for _, m := range mounts {
+		expected[m.HostPath] = m
+	}
+	for _, row := range rows {
+		entry, ok := row.(map[string]any)
+		if !ok || len(entry) != 3 {
+			return mismatch
+		}
+		location, _ := entry["location"].(string)
+		m, found := expected[location]
+		if !found {
+			return mismatch
+		}
+		point, err := limaSharePath(location)
+		if err != nil || entry["mountPoint"] != point || entry["writable"] != !m.ReadOnly {
+			return mismatch
+		}
+		delete(expected, location)
+	}
+	return nil
+}
+
 func (s *Service) verifyLimaMounts(ctx context.Context, sb *Sandbox) error {
 	mounts, err := s.readMounts(sb.ID)
 	if err != nil {
@@ -131,6 +204,10 @@ func (s *Service) verifyLimaMounts(ctx context.Context, sb *Sandbox) error {
 		}
 		if m.Status != "mounted" {
 			return fmt.Errorf("未能确认共享目录 %s：%s", m.GuestPath, m.Detail)
+		}
+		if limaARMGuest {
+			// The mount helper already verified this exact directory as workspace.
+			continue
 		}
 		// root can bind an inaccessible directory. Check as the real guest
 		// account without creating files or modifying host permissions.

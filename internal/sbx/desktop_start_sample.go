@@ -30,6 +30,12 @@ func desktopLaunchProof(sb *Sandbox, pid int, started int64, route string, ev de
 // visible misses the initial requests on a fast connection. The sampling
 // context lives with this session, not the short launch HTTP request.
 func (s *Service) beginDesktopLaunchSample(sb Sandbox, session *DesktopSession) {
+	s.sampleDesktopLaunch(sb, session, func(ctx context.Context) desktopRouteEvidence {
+		return s.watchDesktopRoute(ctx, &sb, "", 8*time.Second)
+	})
+}
+
+func (s *Service) sampleDesktopLaunch(sb Sandbox, session *DesktopSession, observe func(context.Context) desktopRouteEvidence) {
 	s.desktopMu.Lock()
 	defer s.desktopMu.Unlock()
 	if s.samplingClosed || s.desktops[sb.ID] != session || session.State != DesktopStateRunning ||
@@ -43,7 +49,7 @@ func (s *Service) beginDesktopLaunchSample(sb Sandbox, session *DesktopSession) 
 	go func() {
 		defer s.desktopSampling.Done()
 		defer cancel()
-		ev := s.watchDesktopRoute(ctx, &sb, "", 8*time.Second)
+		ev := observe(ctx)
 		if ctx.Err() != nil || ev.observedRoute == "" {
 			return
 		}

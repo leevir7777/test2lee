@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -127,8 +128,15 @@ func checkMacDesktopNetworkPolicy(t *testing.T, cmd *exec.Cmd, allowed int) {
 	inner := []string{"-p", macDesktopChildProbe, "/usr/bin/true"}
 	baseline := exec.Command(cmd.Path, inner...)
 	baseline.Env, baseline.Dir = cmd.Env, cmd.Dir
+	single := baseline.Run() == nil
+	if runtime.GOARCH == "arm64" {
+		outer := probePolicy("/usr/bin/true") == nil
+		if !single || !outer {
+			t.Fatalf("Standalone policy control failed: inner=%t, outer=%t. Cannot classify a nested denial.", single, outer)
+		}
+	}
 	nested := probePolicy(append([]string{cmd.Path}, inner...)...) == nil
-	t.Logf("Local policy control: single=%t, nested=%t", baseline.Run() == nil, nested)
+	t.Logf("Local policy control: single=%t, nested=%t", single, nested)
 	if nested != macDesktopIsolationAvailable() {
 		t.Error("preflight and actual isolation disagree")
 	}
@@ -343,7 +351,7 @@ func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopSt
 	cmd.Stderr = &stderr
 	cmd.WaitDelay = 2 * time.Second
 	started := time.Now()
-	owner, e := startMacDesktop(ctx, cmd, profile, st.Exe)
+	owner, e := startMacDesktop(ctx, cmd, profile, st.Exe, tunnel)
 	if e != nil {
 		t.Logf("Launch stderr categories=%s", desktopErrorTags(stderr.buf.Bytes()))
 		logDesktopFatal(t, stderr.buf.Bytes())

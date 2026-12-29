@@ -330,23 +330,31 @@ func (s *Service) setDirMounts(id string, mounts []DirMount, confirm mountConfir
 			return nil, err
 		}
 	}
-	for i, m := range clean {
-		real, grant, e := s.authorizeExplicitMountSource(sb.ID, m.HostPath)
-		if e != nil {
-			return nil, e
+	if limaARMGuest {
+		// The confirmed set above includes every selected directory and its
+		// current filesystem identity. Revoke removed grants in the same write.
+		if err := s.replaceConfirmedArmMounts(sb.ID, clean); err != nil {
+			return nil, err
 		}
-		if grant == nil || real != m.RealSource {
-			return nil, errors.New("宿主目录已变更，请重新选择")
-		}
-		if usesLima {
-			if current, e := mountDirectoryID(real); e != nil || current != m.SourceID {
+	} else {
+		for i, m := range clean {
+			real, grant, e := s.authorizeExplicitMountSource(sb.ID, m.HostPath)
+			if e != nil {
+				return nil, e
+			}
+			if grant == nil || real != m.RealSource {
 				return nil, errors.New("宿主目录已变更，请重新选择")
 			}
+			if usesLima {
+				if current, e := mountDirectoryID(real); e != nil || current != m.SourceID {
+					return nil, errors.New("宿主目录已变更，请重新选择")
+				}
+			}
+			clean[i].GrantID = grant.ID
 		}
-		clean[i].GrantID = grant.ID
-	}
-	if err := s.saveMounts(sb.ID, clean); err != nil {
-		return nil, err
+		if err := s.saveMounts(sb.ID, clean); err != nil {
+			return nil, err
+		}
 	}
 	// Running tools cannot retain grants from a prior directory table.
 	s.closeMCP(sb.ID)

@@ -10,32 +10,48 @@ int leeDesktopWindow(int pid, int action) {
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
         if (!app || app.terminated || ![app.bundleIdentifier isEqualToString:@"com.anthropic.claudefordesktop"]) return 0;
         switch (action) {
-            case 0: return app.hidden ? 2 : 1;
+            case 0:
+                if (app.hidden) return 2;
+#if defined(__arm64__)
+                // A running app with no visible windows is not on screen.
+                // Reuse the same PID-only bounds check as startup.
+                break;
+#else
+                return 1;
+#endif
             case 1:
                 if (app.hidden) [app unhide];
                 if (app.active) return 1;
                 return [app activateWithOptions:NSApplicationActivateAllWindows] ? 1 : 0;
             case 2: return [app terminate] ? 1 : 0;
-            case 3: {
-                // Only classify on-screen windows for this verified PID.
-                // No screen capture, prompts, raw titles or events.
-                CFArrayRef windows=CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly,kCGNullWindowID);
-                if (!windows) return 0;
-                int kind=0;
-                for (NSDictionary *info in (__bridge NSArray *)windows) {
-                    if ([info[(id)kCGWindowOwnerPID] intValue] != pid ||
-                        [info[(id)kCGWindowLayer] intValue] != 0) continue;
-                    NSString *title=[info[(id)kCGWindowName] lowercaseString];
-                    kind |= 1;
-                    if ([title containsString:@"error"] || [title containsString:@"fail"]) kind|=2;
-                    if ([title containsString:@"sign in"] || [title containsString:@"login"] || [title containsString:@"log in"]) kind|=4;
-                    if ([title containsString:@"welcome"] || [title containsString:@"get started"]) kind|=8;
-                    if ([title containsString:@"claude"]) kind|=16;
-                }
-                CFRelease(windows);
-                return kind;
-            }
+            case 3: break;
+            default: return 0;
         }
-        return 0;
+        // Only classify on-screen windows for this verified PID.
+        // No screen capture, prompts, raw titles or events.
+        CFArrayRef windows=CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly,kCGNullWindowID);
+        if (!windows) return 0;
+        int kind=0;
+        for (NSDictionary *info in (__bridge NSArray *)windows) {
+            if ([info[(id)kCGWindowOwnerPID] intValue] != pid ||
+                [info[(id)kCGWindowLayer] intValue] != 0) continue;
+#if defined(__arm64__)
+            CGRect bounds;
+            NSDictionary *rect = info[(id)kCGWindowBounds];
+            if ([info[(id)kCGWindowAlpha] doubleValue] <= 0 || !rect ||
+                !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)rect, &bounds) ||
+                bounds.size.width < 240 || bounds.size.height < 160) continue;
+            if (action == 0) { kind = 1; break; }
+#endif
+            NSString *title=[info[(id)kCGWindowName] lowercaseString];
+            kind |= 1;
+            if ([title containsString:@"error"] || [title containsString:@"fail"]) kind|=2;
+            if ([title containsString:@"sign in"] || [title containsString:@"login"] || [title containsString:@"log in"]) kind|=4;
+            if ([title containsString:@"welcome"] || [title containsString:@"get started"]) kind|=8;
+            if ([title containsString:@"claude"]) kind|=16;
+        }
+        CFRelease(windows);
+        if (action == 0) return kind ? 1 : 2;
+        return kind;
     }
 }

@@ -46,7 +46,10 @@ func TestArmGuestQAFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := json.Marshal(map[string]any{
-		"port": port, "bootstrap": bootstrap, "hostname": limaLocalHostname, "check_image": limaCheckImage,
+		// Exercise the actual privilege transition and descriptor checks
+		// against an isolated Linux bind mount. No macOS shares are exposed.
+		"mount_access": strings.TrimSuffix(limaArmMountProgram(21001), guestMountInvoke) + "\nmounted(open_dir(dst))\n",
+		"port":         port, "bootstrap": bootstrap, "hostname": limaLocalHostname, "check_image": limaCheckImage,
 		"tunnel": tunnel, "verify_tunnel": limaArmTunReady,
 		"login": renderLimaLogin(sb, port, "LEE_QA_WORKSPACE_PUB", ""),
 		"ready": limaLoginReadiness(port), "close": limaCloseLogin,

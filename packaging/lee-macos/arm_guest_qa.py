@@ -29,7 +29,7 @@ TUNNEL = "runtime-assets/sing-box-linux-arm64"
 TUNNEL_SHA = "0bd9f22cd677d7fe70324944b3dfaf967971607ac3f713d1b754248d8b0d702d"
 LOGIN_CHECKS = ("proxy-challenge", "service-listening", "host-key", "login-policy")
 STAGES = ("cloud-init", "verified", "veth", "heartbeat", "firewall", "reconciled", "dns",
-          "resources", "tunnel-ready", "workspace-tcp", "proxy-refused", "key-ready",
+          "resources", "mount-access", "tunnel-ready", "workspace-tcp", "proxy-refused", "key-ready",
           *LOGIN_CHECKS, "login", "disconnected", "stopped", "tunnel-restored",
           "restarted", *LOGIN_CHECKS, "reauthenticated", "closed", "complete")
 
@@ -100,7 +100,7 @@ def fixture(work):
     raw = path.read_bytes()
     spec = json.loads(raw)
     require(set(spec) == {"port", "login", "close", "ready", "hostname", "bootstrap", "check_image",
-                          "resources", "challenge", "tunnel", "verify_tunnel"} and spec["port"] == 23452
+                          "resources", "mount_access", "challenge", "tunnel", "verify_tunnel"} and spec["port"] == 23452
             and "lee-tun.service" in spec["tunnel"]
             and spec["login"].count("'LEE_QA_WORKSPACE_PUB'") == 1
             and "ListenAddress 127.0.0.1\n" in spec["login"]
@@ -312,6 +312,40 @@ def prepare_workspace():
           and fields[6] == "disk_kib" and 1536*1024 <= int(fields[4]) <= 2048*1024
           and 0 <= int(fields[5]) <= int(fields[4]) and int(fields[7]) > 0)
 
+def check_mount_access():
+    # Linux-only permission test. Apple VirtioFS still requires a real Mac.
+    with tempfile.TemporaryDirectory(dir="/run", prefix="lee-bind-") as work:
+        root = Path(work)
+        source, target = root / "source", root / "mount"
+        source.mkdir(mode=0o700)
+        target.mkdir(mode=0o700)
+        os.chown(source, 21001, -1)
+        root.chmod(0o711)
+        def verify(mode, ok):
+            result = subprocess.run([sys.executable, "-I", "-S", "-B", "-", "check",
+                                     str(source), str(target), mode],
+                                    input=spec["mount_access"], capture_output=True,
+                                    text=True, timeout=25)
+            check(result.returncode == (0 if ok else 1))
+            if ok:
+                check(result.stdout.strip() == "mounted")
+            else:
+                check(result.stdout.strip() and not result.stderr)
+        run("mount", "--bind", str(source), str(target))
+        try:
+            verify("rw", True)
+            source.chmod(0o500)
+            verify("rw", False)
+            source.chmod(0o700)
+            run("mount", "-o", "remount,bind,ro", str(target))
+            verify("ro", True)
+            source.chmod(0o400)
+            verify("ro", False)
+            source.chmod(0o700)
+            verify("ro", True)
+        finally:
+            run("umount", str(target))
+
 def workspace_probe(allow):
     # No proxy settings or SOCKS client in the application. Run an ordinary
     # socket as the unprivileged workspace account, even on negative tests.
@@ -522,6 +556,8 @@ def main():
         stage("dns")
         prepare_workspace()
         stage("resources")
+        check_mount_access()
+        stage("mount-access")
         verify_tunnel()
         with tempfile.TemporaryDirectory(dir="/run", prefix="lee-keys-") as tmp:
             lifecycle(proc, initial, Path(tmp))

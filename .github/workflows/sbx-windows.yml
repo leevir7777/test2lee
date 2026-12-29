@@ -131,6 +131,12 @@ jobs:
           qemu-system-aarch64 --version
           python3 -B packaging/lee-macos/arm_guest_qa.py "dist/LeeSandbox-$LEE_VERSION-macos-arm64.zip" --timeout 900
           echo "Packaged arm64 guest tested under software emulation only. Does not verify Apple VZ or VirtioFS." >> "$GITHUB_STEP_SUMMARY"
+      - name: Check native Apple Silicon client identity, isolation controls and window state
+        if: ${{ !cancelled() && github.ref_name == 'mac-arm-qa' && matrix.platform == 'macos-arm64' }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          go test -mod=readonly -count=1 -v -run '^Test(MacDesktop(IsolationControls|IsolationDiagnostic|RestoreNeedsWindow|RuntimeIdentity)|DesktopTunnelBoundariesArm.*|Lima(ConfirmedArm.*|Arm.*|ARMServiceDeadline))$' ./internal/sbx
       - name: Official Claude Desktop installation and isolated launch
         if: ${{ !cancelled() && runner.os == 'macOS' && env.LEE_VERSION != '' }}
         run: |

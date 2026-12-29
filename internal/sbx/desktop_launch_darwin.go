@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -79,23 +80,61 @@ func probeMacDesktopIsolation() macIsolationResult {
 		return macIsolationTempDir
 	}
 	args := macDesktopPolicyArgs(local, filepath.Join(root, "roaming"), home, "test", filepath.Join(root, "claude"), 1)
-	args = append(args, macSandboxTool, "-p", macDesktopChildProbe, "/usr/bin/true")
-	cmd := exec.CommandContext(ctx, macSandboxTool, args...)
-	cmd.Dir = home
-	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + home}
-	cmd.WaitDelay = time.Second
-	err = cmd.Run()
-	if ctx.Err() != nil {
-		return macIsolationTimeout
+	run := func(argv ...string) macIsolationResult {
+		cmd := exec.CommandContext(ctx, macSandboxTool, argv...)
+		cmd.Dir = home
+		cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + home}
+		cmd.WaitDelay = time.Second
+		var err error
+		if runtime.GOARCH == "arm64" {
+			cmd.Env = append(cmd.Env, "LC_ALL=C")
+			// Output keeps bounded stderr on ExitError. Never log it.
+			_, err = cmd.Output()
+		} else {
+			err = cmd.Run()
+		}
+		if ctx.Err() != nil {
+			return macIsolationTimeout
+		}
+		if err == nil {
+			return macIsolationOK
+		}
+		var exited *exec.ExitError
+		if errors.As(err, &exited) && exited.Exited() &&
+			(runtime.GOARCH != "arm64" || macSandboxPermissionDenied(exited.Stderr)) {
+			return macIsolationDenied
+		}
+		return macIsolationFailed
 	}
-	if err == nil {
-		return macIsolationOK
+	if runtime.GOARCH == "arm64" {
+		return macArmIsolationControls(args, run)
 	}
-	var exited *exec.ExitError
-	if errors.As(err, &exited) && exited.Exited() {
-		return macIsolationDenied
+	return run(append(args, macSandboxTool, "-p", macDesktopChildProbe, "/usr/bin/true")...)
+}
+
+func macSandboxPermissionDenied(stderr []byte) bool {
+	switch strings.TrimSpace(string(stderr)) {
+	case "sandbox-exec: sandbox_apply: Operation not permitted", "sandbox-exec: sandbox_apply: Permission denied",
+		"sandbox-exec: sandbox_init: Operation not permitted", "sandbox-exec: sandbox_init: Permission denied":
+		return true
 	}
-	return macIsolationFailed
+	return false
+}
+
+// Only a verified pair of working controls can establish a nested denial.
+// A broken standalone policy is inconclusive and always blocks launch.
+func macArmIsolationControls(outer []string, run func(...string) macIsolationResult) macIsolationResult {
+	inner := []string{"-p", macDesktopChildProbe, "/usr/bin/true"}
+	for _, control := range [][]string{inner, append(outer, "/usr/bin/true")} {
+		switch run(control...) {
+		case macIsolationOK:
+		case macIsolationTimeout:
+			return macIsolationTimeout
+		default:
+			return macIsolationFailed
+		}
+	}
+	return run(append(append(outer, macSandboxTool), inner...)...)
 }
 
 func (s *Service) requireMacDesktopIsolation() error {
@@ -199,6 +238,10 @@ func macDesktopCommand(p Paths, id string, st DesktopStatus, settings *desktopLa
 }
 
 func ownsDesktopProcess(pid int, started int64, profile, exe string) bool {
+	return ownsMacDesktopRelay(pid, started, profile, exe, "")
+}
+
+func ownsMacDesktopRelay(pid int, started int64, profile, exe, endpoint string) bool {
 	if pid < 2 || started <= 0 || processCreationMS(pid) != started || !filepath.IsAbs(profile) || !filepath.IsAbs(exe) {
 		return false
 	}
@@ -206,25 +249,7 @@ func ownsDesktopProcess(pid int, started int64, profile, exe string) bool {
 	if e != nil || actual != exe || processCreationMS(pid) != started {
 		return false
 	}
-	profileSeen, proxySeen := false, false
-	for _, arg := range args {
-		switch {
-		case strings.HasPrefix(arg, "--type="):
-			return false
-		case strings.HasPrefix(arg, "--user-data-dir="):
-			if profileSeen || arg != "--user-data-dir="+profile {
-				return false
-			}
-			profileSeen = true
-		case strings.HasPrefix(arg, "--proxy-server="):
-			port, e := strconv.Atoi(strings.TrimPrefix(arg, "--proxy-server=http://127.0.0.1:"))
-			if proxySeen || e != nil || port <= 0 || port > 65535 || arg != "--proxy-server=http://127.0.0.1:"+strconv.Itoa(port) {
-				return false
-			}
-			proxySeen = true
-		}
-	}
-	return profileSeen && proxySeen
+	return desktopRelayArgs(args, profile, endpoint)
 }
 
 // lsof returns both endpoints. Only the exact client->relay tuple counts,
@@ -249,15 +274,45 @@ type macDesktopIdentity struct {
 	pid            int
 	started        int64
 	profile, image string
+	endpoint       string
 	releaseTemp    func()
 }
 
+var macCheckRunning func(pid int, requirement string) bool
+
+func (i macDesktopIdentity) acceptsPeer(peer int, epoch int64) bool {
+	if epoch <= 0 || macStart(peer) != epoch || !i.owns() {
+		return false
+	}
+	if !limaARMGuest {
+		return true
+	}
+	if macCheckRunning == nil {
+		return false
+	}
+	image := processExecutablePath(peer)
+	requirement := macDesktopRequirement
+	if peer != i.pid {
+		if !desktopEmbeddedHelper(i.image, image) {
+			return false
+		}
+		requirement = macDesktopPublisher
+	} else if image != i.image {
+		return false
+	}
+	return macCheckRunning(peer, requirement) && macStart(peer) == epoch &&
+		processExecutablePath(peer) == image && i.owns()
+}
+
 func (i macDesktopIdentity) owns() bool {
-	return ownsDesktopProcess(i.pid, i.started, i.profile, i.image)
+	if limaARMGuest && i.endpoint == "" {
+		return false
+	}
+	return ownsMacDesktopRelay(i.pid, i.started, i.profile, i.image, i.endpoint)
 }
 func (i macDesktopIdentity) peer(ctx context.Context, client, relay string) bool {
 	host, port, e := net.SplitHostPort(client)
-	if e != nil || host != "127.0.0.1" || !i.owns() {
+	if e != nil || host != "127.0.0.1" || limaARMGuest && i.endpoint != "http://"+relay || !i.owns() {
 		return false
 	}
 	query, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -270,7 +325,7 @@ func (i macDesktopIdentity) peer(ctx context.Context, client, relay string) bool
 	epoch := macStart(peer)
 	for pid, n := peer, 0; pid > 1 && n < 24; n++ {
 		if pid == i.pid {
-			return epoch > 0 && macStart(peer) == epoch && i.owns()
+			return i.acceptsPeer(peer, epoch)
 		}
 		info, e := unix.SysctlKinfoProc("kern.proc.pid", pid)
 		if e != nil || int(info.Proc.P_pid) != pid || info.Eproc.Ucred.Uid != uint32(os.Geteuid()) {
@@ -301,7 +356,14 @@ func macDesktopTemp(cmd *exec.Cmd) (func(), error) {
 	}, nil
 }
 
-func startMacDesktop(ctx context.Context, cmd *exec.Cmd, profile, exe string) (macDesktopIdentity, error) {
+func startMacDesktop(ctx context.Context, cmd *exec.Cmd, profile, exe string, relay *desktopTunnel) (macDesktopIdentity, error) {
+	var endpoint string
+	if limaARMGuest {
+		if relay == nil || relay.listener == nil || relay.ctx.Err() != nil {
+			return macDesktopIdentity{}, errDesktopRouteChanged
+		}
+		endpoint = relay.endpoint()
+	}
 	if ctx.Err() != nil {
 		return macDesktopIdentity{}, ctx.Err()
 	}
@@ -317,8 +379,8 @@ func startMacDesktop(ctx context.Context, cmd *exec.Cmd, profile, exe string) (m
 	// entering the profile. Never signal any PID obtained by process name.
 	limit := time.Now().Add(4 * time.Second)
 	for time.Now().Before(limit) && ctx.Err() == nil {
-		id := macDesktopIdentity{cmd.Process.Pid, processCreationMS(cmd.Process.Pid), profile, exe, release}
-		if id.owns() {
+		id := macDesktopIdentity{pid: cmd.Process.Pid, started: processCreationMS(cmd.Process.Pid), profile: profile, image: exe, endpoint: endpoint, releaseTemp: release}
+		if id.owns() && (!limaARMGuest || id.acceptsPeer(id.pid, macStart(id.pid))) {
 			return id, nil
 		}
 		time.Sleep(30 * time.Millisecond)
@@ -418,7 +480,7 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	if e != nil {
 		return fail(errDesktopInventoryChanged)
 	}
-	owner, e := startMacDesktop(ctx, cmd, profile, image)
+	owner, e := startMacDesktop(ctx, cmd, profile, image, tunnel)
 	if e != nil {
 		return fail(e)
 	}
@@ -438,6 +500,7 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	current := func(ctx context.Context) bool {
 		return owner.owns() && s.sameDesktopRoute(ctx, sb, ports, launch.routeKey) && s.verifyLaunchRoute(sb, ports) == nil
 	}
+	baseline := desktopRelayBaseline{relay: tunnel, received: tunnel.received.Load()}
 	tunnel.start(owner.peer, current)
 	go func() {
 		ticker := time.NewTicker(4 * time.Second)
@@ -501,7 +564,14 @@ waitReady:
 	}
 	session.State = DesktopStateRunning
 	s.desktopMu.Unlock()
-	s.beginDesktopLaunchSample(*sb, session)
+	if limaARMGuest {
+		selection := *sb
+		s.sampleDesktopLaunch(selection, session, func(ctx context.Context) desktopRouteEvidence {
+			return s.watchMacDesktopRoute(ctx, &selection, profile, 8*time.Second, &baseline)
+		})
+	} else {
+		s.beginDesktopLaunchSample(*sb, session)
+	}
 	if log != nil {
 		log(launch.startMessage(s.Prefs().Language, st.Version, sb.Name, true))
 	}

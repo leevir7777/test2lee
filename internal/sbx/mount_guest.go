@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 )
@@ -12,7 +13,7 @@ import (
 // identify the selected source or confirm a read-only bind. Reject links,
 // stacked mounts and a local directory standing in for a disconnected
 // drive. Set the read-only attribute before attaching a new mount.
-const guestMountProgram = `
+const guestMountHelpers = `
 import ctypes, os, re, sys
 op, src, dst, flag = sys.argv[1:5]
 ro = flag == "ro"
@@ -112,7 +113,7 @@ def run():
             check(lib.umount2(('/proc/self/fd/%d'%target).encode(),2))
             if dst in table(): refuse("目标仍在使用，未确认卸载")
             done('removed')
-        if readonly(target)==ro: done('mounted')
+        if readonly(target)==ro: mounted(target)
         if op=='check': refuse("实际只读权限与设置不一致")
         tree = target
     else:
@@ -128,7 +129,10 @@ def run():
     target = open_dir(dst)
     if len(table().get(dst,[]))!=1 or not same(source,target) or readonly(target)!=ro:
         refuse("映射来源或权限复核失败")
-    done('mounted')
+    mounted(target)
+`
+
+const guestMountInvoke = `
 try:
     run()
 except AttributeError:
@@ -137,22 +141,31 @@ except OSError as e:
     refuse("目录不可用或含链接，请核对路径及权限 (Linux %s)"%e.errno)
 `
 
+const guestMountProgram = guestMountHelpers + `
+def mounted(target):
+    done('mounted')
+` + guestMountInvoke
+
 func guestMountScript(op, src, dst string, ro bool) string {
 	return guestMountScriptTagged(op, src, dst, ro, "")
 }
 
 func guestMountScriptTagged(op, src, dst string, ro bool, tag string) string {
 	mode := "rw"
+	program := guestMountProgram
 	if ro {
 		mode = "ro"
 	}
 	if tag != "" {
 		mode += " " + shQuote(tag)
+		if limaARMGuest && op != "remove" {
+			program = limaArmMountProgram(os.Getuid())
+		}
 	}
 	// A short-lived wsl.exe process may have its own private mount namespace.
 	// Apply, inspect and revoke in the distribution's persistent systemd namespace.
 	return "test -r /proc/1/ns/mnt && test -x /usr/bin/nsenter || { echo '挂载命名空间不可用'; exit 1; }\n" +
-		"exec /usr/bin/nsenter --target 1 --mount -- /usr/bin/python3 -I -S -B - " + shQuote(op) + " " + shQuote(src) + " " + shQuote(dst) + " " + mode + " <<'LEE_MOUNT'\n" + guestMountProgram + "\nLEE_MOUNT\n"
+		"exec /usr/bin/nsenter --target 1 --mount -- /usr/bin/python3 -I -S -B - " + shQuote(op) + " " + shQuote(src) + " " + shQuote(dst) + " " + mode + " <<'LEE_MOUNT'\n" + program + "\nLEE_MOUNT\n"
 }
 
 func (s *Service) guestMount(ctx context.Context, sb *Sandbox, m DirMount, op string) (bool, error) {

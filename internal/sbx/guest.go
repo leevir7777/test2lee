@@ -460,13 +460,27 @@ func (r *Runtime) restartGuestAgentContext(ctx context.Context, sb *Sandbox, ena
 	if out, err := r.RootExecContext(start, sb, "systemctl restart "+GuestAgentUnitName); err != nil {
 		return fmt.Errorf("sbx: start guest agent: %w: %s", err, strings.TrimSpace(out))
 	}
-	if err := r.waitGuestAgentContext(ctx, sb, 30*time.Second); err != nil {
+	if r.armGuestNetwork() {
+		return r.waitLimaARMServices(ctx, sb)
+	}
+	return r.waitGuestAgentContext(ctx, sb, 30*time.Second)
+}
+
+// systemd starts lee-tun alongside the guestd heartbeat after restart.
+// Give both checks a single window covering TimeoutStartSec=45s and the
+// route probe. The earlier enable/restart deadline must not cancel a healthy
+// tunnel, and a delayed heartbeat must not reset the tunnel's deadline.
+func (r *Runtime) waitLimaARMServices(parent context.Context, sb *Sandbox) error {
+	ready, cancel := context.WithTimeout(parent, 55*time.Second)
+	defer cancel()
+	if err := r.waitGuestAgentContext(ready, sb, 30*time.Second); err != nil {
 		return err
 	}
-	if r.armGuestNetwork() {
-		return r.verifyArmTunnel(start, sb, true)
+	err := r.verifyArmTunnel(ready, sb, true)
+	if ready.Err() != nil {
+		return fmt.Errorf("虚拟机网络服务尚未就绪：%w", ready.Err())
 	}
-	return nil
+	return err
 }
 
 // guestAgentReady checks a state snapshot against the fresh evidence a Ready
