@@ -79,7 +79,7 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 	if err = os.WriteFile(path, []byte(spec), 0600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 23*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 14*time.Minute)
 	defer cancel()
 	cmd, err := wsl2.LimaCommand(ctx, "validate", path)
 	if err != nil {
@@ -121,7 +121,9 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 		defer server.Close()
 		r := s.Runtime()
 		t.Log("Creating isolated Ubuntu instance with the staged VZ driver")
-		if err := r.createLima(ctx, sb, ports, io.Discard); err != nil {
+		createCtx, cancelCreate := context.WithTimeout(ctx, 6*time.Minute)
+		defer cancelCreate()
+		if err := r.createLima(createCtx, sb, ports, io.Discard); err != nil {
 			t.Fatal(err)
 		}
 		defer func() {
@@ -135,7 +137,9 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 		}()
 		for i := 1; i <= 2; i++ {
 			t.Logf("Starting VZ instance for boot %d", i)
-			if err := r.startLima(ctx, sb, io.Discard, &startAttempt{}, func(c context.Context, b *Sandbox) error {
+			bootCtx, cancelBoot := context.WithTimeout(ctx, 7*time.Minute)
+			defer cancelBoot()
+			if err := r.startLima(bootCtx, sb, io.Discard, &startAttempt{}, func(c context.Context, b *Sandbox) error {
 				t.Log("Bootstrapped Ubuntu. Installing the guest service")
 				if err := s.prepareSSHLogin(c, b); err != nil {
 					return err

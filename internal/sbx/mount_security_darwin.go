@@ -19,6 +19,11 @@ func mountDirectoryID(path string) (string, error) {
 }
 func isReparsePoint(path string) (bool, error) {
 	info, e := os.Lstat(path)
+	// Callers check prospective directories, lock files and assets before
+	// creating them. Lstat still identifies dangling links as links.
+	if os.IsNotExist(e) {
+		return false, nil
+	}
 	if e != nil {
 		return false, e
 	}

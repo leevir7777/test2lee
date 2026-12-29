@@ -3,7 +3,7 @@
 package sbx
 
 /*
-#cgo darwin LDFLAGS: -framework AppKit
+#cgo darwin LDFLAGS: -framework AppKit -framework CoreGraphics
 int leeDesktopWindow(int pid, int action);
 */
 import "C"

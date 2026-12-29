@@ -3,6 +3,7 @@ package sbx
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +14,31 @@ import (
 	"testing"
 	"time"
 )
+
+func TestMacBundledBrowserFreshExtensionProfile(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "fresh profile")
+	link, err := isReparsePoint(dir)
+	if err != nil || link {
+		t.Fatalf("absent profile treated as a link or error: %v", err)
+	}
+	r34must(t, InstallExtensions(dir))
+	r34must(t, InstallExtensions(dir))
+	if !browserExtensionsCurrent(dir) {
+		t.Fatal("fresh install missing its extension digest")
+	}
+	asset := filepath.Join(guardExtensionDir(dir), "popup.js")
+	r34must(t, os.Remove(asset))
+	r34must(t, os.Symlink(filepath.Join(dir, "missing"), asset))
+	if e := InstallExtensions(dir); !errors.Is(e, errExtensionChanged) {
+		t.Fatalf("dangling asset link not rejected: %v", e)
+	}
+	if _, e := os.Lstat(filepath.Join(dir, "missing")); !os.IsNotExist(e) {
+		t.Fatal("symlink target was created")
+	}
+	if _, e := isReparsePoint(filepath.Join(dir, extensionStampFile, "invalid")); e == nil {
+		t.Fatal("unexpected path errors must remain fatal")
+	}
+}
 
 func TestMacBundledBrowserPath(t *testing.T) {
 	const main = "/Applications/Work Bench.app/Contents/MacOS/LeeSandbox"

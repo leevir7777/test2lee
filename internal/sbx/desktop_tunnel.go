@@ -20,14 +20,15 @@ import (
 // selected sandbox SOCKS socket. This adapter has no system/direct transport,
 // performs no DNS lookup on the host and never terminates TLS.
 type desktopTunnel struct {
-	listener                   net.Listener
-	server                     *http.Server
-	ctx                        context.Context
-	cancel                     context.CancelFunc
-	dial                       proxy.ContextDialer
-	peer                       func(context.Context, string, string) bool
-	current                    func(context.Context) bool
-	accepted, vendor, received atomic.Int64
+	listener                                                     net.Listener
+	server                                                       *http.Server
+	ctx                                                          context.Context
+	cancel                                                       context.CancelFunc
+	dial                                                         proxy.ContextDialer
+	peer                                                         func(context.Context, string, string) bool
+	current                                                      func(context.Context) bool
+	accepted, vendor, received                                   atomic.Int64
+	rejectedTarget, rejectedPeer, rejectedMethod, failedUpstream atomic.Int64
 }
 
 func newDesktopTunnel(socks int) (*desktopTunnel, error) {
@@ -102,7 +103,17 @@ func (r *desktopTunnel) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 		return
 	}
 	host, ok := desktopConnectHost(q)
-	if !ok || r.peer == nil || r.current == nil || !r.peer(q.Context(), q.RemoteAddr, r.listener.Addr().String()) {
+	if !ok {
+		if q.Method != http.MethodConnect {
+			r.rejectedMethod.Add(1)
+		} else {
+			r.rejectedTarget.Add(1)
+		}
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	if r.peer == nil || r.current == nil || !r.peer(q.Context(), q.RemoteAddr, r.listener.Addr().String()) {
+		r.rejectedPeer.Add(1)
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -114,6 +125,7 @@ func (r *desktopTunnel) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 	}
 	up, e := r.dial.DialContext(ctx, "tcp", net.JoinHostPort(host, "443"))
 	if e != nil {
+		r.failedUpstream.Add(1)
 		w.WriteHeader(http.StatusBadGateway)
 		return
 	}

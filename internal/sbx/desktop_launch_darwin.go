@@ -68,7 +68,8 @@ func macDesktopCommand(p Paths, id string, st DesktopStatus, settings *desktopLa
 	canon := Paths{Local: local}
 	home := macDesktopHome(canon, id)
 	profile := filepath.Join(home, "user-data")
-	for _, path := range []string{home, profile, filepath.Join(home, "Library")} {
+	library := filepath.Join(home, "Library")
+	for _, path := range []string{home, profile, library, filepath.Join(library, "Application Support"), filepath.Join(library, "Application Support", "Claude"), filepath.Join(library, "Caches"), filepath.Join(library, "Logs"), filepath.Join(library, "Preferences")} {
 		if os.MkdirAll(path, 0700) != nil {
 			return nil, "", errDesktopProfile
 		}

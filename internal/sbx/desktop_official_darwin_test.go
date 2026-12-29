@@ -110,8 +110,9 @@ func checkMacDesktopNetworkPolicy(t *testing.T, cmd *exec.Cmd, allowed int) {
 		if _, e := os.Stat(helper); os.IsNotExist(e) {
 			helper = filepath.Join(fw, "Electron Helper.app", "Contents", "MacOS", "Electron Helper")
 		}
-		t.Logf("OS policy: executable realpath=%t, helper realpath=%t, helper executable=%t, own profile realpath=%t",
-			probePolicy("/usr/bin/realpath", exe) == nil, probePolicy("/usr/bin/realpath", helper) == nil, probePolicy("/bin/test", "-x", helper) == nil, probePolicy("/usr/bin/realpath", cmd.Dir) == nil)
+		_, exists := os.Stat("/usr/bin/realpath")
+		t.Logf("OS policy: realpath tool available=%t, executable readable=%t, helper executable=%t, own profile writable=%t, support writable=%t",
+			exists == nil, probePolicy("/bin/test", "-r", exe) == nil, probePolicy("/bin/test", "-x", helper) == nil, probePolicy("/bin/test", "-w", cmd.Dir) == nil, probePolicy("/bin/test", "-w", filepath.Join(cmd.Dir, "Library", "Application Support", "Claude")) == nil)
 		break
 	}
 	if e := check(allowed); e != nil {
@@ -267,6 +268,10 @@ func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopSt
 		t.Fatal(e)
 	}
 	defer owner.releaseTemp()
+	defer func() {
+		t.Logf("Client stderr categories=%s", desktopErrorTags(stderr.buf.Bytes()))
+		logDesktopFatal(t, stderr.buf.Bytes())
+	}()
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait(); close(done) }()
 	defer func() {
@@ -304,6 +309,8 @@ func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopSt
 	defer func() {
 		t.Logf("Client session: eligible CONNECT=%d, verified process=%d, vendor streams=%d, received bytes=%d, app visibility=%s",
 			attempts.Load(), matched.Load(), tunnel.vendor.Load(), tunnel.received.Load(), desktopWindowState(owner.pid, owner.started))
+		t.Logf("Relay rejections: method=%d, destination=%d, owner=%d, upstream failure=%d", tunnel.rejectedMethod.Load(), tunnel.rejectedTarget.Load(), tunnel.rejectedPeer.Load(), tunnel.failedUpstream.Load())
+		logMacDesktopStartup(t, owner, cmd)
 	}()
 	select {
 	case <-seen:
@@ -329,6 +336,52 @@ func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopSt
 	case <-time.After(50 * time.Second):
 		t.Fatal("no verified vendor TLS exchange on this sandbox's SOCKS relay")
 	}
+}
+
+func logMacDesktopStartup(t *testing.T, owner macDesktopIdentity, cmd *exec.Cmd) {
+	if !owner.owns() {
+		return
+	}
+	w := macDesktopWindow(owner.pid, 3)
+	t.Logf("Actual window: on-screen=%t, error title=%t, sign-in title=%t, welcome title=%t, app title=%t", w&1 != 0, w&2 != 0, w&4 != 0, w&8 != 0, w&16 != 0)
+	children, e := exec.Command("/usr/bin/pgrep", "-P", strconv.Itoa(owner.pid)).Output()
+	total, renderers, network, gpu := 0, 0, 0, 0
+	for _, v := range strings.Fields(string(children)) {
+		pid, e := strconv.Atoi(v)
+		if e != nil {
+			continue
+		}
+		exe, args, e := macArgs(pid)
+		if e != nil || !strings.HasPrefix(exe, filepath.Dir(filepath.Dir(owner.image))+"/Frameworks/") {
+			continue
+		}
+		total++
+		for _, arg := range args {
+			switch arg {
+			case "--type=renderer":
+				renderers++
+			case "--type=gpu-process":
+				gpu++
+			case "--utility-sub-type=network.mojom.NetworkService":
+				network++
+			}
+		}
+	}
+	t.Logf("Verified app helper inventory: query=%t, total=%d, renderer=%d, network=%d, GPU=%d", e == nil, total, renderers, network, gpu)
+	count := func(path string) int {
+		files, e := os.ReadDir(path)
+		if e != nil {
+			return -1
+		}
+		return len(files)
+	}
+	tmp := ""
+	for _, v := range cmd.Env {
+		if strings.HasPrefix(v, "TMPDIR=") {
+			tmp = strings.TrimPrefix(v, "TMPDIR=")
+		}
+	}
+	t.Logf("Private data entries: profile=%d, temp=%d, application support=%d, logs=%d", count(owner.profile), count(tmp), count(filepath.Join(cmd.Dir, "Library", "Application Support", "Claude")), count(filepath.Join(cmd.Dir, "Library", "Logs")))
 }
 
 // Test-only diagnostics. Never print paths, command lines, log content or

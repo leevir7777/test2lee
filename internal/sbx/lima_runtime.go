@@ -100,8 +100,11 @@ func limaRun(parent context.Context, stdin string, args ...string) error {
 	var diagnostic bytes.Buffer
 	cmd.Stderr = &diagnostic
 	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
+		if ctx.Err() == context.Canceled {
 			return ctx.Err()
+		}
+		if ctx.Err() == context.DeadlineExceeded {
+			err = ctx.Err()
 		}
 		m := strings.TrimSpace(redactCredentials(diagnostic.String()))
 		if len(m) > 600 {
