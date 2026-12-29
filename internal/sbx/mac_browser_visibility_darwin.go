@@ -5,15 +5,15 @@ package sbx
 /*
 #cgo darwin LDFLAGS: -framework AppKit -framework CoreGraphics
 int leeBrowserHidden(int pid, int restore);
-int leeBrowserScreens(int pid);
+int leeBrowserScreens(int pid, int diagnostic);
 */
 import "C"
 
-func macBrowserScreens(pid int) int {
+func macBrowserScreens(pid, diagnostic int) int {
 	if pid < 2 {
 		return -1
 	}
-	return int(C.leeBrowserScreens(C.int(pid)))
+	return int(C.leeBrowserScreens(C.int(pid), C.int(diagnostic)))
 }
 
 func macBrowserHidden(pid int, restore bool) bool {

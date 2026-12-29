@@ -112,16 +112,16 @@ func TestMacBundledBrowserLaunch(t *testing.T) {
 
 func requireBrowserScreens(t *testing.T, req browserLocaleRequest, want int) {
 	t.Helper()
-	end := time.Now().Add(8 * time.Second)
+	end := time.Now().Add(16 * time.Second)
 	for {
 		r34must(t, req.verify())
-		got := macBrowserScreens(req.PID)
+		got := macBrowserScreens(req.PID, 0)
 		if got == want {
 			t.Logf("WindowServer confirmed %d visible browser window(s) for the managed PID", got)
 			return
 		}
 		if time.Now().After(end) {
-			t.Fatalf("WindowServer reported %d managed windows, expected %d", got, want)
+			t.Fatalf("WindowServer reported %d visible managed windows, expected %d (PID windows=%d, normal layers=%d, opaque full-size=%d, hidden=%t)", got, want, macBrowserScreens(req.PID, 1), macBrowserScreens(req.PID, 2), macBrowserScreens(req.PID, 3), macBrowserHidden(req.PID, false))
 		}
 		time.Sleep(150 * time.Millisecond)
 	}

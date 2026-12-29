@@ -10,12 +10,32 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/leevir7777/Lee-sandbox/internal/claudeinject"
 	"golang.org/x/sys/unix"
 )
+
+// A native helper must be able to enter its own sandbox after inheriting
+// Lee's network policy. Test the OS with two inert, local-only commands
+// before downloading an application or creating a user profile. Cache the
+// result only for this Lee process. A successful check does not replace the
+// real launch policy, peer checks or the window and traffic requirements.
+var macDesktopIsolationAvailable = sync.OnceValue(func() bool {
+	ctx, stop := context.WithTimeout(context.Background(), 4*time.Second)
+	defer stop()
+	const probe = "(version 1)(allow default)(deny network*)"
+	const tool = "/usr/bin/sandbox-exec"
+	cmd := exec.CommandContext(ctx, tool, "-p", probe, tool, "-p", probe, "/usr/bin/true")
+	cmd.Dir = "/"
+	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
+	cmd.WaitDelay = time.Second
+	return cmd.Run() == nil
+})
+
+const macDesktopIsolationMessage = "当前系统无法同时启用桌面版防护和沙箱网络隔离，已阻止启动。"
 
 // An explicit OS egress boundary is required in addition to the Electron
 // flag and HTTP environment. In particular a component ignoring those proxy
@@ -279,6 +299,9 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 		return nil, e
 	} else if target != nil {
 		return nil, s.desktopRouteError(errDesktopOwnerActive)
+	}
+	if !macDesktopIsolationAvailable() {
+		return nil, errors.New(s.restartMessage(macDesktopIsolationMessage, "This Mac could not apply both app and network isolation. Launch blocked."))
 	}
 	st := auditMacDesktop(ctx, macDesktopRoot(s.Paths.Local))
 	if !st.packageReady() {

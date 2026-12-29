@@ -19,6 +19,14 @@ var bundledChromiumSHA256 string
 
 const macBundledProvider = "lee-chromium"
 
+// Directly executing a separate app bundle may leave it hidden. Only raise
+// the exact newly requested instance after verifying its private control pipe.
+func revealBrowserInstance(req browserLocaleRequest) {
+	if req.PID > 1 && req.ownsPipe() && req.verify() == nil {
+		macBrowserHidden(req.PID, true)
+	}
+}
+
 func macBundledExecutable(host string) string {
 	bin := filepath.Dir(host)
 	contents := filepath.Dir(bin)

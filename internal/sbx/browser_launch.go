@@ -143,6 +143,7 @@ func (r browserLocaleRequest) openBlankWindow(ctx context.Context) error {
 	if json.Unmarshal(raw, &window) != nil || window.WindowID == 0 || !r.ownsPipe() {
 		return errors.New("无法确认新窗口属于当前沙箱，已保留原窗口")
 	}
+	revealBrowserInstance(r)
 	if ctx.Value(googleAccountIntent{}) == true {
 		id, err := session.prepareBlankPage(target.TargetID)
 		if err != nil {

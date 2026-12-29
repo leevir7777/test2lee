@@ -5,17 +5,20 @@
 
 // Count only normal on-screen windows. Do not read titles, ask for
 // screen recording permission, capture pixels or enumerate other apps in Go.
-int leeBrowserScreens(int pid) {
+int leeBrowserScreens(int pid, int diagnostic) {
     @autoreleasepool {
-        CFArrayRef windows = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+        CFArrayRef windows = CGWindowListCopyWindowInfo(diagnostic ? kCGWindowListOptionAll : kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
         if (!windows) return -1;
         int n = 0;
         for (NSDictionary *info in (__bridge NSArray *)windows) {
-            if ([info[(id)kCGWindowOwnerPID] intValue] != pid ||
-                [info[(id)kCGWindowLayer] intValue] != 0 ||
-                [info[(id)kCGWindowAlpha] doubleValue] <= 0) continue;
+            if ([info[(id)kCGWindowOwnerPID] intValue] != pid) continue;
+            if (diagnostic == 1) { n++; continue; }
+            if ([info[(id)kCGWindowLayer] intValue] != 0) continue;
+            if (diagnostic == 2) { n++; continue; }
+            if ([info[(id)kCGWindowAlpha] doubleValue] <= 0) continue;
             CGRect bounds;
-            if (CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(id)kCGWindowBounds], &bounds) &&
+            NSDictionary *rect = info[(id)kCGWindowBounds];
+            if (rect && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)rect, &bounds) &&
                 bounds.size.width >= 240 && bounds.size.height >= 160) n++;
         }
         CFRelease(windows);
@@ -32,7 +35,10 @@ int leeBrowserHidden(int pid, int restore) {
             !([app.bundleIdentifier isEqualToString:@"io.ungoogled-software.ungoogled-chromium"] ||
               [app.bundleIdentifier isEqualToString:@"org.chromium.Chromium"] ||
               [app.bundleIdentifier isEqualToString:@"com.google.Chrome"])) return 0;
-        if (restore && app.hidden) [app unhide];
+        if (restore) {
+            if (app.hidden) [app unhide];
+            if (!app.active) [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+        }
         return app.hidden ? 1 : 0;
     }
 }

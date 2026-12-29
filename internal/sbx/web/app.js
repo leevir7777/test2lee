@@ -1702,6 +1702,7 @@ function renderEnvironment() {
   const guest = envItem('guest_agent');
   const desktop = state.desktopStatus;
   const desktopDone = !!desktop?.package_ready;
+  const desktopBlocked = globalThis.leeOnMac && desktop?.issue === 'isolation_unavailable';
   const desktopFailed = state.transfer?.key === 'desktop' && state.transfer.error;
   renderDownloadRoute(rootfs?.present && engine?.present && desktopDone);
 
@@ -1785,9 +1786,9 @@ function renderEnvironment() {
       title: 'Claude 桌面版',
       done: desktopDone,
       state: desktopDone ? 'ok' : desktopFailed ? 'error' : 'idle',
-      status: desktopDone ? '已就绪' : '可选',
+      status: desktopBlocked ? '隔离不可用' : desktopDone ? '已就绪' : '可选',
       desc: desktopPackageHint(desktop),
-      action: desktop?.unavailable
+      action: desktopBlocked ? null : desktop?.unavailable
         ? {label:'重新检测', onClick:loadDesktopComponent}
         : {label: desktopDone ? '已完成' : desktopFailed ? '重试安装' : '安装指定版',
            endpoint: '/api/setup/desktop/download', disabled: desktopDone || !desktop?.package_version},
@@ -1874,6 +1875,7 @@ function renderEnvironment() {
 
 function desktopPackageHint(st) {
   if (!st) return '正在检测本机版本…';
+  if (globalThis.leeOnMac && st.issue === 'isolation_unavailable') return '当前系统无法同时启用桌面版防护和沙箱网络隔离，已阻止启动。';
   if (!st.package_version) return '检测失败，请重新检测';
   if (st.package_ready) return st.package_version + ' · ' + '已验证 Anthropic 签名和版本资源';
   const size = st.package_size ? ' · ' + fmtBytes(st.package_size) : '';
@@ -1931,6 +1933,7 @@ function renderComponents() {
   let desktopCheck = '正在检测本机版本…';
   if (desktop) {
     if (desktop.unavailable) desktopCheck = '检测失败，请重新检测';
+    else if (globalThis.leeOnMac && desktop.issue === 'isolation_unavailable') desktopCheck = '隔离不可用';
     else if (desktop.issue === 'inventory_unavailable') desktopCheck = '无法读取当前用户的安装信息，请重新检测';
     else if (desktop.issue === 'official_files' || desktop.issue === 'upgrade_incomplete') desktopCheck = '客户端文件不完整或未通过验证';
     else if (desktop.issue === 'version_mismatch' || desktop.issue === 'unsupported_version') desktopCheck = '本机版本与沙箱不兼容';
@@ -1956,7 +1959,7 @@ function renderComponents() {
     el('strong', { class: 'component-name', text: name }),
     el('span', { class: 'component-path', text: path, title: path }),
     el('span', { class: 'component-hint muted small', text: hint }),
-    kind === 'Claude 桌面版' && desktop?.package_version && !desktop.package_ready
+    kind === 'Claude 桌面版' && desktop?.package_version && !desktop.package_ready && desktop.issue !== 'isolation_unavailable'
       ? el('button', {type:'button', class:'btn btn-small', text:'安装指定版' + ' ' + desktop.package_version + '…',
           onclick: () => {
             $('env-optional').open = true;
@@ -2359,11 +2362,12 @@ function drawTools(id, sb) {
   const choices = $(id+'-choices');
   choices.replaceChildren(...sandboxTools.map(tool => {
     const active = !!sb && hasFeature(sb, tool.key);
-    const input = el('input', {type:'checkbox', value:tool.key, disabled:active, checked:active || (!sb && tool.key==='terminal')});
+    const blocked = globalThis.leeOnMac && tool.key === 'desktop' && state.desktopStatus?.issue === 'isolation_unavailable';
+    const input = el('input', {type:'checkbox', value:tool.key, disabled:active || !!blocked, checked:active || (!sb && tool.key==='terminal')});
     let hint = tool.hint;
     if (!active && tool.key==='browser') hint = envItem('browser_engine')?.present ? '已安装，可直接使用' : '首次使用前安装引擎';
     if (globalThis.leeOnMac && tool.key === 'browser') hint = '内置 Chromium，独立保存书签和登录状态';
-    const description = el('small',{text:active?'已添加':hint});
+    const description = el('small',{text:blocked?'隔离不可用':active?'已添加':hint});
     if (!active && tool.key === 'desktop') input.onchange = () => {
       if (input.checked) showDesktopHint(description);
       else description.textContent = hint;
@@ -2420,7 +2424,9 @@ async function installSelectedTools(id, features, body) {
     let desktop = false;
     if (features.includes('desktop')) {
       box.textContent = '正在检测本机版本…';
-      desktop = !(await readDesktopStatus()).package_ready;
+      const status = await readDesktopStatus();
+      if (globalThis.leeOnMac && status.issue === 'isolation_unavailable') throw new Error(desktopPackageHint(status));
+      desktop = !status.package_ready;
     }
     if (!desktop && !browser) return;
     if (body.node_link) {

@@ -659,6 +659,7 @@ func launchBrowserObserved(ctx context.Context, engine *Engine, args []string, p
 		return nil, ctx.Err()
 	}
 	b.control.ready.Store(true)
+	revealBrowserInstance(request)
 	success = true
 	return b, nil
 }

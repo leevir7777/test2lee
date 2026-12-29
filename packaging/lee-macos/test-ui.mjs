@@ -105,6 +105,20 @@ test('Mac installs the official desktop through the chosen route once and reuses
   assert.equal(state.envBusy, false);
 });
 
+test('Mac isolation failure stops the installer before importing a node or fetching files', async () => {
+  const {context, nodes, state} = mount('darwin');
+  state.desktopStatus={package_ready:false, package_version:'20.3155.1', issue:'isolation_unavailable'};
+  context.readDesktopStatus=async()=>state.desktopStatus;
+  context.renderEnvironment();
+  context.drawTools('create');
+  assert.match(JSON.stringify(nodes), /隔离不可用/);
+  const request={node_link:'not-a-node'};
+  await assert.rejects(context.installSelectedTools('create',['desktop'],request), /网络隔离/);
+  assert.equal(request.node_link,'not-a-node');
+  assert.equal(state.envBusy,false);
+  await context.installSelectedTools('create',['browser'],{});
+});
+
 test('Windows and older fixtures retain three enabled tool choices', () => {
   for (const platform of ['windows', undefined]) {
     const {context, nodes} = mount(platform);

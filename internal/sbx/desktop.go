@@ -272,6 +272,9 @@ func (st DesktopStatus) publicDesktopStatus() map[string]any {
 			if st.Installed {
 				out["error"] = "无法确认 Claude Desktop 版本或 Anthropic 签名。已阻止启动。"
 			}
+			if st.Issue == "isolation_unavailable" {
+				out["error"] = st.Error
+			}
 		}
 		return out
 	}

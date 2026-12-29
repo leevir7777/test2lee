@@ -214,6 +214,12 @@ func TestMacDesktopOfficialLogin(t *testing.T) {
 // Native, opt-in CI only. No real sandbox, account or external proxy.
 func TestMacDesktopOfficial(t *testing.T) {
 	requireMacDesktopRunner(t)
+	t.Logf("Production nested isolation capability=%t. Exercising the signed app with the full policy in the disposable runner.", macDesktopIsolationAvailable())
+	if !macDesktopIsolationAvailable() {
+		if _, err := (*Server)(nil).installMacDesktop(t.Context(), "", nil); err == nil || err.Error() != macDesktopIsolationMessage {
+			t.Fatal("unavailable isolation did not stop installation early")
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	p := macTestDesktopPaths(t)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/leevir7777/Lee-sandbox/internal/sbxguest"
+	"github.com/miekg/dns"
 )
 
 // dnsForwarder answers DNS inside the guest on DNSListen. Every query is
@@ -131,21 +132,86 @@ func (f *dnsForwarder) serveTCP() {
 	}
 }
 
-// exchange carries one query through the proxy to the first resolver that
-// answers it.
-func (f *dnsForwarder) exchange(ctx context.Context, query []byte) ([]byte, error) {
-	if len(query) < 12 {
-		return nil, errors.New("dns query is shorter than a header")
+// Msg.Unpack tolerates missing records and trailing data. Verify section
+// boundaries against the original wire lengths, including compressed names.
+func validDNSFrame(wire []byte) bool {
+	if len(wire) < 17 || binary.BigEndian.Uint16(wire[4:6]) != 1 || wire[3]&0x40 != 0 {
+		return false
 	}
-	var last error
+	_, end, err := dns.UnpackDomainName(wire, 12)
+	if err != nil || end+4 > len(wire) {
+		return false
+	}
+	offset := end + 4
+	seenOPT := false
+	for _, section := range []int{6, 8, 10} {
+		count := int(binary.BigEndian.Uint16(wire[section:]))
+		for range count {
+			name, end, err := dns.UnpackDomainName(wire, offset)
+			if err != nil || end+10 > len(wire) {
+				return false
+			}
+			if binary.BigEndian.Uint16(wire[end:]) == dns.TypeOPT {
+				if section != 10 || seenOPT || name != "." {
+					return false
+				}
+				seenOPT = true
+			}
+			offset = end + 10 + int(binary.BigEndian.Uint16(wire[end+8:]))
+			if offset > len(wire) {
+				return false
+			}
+		}
+	}
+	return offset == len(wire)
+}
+
+// Never reflect malformed queries, responses or non-query operations back to
+// the local listener.
+func parseDNSMessage(wire []byte, response bool) (*dns.Msg, bool) {
+	if !validDNSFrame(wire) {
+		return nil, false
+	}
+	var m dns.Msg
+	if err := m.Unpack(wire); err != nil || m.Response != response || m.Opcode != dns.OpcodeQuery || len(m.Question) != 1 {
+		return nil, false
+	}
+	if !response && (m.Truncated || m.Authoritative || m.RecursionAvailable || m.Rcode != dns.RcodeSuccess ||
+		len(m.Answer) != 0 || m.Question[0].Qtype == 0 || m.Question[0].Qclass == 0) {
+		return nil, false
+	}
+	return &m, true
+}
+
+func matchesDNSQuestion(request *dns.Msg, wire []byte) bool {
+	reply, ok := parseDNSMessage(wire, true)
+	if !ok || reply.Id != request.Id {
+		return false
+	}
+	q, a := request.Question[0], reply.Question[0]
+	return a.Qtype == q.Qtype && a.Qclass == q.Qclass && dns.CanonicalName(a.Name) == dns.CanonicalName(q.Name)
+}
+
+// Only a matching reply can leave the forwarder. If the proxy is offline,
+// construct a fresh SERVFAIL with the original ID and question, without EDNS
+// options, credentials, upstream errors or unrelated resource records.
+func (f *dnsForwarder) exchange(ctx context.Context, query []byte) ([]byte, error) {
+	request, ok := parseDNSMessage(query, false)
+	if !ok {
+		return nil, errors.New("invalid DNS query")
+	}
 	for _, resolver := range f.resolvers {
+		if ctx.Err() != nil {
+			break
+		}
 		reply, err := f.exchangeWith(ctx, resolver, query)
-		if err == nil {
+		if err == nil && matchesDNSQuestion(request, reply) {
 			return reply, nil
 		}
-		last = err
 	}
-	return nil, last
+	failure := new(dns.Msg).SetRcode(request, dns.RcodeServerFailure)
+	failure.RecursionAvailable = true
+	return failure.Pack()
 }
 
 func (f *dnsForwarder) exchangeWith(ctx context.Context, resolver string, query []byte) ([]byte, error) {
@@ -156,18 +222,13 @@ func (f *dnsForwarder) exchangeWith(ctx context.Context, resolver string, query 
 		return nil, err
 	}
 	defer conn.Close()
-	conn.SetDeadline(time.Now().Add(f.timeout))
+	if err := conn.SetDeadline(time.Now().Add(f.timeout)); err != nil {
+		return nil, err
+	}
 	if err := writeFrame(conn, query); err != nil {
 		return nil, err
 	}
-	reply, err := readFrame(conn)
-	if err != nil {
-		return nil, err
-	}
-	if len(reply) < 12 {
-		return nil, errors.New("dns reply is shorter than a header")
-	}
-	return reply, nil
+	return readFrame(conn)
 }
 
 // A DNS-over-TCP frame is the message behind its 16-bit length.
