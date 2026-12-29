@@ -5,8 +5,37 @@ import plistlib
 import subprocess
 import sys
 import tempfile
+import time
 
 from smoke import check, headless, verify_resources
+
+
+def build_image(image):
+    """Build from a private stage. Retry only a reported transient busy device."""
+    stage = image.parent
+    check(stage.name.startswith(".lee-macos.") and stage.is_dir() and not stage.is_symlink()
+          and image.suffix == ".dmg" and not os.path.lexists(image), "Expected a new staged DMG")
+    source = stage / "image"
+    validate_layout(source)
+    for attempt in range(1, 4):
+        candidate = stage / ("volume-%d.dmg" % attempt)
+        check(not os.path.lexists(candidate), "Unexpected image in private stage")
+        print("Creating compressed DMG (attempt %d)" % attempt, flush=True)
+        result = subprocess.run(["/usr/bin/hdiutil", "create", "-fs", "HFS+", "-format", "UDZO",
+                                 "-volname", "Lee Sandbox", "-srcfolder", str(source), str(candidate)],
+                                env=dict(os.environ, LC_ALL="C"), timeout=420,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if result.returncode:
+            print(result.stdout[-2048:].decode("utf-8", "replace"), file=sys.stderr, flush=True)
+            if attempt < 3 and b"resource busy" in result.stdout.lower():
+                time.sleep(4 * attempt)
+                continue
+            result.check_returncode()
+        check(candidate.is_file() and not candidate.is_symlink(), "DMG was not created")
+        print("Verifying the DMG checksum with hdiutil", flush=True)
+        subprocess.run(["/usr/bin/hdiutil", "verify", str(candidate)], timeout=180, check=True)
+        candidate.rename(image)
+        return
 
 
 def validate_layout(volume):
@@ -56,6 +85,7 @@ def trial(image, previous, arch, version, commit):
         for key in ("LEE_SANDBOX_LOCAL", "LEE_SANDBOX_ROAMING", "LEE_SANDBOX_HOST_SSH", "LIMA_HOME"):
             Path(env[key]).mkdir(mode=0o700)
         # Both paths are fresh subdirectories of the same build stage.
+        print("Launching the unpacked ZIP before replacement", flush=True)
         previous.rename(app)
         headless(verify(app, arch, version, commit), env)
         markers = []
@@ -64,6 +94,7 @@ def trial(image, previous, arch, version, commit):
             marker.write_text("unrelated data", encoding="utf-8")
             markers.append(marker)
         staged = root / "LeeSandbox.app"
+        print("Mounting and verifying the read-only DMG", flush=True)
         subprocess.run(["/usr/bin/hdiutil", "attach", "-readonly", "-nobrowse", "-noautoopen",
                         "-mountpoint", str(volume), str(image)], timeout=90, check=True)
         try:
@@ -73,6 +104,7 @@ def trial(image, previous, arch, version, commit):
             subprocess.run(["/usr/bin/ditto", str(source), str(staged)], timeout=120, check=True)
         finally:
             subprocess.run(["/usr/bin/hdiutil", "detach", str(volume)], timeout=60, check=True)
+        print("Replacing and relaunching under a test account directory", flush=True)
         verify(staged, arch, version, commit)
         app.rename(previous)
         staged.rename(app)
@@ -84,4 +116,6 @@ def trial(image, previous, arch, version, commit):
 
 
 if __name__ == "__main__":
-    trial(Path(sys.argv[1]), Path(sys.argv[2]), *sys.argv[3:])
+    target = Path(sys.argv[1])
+    build_image(target)
+    trial(target, Path(sys.argv[2]), *sys.argv[3:])

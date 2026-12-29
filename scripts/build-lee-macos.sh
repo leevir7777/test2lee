@@ -2,6 +2,7 @@
 # Build the same sbx workbench as Windows on a native macOS runner.
 # The default signature is ad hoc. No credentials, publication or notarization.
 set -euo pipefail
+trap 'echo "macOS build failed at line $LINENO, status $?" >&2' ERR
 cd "$(dirname "$0")/.."
 root="$(pwd -P)"
 [[ "$(uname -s)" == Darwin ]] || { echo 'Run on macOS with Xcode Command Line Tools.' >&2; exit 1; }
@@ -113,8 +114,10 @@ codesign --verify --deep --strict --verbose=2 "$app"
 python3 "$tools/smoke.py" "$app" "$arch" "$version" "$commit"
 
 # Verify the archives before publishing either output to dist.
+echo "Creating and extracting the release ZIP"
 ditto -c -k --keepParent "$app" "$stage/$prefix.zip"
 ditto -x -k "$stage/$prefix.zip" "$stage/recheck"
+echo "Verifying ZIP signatures and excluding the test executable"
 codesign --verify --deep --strict "$stage/recheck/LeeSandbox.app"
 codesign --verify --deep --strict "$stage/recheck/LeeSandbox.app/Contents/Helpers/Chromium.app"
 test ! -e "$stage/recheck/LeeSandbox.app/Contents/MacOS/lee-browser.test"
@@ -132,8 +135,7 @@ Open LeeSandbox from Applications and follow the setup steps.
 To update, save your work, quit Lee Sandbox from the menu bar and replace the app.
 Check the folder and its access mode before sharing. New shares are read-only by default.
 EOF
-hdiutil create -quiet -fs HFS+ -format UDZO -volname 'Lee Sandbox' -srcfolder "$stage/image" "$stage/$prefix.dmg"
-hdiutil verify -quiet "$stage/$prefix.dmg"
+echo "Creating and validating the installation image"
 python3 -B "$tools/verify_install.py" "$stage/$prefix.dmg" "$stage/recheck/LeeSandbox.app" "$arch" "$version" "$commit"
 (
   cd "$stage"

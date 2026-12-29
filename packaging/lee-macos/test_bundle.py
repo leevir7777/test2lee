@@ -2,6 +2,7 @@
 import gzip
 import io
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -10,10 +11,58 @@ import zipfile
 
 import bundle
 from smoke import verify_resources
-from verify_install import validate_layout
+from verify_install import build_image, validate_layout
 
 
 class PackagingTest(unittest.TestCase):
+    def test_retry_only_busy_image_creation(self):
+        with tempfile.TemporaryDirectory(prefix=".lee-macos.") as tmp:
+            root = Path(tmp).resolve()
+            image = root / "fixture.dmg"
+            calls = []
+
+            def invoke(cmd, **opts):
+                calls.append(cmd[1])
+                file = Path(cmd[-1])
+                if len(calls) == 1:
+                    file.write_bytes(b"interrupted")
+                    return subprocess.CompletedProcess(cmd, 1, stdout=b"create failed - Resource busy")
+                if cmd[1] == "create":
+                    self.assertFalse(file.exists())
+                    file.write_bytes(b"replacement")
+                else:
+                    self.assertEqual(file.read_bytes(), b"replacement")
+                    self.assertTrue(opts["check"])
+                return subprocess.CompletedProcess(cmd, 0, stdout=b"")
+
+            with mock.patch("verify_install.validate_layout"), mock.patch("time.sleep"), \
+                    mock.patch("subprocess.run", side_effect=invoke), mock.patch("builtins.print"):
+                build_image(image)
+                self.assertEqual(calls, ["create", "create", "verify"])
+                self.assertEqual(image.read_bytes(), b"replacement")
+                with self.assertRaisesRegex(RuntimeError, "new staged DMG"):
+                    build_image(image)
+
+    def test_invalid_image_never_promoted(self):
+        for output, expected in [(b"Permission denied", 1), (b"Resource busy", 3), (b"", 2)]:
+            with self.subTest(output=output), tempfile.TemporaryDirectory(prefix=".lee-macos.") as tmp:
+                image = Path(tmp).resolve() / "fixture.dmg"
+
+                def invoke(cmd, **opts):
+                    if output:
+                        return subprocess.CompletedProcess(cmd, 1, stdout=output)
+                    if cmd[1] == "verify":
+                        raise subprocess.CalledProcessError(1, cmd)
+                    Path(cmd[-1]).write_bytes(b"incomplete")
+                    return subprocess.CompletedProcess(cmd, 0, stdout=b"")
+
+                with mock.patch("verify_install.validate_layout"), mock.patch("time.sleep"), \
+                        mock.patch("subprocess.run", side_effect=invoke) as run, mock.patch("builtins.print"):
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        build_image(image)
+                    self.assertEqual(run.call_count, expected)
+                    self.assertFalse(image.exists())
+
     def test_install_image_layout(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

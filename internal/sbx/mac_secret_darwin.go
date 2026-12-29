@@ -3,9 +3,11 @@
 package sbx
 
 /*
-#cgo darwin LDFLAGS: -framework CoreFoundation -framework Security
+#cgo darwin LDFLAGS: -framework CoreFoundation -framework Security -framework Foundation -framework LocalAuthentication
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
+
+int leeBindNoninteractiveContext(CFMutableDictionaryRef query);
 
 // Never unlock Keychain or ask for credentials at startup. If the calling
 // bundle cannot access the existing item, do not overwrite it or fall back
@@ -18,7 +20,11 @@ static int leeLocalKey(unsigned char *key, int diagnostics, int create) {
 	CFDictionarySetValue(query,kSecAttrService,CFSTR("org.leesandbox.workbench"));
 	CFDictionarySetValue(query,kSecAttrAccount,diagnostics ?
 		CFSTR("diagnostic-files-v1") : CFSTR("startup-events-v1"));
-	CFDictionarySetValue(query,kSecUseAuthenticationUI,kSecUseAuthenticationUIFail);
+	// Both lookup and creation must use this same restricted context.
+	if(!leeBindNoninteractiveContext(query)) {
+		CFRelease(query);
+		return 0;
+	}
 	CFDictionarySetValue(query,kSecReturnData,kCFBooleanTrue);
 	CFTypeRef data=NULL;
 	OSStatus status=SecItemCopyMatching(query,&data);
@@ -50,6 +56,7 @@ import (
 )
 
 func loadMacSecret(key *[32]byte, diagnostics, create bool) error {
+	clear(key[:])
 	if os.Getenv("LEE_SANDBOX_TEST_MAC_WINDOW") == "1" || os.Getenv("LEE_SANDBOX_TEST_HEADLESS") == "1" {
 		return os.ErrPermission
 	}
@@ -61,6 +68,8 @@ func loadMacSecret(key *[32]byte, diagnostics, create bool) error {
 		write = 1
 	}
 	if C.leeLocalKey((*C.uchar)(unsafe.Pointer(&key[0])), purpose, write) == 0 {
+		// SecItemAdd may fail after the random key was generated.
+		clear(key[:])
 		return os.ErrPermission
 	}
 	return nil
