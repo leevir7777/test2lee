@@ -207,11 +207,16 @@ class ArmGuestQA(unittest.TestCase):
         self.assertLess(script.index("sha256sum"), script.index("install -D"))
         self.assertIn("ro,nodev,nosuid,noexec", script)
         compile(files["check.py"], "check.py", "exec")
+        # The mount check runs via python3 -I, not via the guest shell.
+        # Require every new fixture to declare its interpreter on all hosts.
+        shell = {"login", "close", "ready", "hostname", "bootstrap", "check_image",
+                 "resources", "challenge", "tunnel", "verify_tunnel"}
+        self.assertEqual(set(spec), shell | {"port", "mount_access"})
         if os.name == "posix":
             subprocess.run(["/bin/bash", "-n"], input=files["user-data"], check=True)
-            for name, content in spec.items():
-                if name != "port":
-                    subprocess.run(["/bin/bash", "-n"], input=content.encode(), check=True)
+            for name in sorted(shell):
+                with self.subTest(shell=name):
+                    subprocess.run(["/bin/bash", "-n"], input=spec[name].encode(), check=True)
         with self.assertRaises(ValueError):
             qa.seed_files(ELF, UNIT, ELF, "'bad", scripts)
 
