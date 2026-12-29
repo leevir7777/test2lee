@@ -70,6 +70,28 @@ func installedEngineSource(provider, path string) string {
 	return engineSource(provider)
 }
 
+// Early development installations could link browser-engines to another
+// application's cache. Check each parent before reading, installing or launching.
+func independentBrowserPath(path string) bool {
+	if runtime.GOOS != "windows" {
+		return true
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return false
+	}
+	var dirs []string
+	for dir := abs; dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		dirs = append(dirs, dir)
+	}
+	for i := len(dirs) - 1; i >= 0; i-- {
+		if linked, err := isReparsePoint(dirs[i]); err != nil || linked {
+			return false
+		}
+	}
+	return true
+}
+
 // ListEngines 列出数据目录里已安装的内核。目录形如
 // browser-engines/<provider>/<version>/<包名>/chrome.exe，按找得到的 chrome.exe
 // 反推各自的身份，新的版本在前。旧版本把包目录直接放在第一层时也能认。
@@ -78,6 +100,9 @@ func ListEngines(p Paths) ([]EngineChoice, error) {
 		return installedMacBrowsers()
 	}
 	root := p.BrowserEnginesDir()
+	if !independentBrowserPath(root) {
+		return nil, fmt.Errorf("%w: 请使用 Lee Sandbox 独立的浏览器目录，不能链接其他软件的缓存", ErrInvalid)
+	}
 	if _, err := os.Stat(root); err != nil {
 		return nil, fmt.Errorf("sbx: 浏览器引擎尚未安装：%s", root)
 	}
@@ -86,6 +111,9 @@ func ListEngines(p Paths) ([]EngineChoice, error) {
 	walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
+		}
+		if d.IsDir() && !independentBrowserPath(path) {
+			return fs.SkipDir
 		}
 		if d.IsDir() || !strings.EqualFold(d.Name(), "chrome.exe") {
 			return nil

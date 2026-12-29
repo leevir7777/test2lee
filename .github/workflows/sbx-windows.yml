@@ -23,7 +23,7 @@ jobs:
           - platform: windows-amd64
             runner: windows-2025
           - platform: macos-arm64
-            runner: macos-15
+            runner: macos-latest
           - platform: macos-amd64
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
@@ -50,11 +50,19 @@ jobs:
           for js in internal/sbx/web/*.js; do node --check "$js"; done
           node --test packaging/lee-macos/test-ui.mjs
           go mod verify
+      - name: Check Windows installer toolchain
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $nsis = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'NSIS/makensis.exe'
+          if (!(Test-Path -LiteralPath $nsis) -and !(Get-Command makensis.exe -ErrorAction SilentlyContinue)) {
+            ./scripts/install-nsis.ps1 -Destination $env:RUNNER_TEMP
+          }
       - name: Windows build and installer
         if: runner.os == 'Windows'
         run: |
           set -euo pipefail
-          go test -count=1 -mod=readonly -run '^Test(DesktopWebViewPrivateStore|DesktopGateControl|MCPTaskGuards|MCPTaskQuery|LocalMCPSDKInMemory|DefaultStageCleanup|Project30Interface|DetailHeader33|RelaunchNotice|Lima.*|WebKitBoundSession)$' ./internal/sbx ./cmd/leesandbox ./internal/wsl2 ./packaging/windows/sbxfiles
+          go test -count=1 -mod=readonly -run '^Test(DesktopWebViewPrivateStore|DesktopGateControl|MCPTaskGuards|MCPTaskQuery|LocalMCPSDKInMemory|DefaultStageCleanup|Project30Interface|DetailHeader33|RelaunchNotice|Lima.*|WebKitBoundSession|BrowserPackage.*|BrowserIntegrity28EngineAmbiguity|BrowserIntegrity28Switches)$' ./internal/sbx ./cmd/leesandbox ./internal/wsl2 ./packaging/windows/sbxfiles
           LEE_SKIP_NSIS=1 bash scripts/build-sbx.sh
           pwsh -NoLogo -NoProfile -NonInteractive -File scripts/package-lee-windows.ps1
       - name: Native macOS build and smoke test

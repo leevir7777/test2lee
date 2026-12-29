@@ -274,7 +274,14 @@ func ApplySetup(p Paths, req SetupRequest) (SetupStatus, error) {
 // installEngine unpacks a browser engine zip or folder under
 // browser-engines/fingerprint-chromium/<version>/.
 func installEngine(p Paths, source, version string) error {
+	return installBrowserPackage(p, source, version, false)
+}
+
+func installBrowserPackage(p Paths, source, version string, managed bool) error {
 	root := p.BrowserEnginesDir()
+	if !independentBrowserPath(root) {
+		return errors.New("请使用独立的浏览器目录，不支持链接或目录联接")
+	}
 	unlock, err := engineInventoryLock(p)
 	if err != nil {
 		return err
@@ -287,6 +294,13 @@ func installEngine(p Paths, source, version string) error {
 		return e
 	}
 	target := filepath.Join(root, "fingerprint-chromium", version)
+	if managed {
+		// Never replace a whole version tree containing another product's launcher.
+		target = filepath.Join(target, "Lee-Chromium")
+	}
+	if !independentBrowserPath(target) {
+		return errors.New("浏览器路径指向其他目录，已取消安装")
+	}
 	if e := os.MkdirAll(filepath.Dir(target), 0755); e != nil {
 		return e
 	}
@@ -304,13 +318,25 @@ func installEngine(p Paths, source, version string) error {
 	if e = unpackIndependentBrowser(source, next); e != nil {
 		return e
 	}
-	if findFile(next, "chrome.exe") == "" {
-		return errors.New("请安装独立 Chromium，未找到可用的浏览器程序")
+	exe, err := independentPackageExe(next)
+	if err != nil {
+		return err
+	}
+	if managed {
+		if err := checkBrowserLaunchEngine(&Engine{Exe: exe, Version: version}); err != nil {
+			return err
+		}
+		next = filepath.Dir(exe)
+	} else if actual := nativeBrowserVersion(exe); actual != "" && !browserVersionMatches(version, actual) {
+		return errors.New("安装包内的浏览器版本与所选版本不一致")
 	}
 	backup := filepath.Join(stage, "previous")
 	if st, err := os.Lstat(target); err == nil {
-		if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+		if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 || !independentBrowserPath(target) {
 			return errors.New("浏览器目录异常")
+		}
+		if _, err := independentPackageExe(target); err != nil {
+			return fmt.Errorf("原目录不属于单一的独立浏览器，已保留原文件：%w", err)
 		}
 		if err = os.Rename(target, backup); err != nil {
 			return fmt.Errorf("请先关闭正在使用该版本的浏览器，再重试：%w", err)
@@ -329,14 +355,39 @@ func installEngine(p Paths, source, version string) error {
 	}
 	return nil
 }
-func unpackIndependentBrowser(source, target string) error {
-	blocked := func(name string) bool {
-		switch strings.ToLower(filepath.Base(name)) {
-		case "chrome.exe.codesandbox-launcher.json", "code-sandbox-startup-health.json", "chrome.engine.exe":
-			return true
-		}
-		return false
+
+func externalBrowserMarker(name string) bool {
+	switch strings.ToLower(filepath.Base(name)) {
+	case "chrome.exe.codesandbox-launcher.json", "code-sandbox-startup-health.json", "chrome.engine.exe":
+		return true
 	}
+	return false
+}
+
+func independentPackageExe(root string) (string, error) {
+	var exe string
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if link, e := isReparsePoint(path); e != nil || link || externalBrowserMarker(d.Name()) {
+			return errors.New("浏览器目录含其他启动器或链接")
+		}
+		if strings.EqualFold(d.Name(), "chrome.exe") {
+			if exe != "" || browserBinary(path) == "" {
+				return errors.New("请安装只包含一个独立 Chromium 的安装包")
+			}
+			exe = path
+		}
+		return nil
+	})
+	if err == nil && exe == "" {
+		err = errors.New("请安装独立 Chromium，未找到可用的浏览器程序")
+	}
+	return exe, err
+}
+
+func unpackIndependentBrowser(source, target string) error {
 	rejected := errors.New("请选择独立 Chromium 安装包，该目录含有第三方启动器或不支持的链接")
 
 	if st, err := os.Stat(source); err == nil && st.IsDir() {
@@ -355,7 +406,7 @@ func unpackIndependentBrowser(source, target string) error {
 			if err != nil {
 				return err
 			}
-			if blocked(path) || d.Type()&os.ModeSymlink != 0 {
+			if linked, e := isReparsePoint(path); e != nil || linked || externalBrowserMarker(path) || d.Type()&os.ModeSymlink != 0 {
 				return rejected
 			}
 			return nil
@@ -377,7 +428,7 @@ func unpackIndependentBrowser(source, target string) error {
 	defer r.Close()
 	hasExe := false
 	for _, f := range r.File {
-		if blocked(f.Name) || f.Mode()&os.ModeSymlink != 0 || !filepath.IsLocal(filepath.FromSlash(f.Name)) {
+		if externalBrowserMarker(f.Name) || f.Mode()&os.ModeSymlink != 0 || !filepath.IsLocal(filepath.FromSlash(f.Name)) {
 			return rejected
 		}
 		if strings.EqualFold(filepath.Base(f.Name), "chrome.exe") {

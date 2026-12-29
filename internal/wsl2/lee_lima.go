@@ -15,6 +15,8 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+
+	"github.com/leevir7777/Lee-sandbox/shared/socketpath"
 )
 
 var limaNameRE = regexp.MustCompile("^lee-sandbox-sbx-[a-f0-9]{16}$")
@@ -22,6 +24,18 @@ var limaNameRE = regexp.MustCompile("^lee-sandbox-sbx-[a-f0-9]{16}$")
 func LimaInstanceName(name string) bool { return limaNameRE.MatchString(name) }
 
 func LimaExecutable() (string, error) {
+	exe, err := limaBinary()
+	if err != nil {
+		return "", err
+	}
+	// Surface socket limits in the environment check, before downloading an image.
+	if _, err = LimaHome(); err != nil {
+		return "", err
+	}
+	return exe, nil
+}
+
+func limaBinary() (string, error) {
 	if runtime.GOOS != "darwin" {
 		return "", ErrUnavailable
 	}
@@ -36,13 +50,114 @@ func LimaExecutable() (string, error) {
 	}
 	return p, nil
 }
+
 func LimaHome() (string, error) {
 	dir, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(dir) {
 		return "", errors.New("无法确认主目录")
 	}
-	return filepath.Join(dir, ".lee-sandbox", "lima"), nil
+	if runtime.GOOS != "darwin" {
+		return filepath.Join(dir, ".lee-sandbox", "lima"), nil
+	}
+	// Match the physical path that limactl uses for its UNIX sockets.
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", errors.New("无法确认 macOS 主目录的实际位置")
+	}
+	return limaHomeAt(dir, socketpath.UnixPathMax)
 }
+
+const (
+	shortLimaDir    = ".lsv"
+	shortLimaMarker = "_lee-sandbox-v1"
+)
+
+func limaPrivateDir(dir string) (bool, error) {
+	info, err := os.Lstat(dir)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+		return false, errors.New("Lima 私有目录不可用，请检查目录是否为链接及权限是否为 0700")
+	}
+	return true, nil
+}
+
+// All Lee instance names have the same byte length. OpenSSH appends a random
+// suffix when binding the socket. The limit includes its terminating NUL.
+func limaHomeAt(dir string, limit int) (string, error) {
+	legacy := filepath.Join(dir, ".lee-sandbox", "lima")
+	short := filepath.Join(dir, shortLimaDir)
+	n := func(root string) int {
+		return len(filepath.Join(root, "lee-sandbox-sbx-0000000000000000", socketpath.LongestSock))
+	}
+	if _, err := limaPrivateDir(filepath.Dir(legacy)); err != nil {
+		return "", err
+	}
+	existing, err := limaPrivateDir(legacy)
+	if err != nil {
+		return "", err
+	}
+	// A renamed account can make the longer path fit again. Keep the
+	// marked short home so that its registered guests remain visible.
+	shortExists, shortErr := limaPrivateDir(short)
+	marked := false
+	if shortExists {
+		marked, shortErr = limaPrivateDir(filepath.Join(short, shortLimaMarker))
+	}
+	if n(legacy) < limit && !marked {
+		return legacy, nil
+	}
+	if n(short) >= limit {
+		return "", fmt.Errorf("Lima 套接字路径过长（最短需要 %d 字节，最多 %d 字节），请使用主目录路径较短的 macOS 账户", n(short), limit-1)
+	}
+	if existing {
+		entries, err := os.ReadDir(legacy)
+		if err != nil || len(entries) != 0 {
+			if marked {
+				return "", errors.New("检测到两个可能包含虚拟机的 Lima 目录，请先核对原数据。未移动或切换目录")
+			}
+			return "", errors.New("原 Lima 目录路径过长且可能包含已有数据，请先检查原虚拟机。未移动或切换目录")
+		}
+	}
+	if shortErr != nil {
+		return "", shortErr
+	}
+	if shortExists && !marked {
+		return "", errors.New("短路径 ~/.lsv 已被占用，无法确认为 Lee Sandbox 私有目录")
+	}
+	return short, nil
+}
+
+func ensureLimaHome(home string) error {
+	if filepath.Base(home) == shortLimaDir {
+		// Never change permissions on the user's home, or claim an unrelated
+		// directory. Only the creator can initialize the ownership marker.
+		if err := os.Mkdir(home, 0700); err == nil {
+			if err := os.Mkdir(filepath.Join(home, shortLimaMarker), 0700); err != nil {
+				return err
+			}
+		} else if !os.IsExist(err) {
+			return err
+		}
+		for _, dir := range []string{home, filepath.Join(home, shortLimaMarker)} {
+			if ok, err := limaPrivateDir(dir); err != nil || !ok {
+				return errors.New("无法确认 Lee Sandbox 短路径私有目录")
+			}
+		}
+	} else {
+		for _, dir := range []string{filepath.Dir(home), home} {
+			if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+				return err
+			}
+			if ok, err := limaPrivateDir(dir); err != nil || !ok {
+				return errors.New("Lima 私有目录不可用或权限过宽")
+			}
+		}
+	}
+	return nil
+}
+
 func limaEnvironment(home string) ([]string, error) {
 	userHome, e := os.UserHomeDir()
 	if e != nil {
@@ -62,7 +177,7 @@ func LimaCommand(ctx context.Context, args ...string) (*exec.Cmd, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	exe, err := LimaExecutable()
+	exe, err := limaBinary()
 	if err != nil {
 		return nil, err
 	}
@@ -70,14 +185,8 @@ func LimaCommand(ctx context.Context, args ...string) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, dir := range []string{filepath.Dir(home), home} {
-		if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
-			return nil, err
-		}
-		info, err := os.Lstat(dir)
-		if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-			return nil, errors.New("Lima 私有目录不可用或权限过宽")
-		}
+	if err := ensureLimaHome(home); err != nil {
+		return nil, err
 	}
 	for _, name := range []string{"_config/base.yaml", "_config/default.yaml", "_config/override.yaml"} {
 		if _, err := os.Lstat(filepath.Join(home, name)); !os.IsNotExist(err) {

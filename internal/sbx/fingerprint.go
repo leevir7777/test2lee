@@ -53,7 +53,7 @@ func browserBinary(path string) string {
 	if runtime.GOOS == "darwin" {
 		return macBrowserPath(path)
 	}
-	if !strings.EqualFold(filepath.Base(path), "chrome.exe") {
+	if !strings.EqualFold(filepath.Base(path), "chrome.exe") || !independentBrowserPath(path) {
 		return ""
 	}
 	fi, e := os.Lstat(path)

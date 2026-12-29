@@ -43,6 +43,17 @@ command -v go >/dev/null 2>&1 || { echo "go toolchain not found on PATH" >&2; ex
 verify_download() {
   printf '%s  %s\n' "$2" "$1" | sha256sum -c -
 }
+archive_shell=powershell.exe
+if command -v pwsh.exe >/dev/null 2>&1; then archive_shell=pwsh.exe; fi
+extract_archive() {
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q -o "$1" -d "$2"
+  else
+    LEE_BUILD_ZIP="$(cygpath -w "$1")" LEE_BUILD_DEST="$(cygpath -w "$2")" \
+      "$archive_shell" -NoProfile -NonInteractive -Command \
+      'Expand-Archive -LiteralPath $env:LEE_BUILD_ZIP -DestinationPath $env:LEE_BUILD_DEST -Force -ErrorAction Stop'
+  fi
+}
 VERSION="${SBX_VERSION:-}"
 if [ -z "$VERSION" ]; then
   VERSION="$(tr -d '[:space:]' < VERSION 2>/dev/null || true)"
@@ -111,13 +122,7 @@ else
   curl -L --fail --retry 3 --connect-timeout 20 -o "$ZIP" "$SINGBOX_URL"
   verify_download "$ZIP" e011a4def2f5e2b143ed54adb2b1a20a6be407806ab4442f3667f1dd817a2c8d
   log "extracting sing-box.exe"
-  if command -v unzip >/dev/null 2>&1; then
-    unzip -q -o "$ZIP" -d "$WORK/sing-box"
-  else
-    # Fall back to the Windows shell's Expand-Archive where unzip is absent.
-    powershell.exe -NoProfile -NonInteractive -Command \
-      "Expand-Archive -LiteralPath '$(cygpath -w "$ZIP")' -DestinationPath '$(cygpath -w "$WORK/sing-box")' -Force"
-  fi
+  extract_archive "$ZIP" "$WORK/sing-box"
   FOUND="$(find "$WORK/sing-box" -type f -iname 'sing-box.exe' | head -n 1)"
   [ -n "$FOUND" ] || { echo "sing-box.exe not found inside the downloaded zip" >&2; exit 1; }
   cp "$FOUND" "$ASSETS/sing-box-windows-amd64.exe"
@@ -143,12 +148,7 @@ else
     log "downloading mihomo v$MIHOMO_VERSION"
     if curl -L --fail --retry 3 --connect-timeout 20 -o "$ZIP" "$MIHOMO_URL"; then
       verify_download "$ZIP" "$MIHOMO_DIGEST"
-      if command -v unzip >/dev/null 2>&1; then
-        unzip -q -o "$ZIP" -d "$WORK/mihomo"
-      else
-        powershell.exe -NoProfile -NonInteractive -Command \
-          "Expand-Archive -LiteralPath '$(cygpath -w "$ZIP")' -DestinationPath '$(cygpath -w "$WORK/mihomo")' -Force"
-      fi
+      extract_archive "$ZIP" "$WORK/mihomo"
       FOUND="$(find "$WORK/mihomo" -type f -iname 'mihomo*.exe' | head -n 1)"
       [ -n "$FOUND" ] || { echo "mihomo.exe not found inside the downloaded zip" >&2; exit 1; }
       cp "$FOUND" "$ASSETS/mihomo-windows-amd64.exe"
@@ -170,7 +170,7 @@ else
   XZIP="$WORK/xray-windows-64.zip"
   curl -L --fail --retry 3 --connect-timeout 20 -o "$XZIP" "https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-windows-64.zip"
   verify_download "$XZIP" 911102b2e68f91e38c44a54081657c25c586a1f4119a809b68e24c2e382a369d
-  unzip -q -o "$XZIP" -d "$WORK/xray"
+  extract_archive "$XZIP" "$WORK/xray"
   [ -f "$WORK/xray/xray.exe" ] || { echo "xray.exe not found inside the downloaded zip" >&2; exit 1; }
   cp "$WORK/xray/xray.exe" "$ASSETS/xray-windows-amd64.exe"
 fi
@@ -224,7 +224,7 @@ log "zipping $OUT"
 rm -f "$DIST/LeeSandbox.zip"
 # No zip tool is assumed: the Windows shell's Compress-Archive makes the
 # archive, with the LeeSandbox folder as its top-level directory.
-powershell.exe -NoProfile -NonInteractive -Command \
+"$archive_shell" -NoProfile -NonInteractive -Command \
   "Compress-Archive -LiteralPath '$(cygpath -w "$OUT")' -DestinationPath '$(cygpath -w "$DIST/LeeSandbox.zip")' -Force"
 
 rm -rf "$WORK"

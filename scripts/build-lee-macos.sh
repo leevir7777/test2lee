@@ -11,8 +11,11 @@ case "$(uname -m)" in
   *) echo 'Unsupported macOS architecture' >&2; exit 1 ;;
 esac
 export GOOS=darwin GOARCH="$arch" CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=13.0
-CC="$(xcrun --find clang)"
-export CC
+# /usr/bin/clang resolves the developer directory and the macOS sysroot.
+# Calling the Xcode toolchain binary directly loses the system header search path.
+SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+export SDKROOT CC=/usr/bin/clang
+printf '#include <stdlib.h>\n#include <pthread.h>\n' | "$CC" -x c -fsyntax-only -
 version=$(tr -d '\r\n' < VERSION)
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || { echo 'Invalid VERSION' >&2; exit 1; }
 commit=$(git rev-parse HEAD)

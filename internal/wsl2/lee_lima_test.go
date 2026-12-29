@@ -1,9 +1,116 @@
 package wsl2
 
 import (
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/leevir7777/Lee-sandbox/shared/socketpath"
 )
+
+func TestLimaSocketBudget(t *testing.T) {
+	// Use a synthetic, absent home to exercise the macOS byte budget even on
+	// Windows. Neither the availability check nor this test creates a VM.
+	root := t.TempDir()
+	limit := 104 + len(root) - len("/Users")
+	for _, tc := range []struct {
+		name, want string
+	}{
+		{strings.Repeat("a", 19), "lima"},
+		{strings.Repeat("a", 20), shortLimaDir},
+		{strings.Repeat("人", 7), shortLimaDir},
+		{strings.Repeat("a", 32), shortLimaDir},
+		{strings.Repeat("人", 11), ""},
+		{strings.Repeat("a", 33), ""},
+	} {
+		dir := filepath.Join(root, tc.name)
+		got, err := limaHomeAt(dir, limit)
+		if tc.want == "" {
+			if got != "" || err == nil || !strings.Contains(err.Error(), "套接字路径过长") || strings.Contains(err.Error(), dir) {
+				t.Errorf("overlong name %q: %q %v", tc.name, got, err)
+			}
+		} else if err != nil || filepath.Base(got) != tc.want || len(filepath.Join(got, "lee-sandbox-sbx-0123456789abcdef", socketpath.LongestSock)) >= limit {
+			t.Errorf("name %q: %q %v", tc.name, got, err)
+		}
+		if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+			t.Fatal("environment check touched the filesystem")
+		}
+	}
+}
+
+func TestLimaHomeSafety(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires POSIX directory modes")
+	}
+	newHome := func(t *testing.T) (string, int) {
+		base := t.TempDir()
+		return base, len(filepath.Join(base, ".lee-sandbox", "lima", "lee-sandbox-sbx-0123456789abcdef", socketpath.LongestSock))
+	}
+	t.Run("private", func(t *testing.T) {
+		base, limit := newHome(t)
+		root, err := limaHomeAt(base, limit)
+		if err != nil || root != filepath.Join(base, shortLimaDir) {
+			t.Fatal(root, err)
+		}
+		for range 2 {
+			if err := ensureLimaHome(root); err != nil {
+				t.Fatal(err)
+			}
+			if again, err := limaHomeAt(base, limit); err != nil || again != root {
+				t.Fatal("private home changed", again, err)
+			}
+		}
+		if again, err := limaHomeAt(base, limit+1); err != nil || again != root {
+			t.Fatal("lost existing short home", again, err)
+		}
+		if err := os.Chmod(root, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := limaHomeAt(base, limit); err == nil {
+			t.Fatal("accepted public permissions")
+		}
+	})
+	t.Run("existing", func(t *testing.T) {
+		base, limit := newHome(t)
+		legacy := filepath.Join(base, ".lee-sandbox", "lima")
+		instance := filepath.Join(legacy, "lee-sandbox-sbx-0123456789abcdef")
+		if err := os.MkdirAll(instance, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := limaHomeAt(base, limit+1); err != nil || got != legacy {
+			t.Fatal(got, err)
+		}
+		if _, err := limaHomeAt(base, limit); err == nil {
+			t.Fatal("silently switched existing VM storage")
+		}
+		if _, err := os.Stat(instance); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("occupied", func(t *testing.T) {
+		base, limit := newHome(t)
+		root := filepath.Join(base, shortLimaDir)
+		if err := os.Mkdir(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := limaHomeAt(base, limit); err == nil || ensureLimaHome(root) == nil {
+			t.Fatal("claimed another application's directory")
+		}
+	})
+	t.Run("links", func(t *testing.T) {
+		base, limit := newHome(t)
+		target := t.TempDir()
+		if err := os.Symlink(target, filepath.Join(base, shortLimaDir)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := limaHomeAt(base, limit); err == nil {
+			t.Fatal("accepted symlink")
+		}
+	})
+}
 
 func TestLimaGuestBoundary(t *testing.T) {
 	name := "lee-sandbox-sbx-0123456789abcdef"

@@ -1186,7 +1186,7 @@ func downloadBrowserVia(ctx context.Context, p Paths, client *http.Client, log f
 		return CheckEnv(p), err
 	}
 	defer unlock()
-	if engine, err := FindEngine(p); err == nil {
+	if engine, err := FindEngine(p); err == nil && checkBrowserLaunchEngine(engine) == nil {
 		log("指纹浏览器引擎已就绪：" + engine.Exe)
 		return CheckEnv(p), nil
 	}
@@ -1206,14 +1206,14 @@ func downloadBrowserVia(ctx context.Context, p Paths, client *http.Client, log f
 			return CheckEnv(p), fmt.Errorf("下载浏览器引擎失败：%w", err)
 		}
 		reportSetup(ctx, setupProgress{Phase: "verifying"})
-		if err := checkZipHasExe(zipPath); err != nil {
+		if err := checkBrowserArchive(ctx, url, zipPath); err != nil {
 			_ = os.Remove(zipPath)
 			return CheckEnv(p), err
 		}
 	}
 	reportSetup(ctx, setupProgress{Phase: "installing"})
 	log("安装指纹浏览器引擎到 browser-engines/fingerprint-chromium/" + ver + " …")
-	if err := installEngine(p, zipPath, ver); err != nil {
+	if err := installBrowserPackage(p, zipPath, ver, url == BrowserEngineURL); err != nil {
 		return CheckEnv(p), fmt.Errorf("安装浏览器引擎失败：%w", err)
 	}
 	log("指纹浏览器引擎安装完成")
