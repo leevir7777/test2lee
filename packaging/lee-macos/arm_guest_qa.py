@@ -25,9 +25,10 @@ IMAGE_SHA = "ea34206e23c020547e9545654f3ac9369bfd6e02b5d29e0686b143a14cbe73a7"
 RESOURCES = "LeeSandbox.app/Contents/Resources/"
 AGENT = "runtime-assets/guestd-linux-arm64"
 UNIT = "runtime-assets/sbx-guestd.service"
+LOGIN_CHECKS = ("proxy-challenge", "service-listening", "host-key", "login-policy")
 STAGES = ("cloud-init", "verified", "veth", "heartbeat", "firewall", "dns",
-          "resources", "login", "disconnected", "stopped", "restarted",
-          "reauthenticated", "closed", "complete")
+          "resources", "key-ready", *LOGIN_CHECKS, "login", "disconnected",
+          "stopped", "restarted", *LOGIN_CHECKS, "reauthenticated", "closed", "complete")
 
 
 def require(ok, reason):
@@ -133,6 +134,18 @@ def script(body):
     return subprocess.check_output(["/bin/bash", "--noprofile", "--norc", "-s"],
                                    input=body, timeout=90, text=True).strip()
 
+def expect_bytes(conn, expected):
+    # A socket with a timeout can return a short read even with MSG_WAITALL.
+    # Keep one deadline for all fragments. Validate without logging payloads.
+    end = time.monotonic() + 5
+    while expected:
+        left = end - time.monotonic()
+        check(left > 0)
+        conn.settimeout(left)
+        chunk = conn.recv(len(expected))
+        check(chunk and expected.startswith(chunk))
+        expected = expected[len(chunk):]
+
 def serve():
     endpoints = {}
     def listen(port):
@@ -160,14 +173,14 @@ def serve():
                         (base / "leaked").touch()
                     c.sendall(b"ok")
                     continue
-                start = c.recv(3, socket.MSG_WAITALL)
-                if start == b"\x05\x01\x02":
+                start = c.recv(1)
+                if start == b"\x05":
+                    expect_bytes(c, b"\x01\x02")
                     # Reject the method before any credentials are transmitted.
                     (base / "socks").touch()
                     c.sendall(b"\x05\xff")
-                elif start == b"CON":
-                    rest = b"NECT example.invalid:443 HTTP/1.1\r\nHost: example.invalid:443\r\n\r\n"
-                    check(c.recv(len(rest), socket.MSG_WAITALL) == rest)
+                elif start == b"C":
+                    expect_bytes(c, b"ONNECT example.invalid:443 HTTP/1.1\r\nHost: example.invalid:443\r\n\r\n")
                     c.sendall(b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n")
 
 def wait_for(predicate):
@@ -257,14 +270,18 @@ def verify_login(key, known, host):
     challenge = script(spec["challenge"]).splitlines()
     check(len(challenge) == 3 and challenge[0].startswith(peer + " ")
           and challenge[1:] == ["connected", "407"])
+    stage("proxy-challenge")
     public = pin(key.with_suffix(".pub").read_text())
     script(spec["login"].replace("LEE_QA_WORKSPACE_PUB", public))
     wait_for(lambda: run("ss", "-H", "-lnt", "sport = :%d" % spec["port"]))
+    stage("service-listening")
     check(pin(script(spec["ready"])) == host)
+    stage("host-key")
     cfg = run("/usr/sbin/sshd", "-T", "-f", "/etc/ssh/lee-sshd.conf").splitlines()
     for setting in ("allowusers workspace", "permitrootlogin no",
                     "passwordauthentication no", "pubkeyauthentication yes"):
         check(setting in cfg)
+    stage("login-policy")
     cmd = ["/usr/bin/ssh", "-F", "/dev/null", "-T", "-oBatchMode=yes",
                "-oStrictHostKeyChecking=yes", "-oUserKnownHostsFile=" + str(known),
                "-oGlobalKnownHostsFile=/dev/null", "-oUpdateHostKeys=no",
@@ -295,6 +312,7 @@ def lifecycle(proc, initial, secret_dir):
     run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "qa", "-f", str(key))
     host = pin(Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text())
     known.write_text("[127.0.0.1]:%d %s\n" % (spec["port"], host))
+    stage("key-ready")
     client = verify_login(key, known, host)
     stage("login")
     (base / "disconnect").touch()
@@ -353,7 +371,7 @@ def main():
     try:
         wait_for((base / "ready").exists)
         with socket.create_connection((peer, other), timeout=5) as c:
-            check(c.recv(2, socket.MSG_WAITALL) == b"ok")
+            expect_bytes(c, b"ok")
         stage("veth")
         run("systemctl", "daemon-reload")
         run("systemctl", "enable", "--now", service)

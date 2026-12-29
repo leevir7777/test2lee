@@ -129,6 +129,49 @@ func TestMacBundledBrowserShowLocks(t *testing.T) {
 	check(errBrowserShowClosing)
 }
 
+// WindowServer can remove the window from its on-screen list before AppKit
+// finishes minimizing it. Wait for two consecutive matching samples after the
+// transition. The original process, pipe, tab set and window must all survive.
+func requireMacBrowserView(t *testing.T, parent context.Context, s *Service, sb *Sandbox, c *browserControl, view clientWindowID, want string, screens int) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
+	defer cancel()
+	w := browserDocumentWatch{session: c.session}
+	stable := 0
+	for {
+		r34must(t, c.req.verify())
+		if c.req.control() != c || s.macWindowControl(sb) != c || !c.ready.Load() {
+			t.Fatal("browser ownership changed during the window transition")
+		}
+		rows := s.macBrowserWindows(ctx, sb)
+		state := ""
+		if len(rows) > 0 {
+			if len(rows) != 1 || rows[0].id != view {
+				t.Fatal("browser window or its original tab set changed during the transition")
+			}
+			state = rows[0].State
+		}
+		bounds := macWindowBounds(ctx, &w, uint32(view.view.Handle))
+		visible := macBrowserScreens(c.req.PID, 0)
+		consistent := want == "hidden" && bounds == "minimized" || want == "visible" && macVisibleBounds(bounds)
+		if state == want && visible == screens && consistent && !macBrowserHidden(c.req.PID, false) {
+			stable++
+			if stable >= 2 {
+				r34must(t, c.req.verify())
+				t.Logf("Same managed window confirmed %s, bounds=%s, WindowServer=%d", state, bounds, visible)
+				return
+			}
+		} else {
+			stable = 0
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatalf("window never settled as %s: count=%d, state=%q, bounds=%q, WindowServer=%d, app hidden=%t", want, len(rows), state, bounds, visible, macBrowserHidden(c.req.PID, false))
+		case <-time.After(120 * time.Millisecond):
+		}
+	}
+}
+
 // Only the remaining managed window in the GUI run is minimized. Require
 // both WindowServer and the private pipe to confirm the same window returns.
 func checkMacBrowserRestore(t *testing.T, s *Service, sb *Sandbox, c *browserControl) {
@@ -146,14 +189,10 @@ func checkMacBrowserRestore(t *testing.T, s *Service, sb *Sandbox, c *browserCon
 		t.Fatal("could not minimize the managed test window")
 	}
 	requireBrowserScreens(t, c.req, 0)
-	if hidden := s.macBrowserWindows(ctx, sb); len(hidden) != 1 || hidden[0].id != view || hidden[0].State != "hidden" {
-		t.Fatal("the minimized browser window was not identified")
-	}
+	requireMacBrowserView(t, ctx, s, sb, c, view, "hidden", 0)
 	r34must(t, s.ShowBrowser(ctx, sb.ID))
 	requireBrowserScreens(t, c.req, 1)
-	if shown := s.macBrowserWindows(ctx, sb); len(shown) != 1 || shown[0].id != view || shown[0].State != "visible" {
-		t.Fatal("ShowBrowser did not restore the original window")
-	}
+	requireMacBrowserView(t, ctx, s, sb, c, view, "visible", 1)
 	t.Log("WindowServer confirmed minimize and ShowBrowser restore of the same managed window")
 }
 

@@ -13,11 +13,59 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// The only reachable test site is a SOCKS responder for a reserved name.
+type macSiteTraffic struct {
+	http, tls, upgrade atomic.Int64
+}
+
+func verifyMacTestPage(t *testing.T, c *browserControl, got *macSiteTraffic, served <-chan bool) {
+	t.Helper()
+	var pages, blank, loading, loaded int
+	delivered := false
+	for until := time.Now().Add(12 * time.Second); time.Now().Before(until); time.Sleep(100 * time.Millisecond) {
+		r34must(t, c.req.verify())
+		if !delivered {
+			select {
+			case <-served:
+				delivered = true
+			default:
+			}
+		}
+		var state struct {
+			TargetInfos []struct{ Type, URL, Title string }
+		}
+		r34must(t, json.Unmarshal(c.session.send("Target.getTargets", nil), &state))
+		pages, blank, loading, loaded = 0, 0, 0, 0
+		for _, tab := range state.TargetInfos {
+			if tab.Type != "page" {
+				continue
+			}
+			pages++
+			switch tab.URL {
+			case "about:blank", "":
+				blank++
+			case "http://lee-check.invalid/browser":
+				if tab.Title == "Lee private browser test" {
+					loaded++
+				} else {
+					loading++
+				}
+			}
+		}
+		if delivered && loaded == 1 {
+			t.Logf("Verified managed navigation via packaged core (HTTP=%d, TLS proofs=%d, HTTPS attempts=%d)", got.http.Load(), got.tls.Load(), got.upgrade.Load())
+			return
+		}
+	}
+	t.Fatalf("Managed test navigation incomplete: HTTP=%d TLS proofs=%d HTTPS attempts=%d served=%t pages=%d blank=%d pending=%d loaded=%d",
+		got.http.Load(), got.tls.Load(), got.upgrade.Load(), delivered, pages, blank, loading, loaded)
+}
+
+// The only reachable test sites are SOCKS responders for reserved names.
 // Both the browser and the HTTPS challenge have to reach it through the
 // sandbox's actual packaged proxy. No guest, external network or system CA
 // change is needed. Never synthesize the result of the network check.
@@ -62,13 +110,14 @@ func TestMacBundledBrowserWebOnly(t *testing.T) {
 	r34must(t, err)
 	defer listener.Close()
 	served := make(chan bool, 8)
+	var traffic macSiteTraffic
 	go func() {
 		for {
 			c, err := listener.Accept()
 			if err != nil {
 				return
 			}
-			go macBrowserLocalSite(c, served, cert.TLS, nonce)
+			go macBrowserLocalSite(c, served, cert.TLS, nonce, &traffic)
 		}
 	}()
 	eg := &Egress{ID: NewEgressID(), Name: "Local browser check", CreatedAt: now(), UpdatedAt: now(),
@@ -100,7 +149,7 @@ func TestMacBundledBrowserWebOnly(t *testing.T) {
 			return GuestDataPlaneResult{Status: GuestDataPlaneFailed}
 		}
 		return probeSOCKS5HTTPS(ctx, fmt.Sprintf("127.0.0.1:%d", actual.BrowserSocks), "", "",
-			"https://lee-check.invalid/proof", want, trust, 6*time.Second)
+			"https://lee-proof.invalid/proof", want, trust, 6*time.Second)
 	})
 	old := LaunchURLs
 	t.Cleanup(func() { LaunchURLs = old })
@@ -140,11 +189,7 @@ func TestMacBundledBrowserWebOnly(t *testing.T) {
 			t.Fatal("wrong browser-only process, pipe or listener")
 		}
 		if count == 1 {
-			select {
-			case <-served:
-			case <-time.After(12 * time.Second):
-				t.Fatal("browser did not navigate through its network")
-			}
+			verifyMacTestPage(t, c, &traffic, served)
 		}
 		requireBrowserScreens(t, c.req, count)
 		if len(s.macBrowserWindows(ctx, sb)) != count {

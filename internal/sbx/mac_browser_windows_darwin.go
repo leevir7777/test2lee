@@ -54,6 +54,20 @@ func macWindowForTarget(ctx context.Context, w *browserDocumentWatch, target str
 	return b.WindowID, b.Bounds.WindowState
 }
 
+// The target identifies the window. Ask for that window's current bounds
+// separately: a target snapshot can predate the end of an AppKit animation.
+func macWindowBounds(ctx context.Context, w *browserDocumentWatch, id uint32) string {
+	var b struct{ Bounds struct{ WindowState string } }
+	if id == 0 || !w.call(ctx, "", "Browser.getWindowBounds", map[string]any{"windowId": id}, &b) {
+		return ""
+	}
+	return b.Bounds.WindowState
+}
+
+func macVisibleBounds(state string) bool {
+	return state == "normal" || state == "maximized" || state == "fullscreen"
+}
+
 func (c *browserControl) macWindowList(ctx context.Context) ([]macBrowserWindow, error) {
 	var list struct {
 		TargetInfos []struct{ Type, Subtype, TargetID string }
@@ -100,13 +114,23 @@ func (s *Service) macBrowserWindows(ctx context.Context, sb *Sandbox) []clientWi
 		return nil
 	}
 	hidden := macBrowserHidden(c.req.PID, false)
+	// A zero count alone could also be a headless process or a window
+	// between spaces. Never infer an individual window's state from it.
+	w := browserDocumentWatch{session: c.session}
 	out := make([]clientWindow, 0, len(windows))
 	for _, v := range windows {
+		stateNow := macWindowBounds(ctx, &w, v.id)
+		if stateNow != "minimized" && !macVisibleBounds(stateNow) {
+			return nil
+		}
 		state := "visible"
-		if hidden || v.state == "minimized" {
+		if hidden || stateNow == "minimized" || v.state == "minimized" {
 			state = "hidden"
 		}
 		out = append(out, clientWindow{id: v.identity(sb, c.req), State: state})
+	}
+	if ctx.Err() != nil || c.req.control() != c || !c.ready.Load() {
+		return nil
 	}
 	return out
 }
@@ -236,7 +260,21 @@ func (c *browserControl) macWindowAction(ctx context.Context, sb *Sandbox, id cl
 			}
 			return nil
 		}
-		if v.state == "minimized" && !w.call(ctx, "", "Browser.setWindowBounds", map[string]any{
+		state := macWindowBounds(ctx, &w, v.id)
+		minimized := state == "minimized" || v.state == "minimized"
+		if state != "minimized" && !macVisibleBounds(state) || c.req.control() != c {
+			return errClientWindowChanged
+		}
+		// App hiding and window minimization are independent. If the window
+		// is minimized, an already visible sibling cannot prove its return.
+		needVisible := 0
+		if minimized || macBrowserHidden(c.req.PID, false) {
+			needVisible = 1
+			if n := macBrowserScreens(c.req.PID, 0); minimized && n > 0 && n < len(windows) {
+				needVisible = n + 1
+			}
+		}
+		if minimized && !w.call(ctx, "", "Browser.setWindowBounds", map[string]any{
 			"windowId": v.id, "bounds": map[string]string{"windowState": "normal"}}, &struct{}{}) {
 			return errBrowserShowRestore
 		}
@@ -249,14 +287,29 @@ func (c *browserControl) macWindowAction(ctx context.Context, sb *Sandbox, id cl
 		}
 		// A reply only acknowledges the request. AppKit may still be
 		// unminimizing or unhiding the app. Never issue a second activation.
-		end := time.Now().Add(2 * time.Second)
+		end := time.Now().Add(5 * time.Second)
+		stable := 0
 		for {
 			now, state := macWindowForTarget(ctx, &w, v.tabs[0])
 			if now != v.id || c.req.control() != c {
 				return errClientWindowChanged
 			}
-			if state != "" && state != "minimized" && !macBrowserHidden(c.req.PID, false) {
-				return nil
+			if macVisibleBounds(state) && macWindowBounds(ctx, &w, v.id) == state && !macBrowserHidden(c.req.PID, false) &&
+				(needVisible == 0 || macBrowserScreens(c.req.PID, 0) >= needVisible) {
+				stable++
+				if stable >= 2 {
+					// Re-bind the complete tab set, not just its first target.
+					after, err := c.macWindowList(ctx)
+					if err != nil || c.req.verify() != nil || c.req.control() != c || !c.ready.Load() {
+						return errClientWindowChanged
+					}
+					if _, err := selectMacBrowserWindow(sb, c.req, after, &id); err != nil {
+						return errClientWindowChanged
+					}
+					return ctx.Err()
+				}
+			} else {
+				stable = 0
 			}
 			if time.Now().After(end) {
 				return errBrowserShowRestore

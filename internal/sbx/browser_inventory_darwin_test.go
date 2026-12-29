@@ -64,10 +64,10 @@ func TestMacBundledBrowserPath(t *testing.T) {
 // This test responder accepts a single reserved domain. It never connects
 // to upstream hosts, and a direct request cannot receive the expected page.
 func macBrowserRoute(c net.Conn, served chan<- bool) {
-	macBrowserLocalSite(c, served, nil, "")
+	macBrowserLocalSite(c, served, nil, "", nil)
 }
 
-func macBrowserLocalSite(c net.Conn, served chan<- bool, config *tls.Config, proof string) {
+func macBrowserLocalSite(c net.Conn, served chan<- bool, config *tls.Config, proof string, traffic *macSiteTraffic) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 	var b [256]byte
@@ -82,11 +82,29 @@ func macBrowserLocalSite(c net.Conn, served chan<- bool, config *tls.Config, pro
 		return
 	}
 	n := int(b[4])
-	if !read(n) || string(b[:n]) != "lee-check.invalid" || !read(2) {
+	if !read(n) {
+		return
+	}
+	host := string(b[:n])
+	if !read(2) {
 		return
 	}
 	port := int(b[0])*256 + int(b[1])
-	if port != 80 && !(port == 443 && config != nil && proof != "") {
+	// The test CA is private to the Go probe. Never present its untrusted
+	// certificate to a real browser trying HTTPS on the document origin.
+	switch {
+	case host == "lee-check.invalid" && port == 80:
+		if traffic != nil {
+			traffic.http.Add(1)
+		}
+	case host == "lee-proof.invalid" && port == 443 && config != nil && proof != "":
+		if traffic != nil {
+			traffic.tls.Add(1)
+		}
+	default:
+		if traffic != nil && host == "lee-check.invalid" && port == 443 {
+			traffic.upgrade.Add(1)
+		}
 		return
 	}
 	if _, err := c.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 0}); err != nil {
@@ -101,7 +119,7 @@ func macBrowserLocalSite(c net.Conn, served chan<- bool, config *tls.Config, pro
 		return
 	}
 	defer req.Body.Close()
-	if req.Host != "lee-check.invalid" || req.Method != http.MethodGet {
+	if req.Host != host || req.Method != http.MethodGet {
 		return
 	}
 	if port == 443 && req.URL.RequestURI() == "/proof" {

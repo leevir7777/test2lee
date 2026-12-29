@@ -1,3 +1,4 @@
+import ast
 import contextlib
 import io
 import json
@@ -38,6 +39,32 @@ def bundle(agent=ELF, unit=UNIT, corrupt=False):
 
 
 class ArmGuestQA(unittest.TestCase):
+    def test_proxy_reads_exactly_across_fragments(self):
+        # Exercise only the two pure helpers inside the checked-in guest
+        # payload. Its entry point and network setup never run on the host.
+        helpers = [node for node in ast.parse(qa.GUEST).body
+                   if isinstance(node, ast.FunctionDef) and node.name in ("check", "expect_bytes")]
+        clock = mock.Mock()
+        scope = {"time": clock}
+        exec(compile(ast.Module(body=helpers, type_ignores=[]), "<guest-test>", "exec"), scope)
+        read = scope["expect_bytes"]
+        request = b"ONNECT example.invalid:443 HTTP/1.1\r\nHost: example.invalid:443\r\n\r\n"
+        for expected in (request, b"\x01\x02", b"ok"):
+            for i in range(1, len(expected)):
+                conn = mock.Mock()
+                conn.recv.side_effect = [expected[:i], expected[i:]]
+                clock.monotonic.side_effect = [100, 101, 102]
+                read(conn, expected)
+                self.assertEqual(conn.recv.call_args_list, [mock.call(len(expected)), mock.call(len(expected)-i)])
+                self.assertEqual(conn.settimeout.call_args_list, [mock.call(4), mock.call(3)])
+        for fragments, times in (([b"ON", b""], [0, 1, 2]), ([b"XX"], [0, 1]),
+                                 ([b"ON", request[2:]], [0, 4, 5])):
+            conn = mock.Mock()
+            conn.recv.side_effect = fragments
+            clock.monotonic.side_effect = times
+            with self.assertRaises(RuntimeError):
+                read(conn, request)
+
     def test_packaged_payload(self):
         self.assertEqual(qa.payload(bundle(), COMMIT, VERSION), (ELF, UNIT))
         for bad in (bundle(agent=ELF[:18] + b">\0"), bundle(unit=b"wrong"), bundle(corrupt=True)):
@@ -145,6 +172,10 @@ class ArmGuestQA(unittest.TestCase):
         self.assertLess(qa.STAGES.index("login"), qa.STAGES.index("stopped"))
         self.assertLess(qa.STAGES.index("restarted"), qa.STAGES.index("reauthenticated"))
         self.assertLess(qa.STAGES.index("reauthenticated"), qa.STAGES.index("closed"))
+        for start, end in (("key-ready", "login"), ("restarted", "reauthenticated")):
+            self.assertEqual(qa.STAGES[qa.STAGES.index(start)+1:qa.STAGES.index(end)], qa.LOGIN_CHECKS)
+        for milestone in qa.LOGIN_CHECKS:
+            self.assertIn('stage("' + milestone + '")', qa.GUEST)
 
     def test_serial_requires_all_stages_in_order(self):
         prefix = ("LEEARM_" + TOKEN + "_").encode()
