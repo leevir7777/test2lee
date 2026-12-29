@@ -82,6 +82,28 @@ def headless(gui, env):
             process.wait()
 
 
+def window_lifecycle(gui, env):
+    # The native test writes close preferences, and must never see installed
+    # workspaces. Use a new home independent of the headless API test.
+    with tempfile.TemporaryDirectory(prefix="lee-wk-smoke-") as tmp:
+        home = Path(tmp).resolve()
+        isolated = dict(env, HOME=str(home), TMPDIR=str(home.parent), LEE_SANDBOX_TEST_MAC_WINDOW="1",
+                        LEE_SANDBOX_LOCAL=str(home / "Local"),
+                        LEE_SANDBOX_ROAMING=str(home / "Roaming"),
+                        LEE_SANDBOX_HOST_SSH=str(home / ".ssh"), LIMA_HOME=str(home / "lima"))
+        for key in ("LEE_SANDBOX_LOCAL", "LEE_SANDBOX_ROAMING", "LEE_SANDBOX_HOST_SSH", "LIMA_HOME"):
+            Path(isolated[key]).mkdir(mode=0o700)
+        output = subprocess.check_output([str(gui)], cwd=home, env=isolated, timeout=90, text=True)
+        check("WKWebView authenticated, hidden, restored, reconnected and stopped" in output,
+              "macOS window lifecycle did not reach verified shutdown")
+        roaming = home / "Roaming"
+        check(json.loads((roaming / "desktop-settings.json").read_text())["close_behavior"] == "exit",
+              "macOS close preference was not persisted")
+        check(not (roaming / "leesandbox.lock").read_bytes().strip(b"\x00"),
+              "macOS workbench did not clear its focus record")
+        print("Verified WKWebView authentication, menu bar hide/restore, native reconnect and full exit")
+
+
 def main(app, arch, version, commit):
     runtime = verify_resources(app, arch, version, commit)
     gui = app / "Contents/MacOS/LeeSandbox"
@@ -101,9 +123,7 @@ def main(app, arch, version, commit):
             run(runtime / f"{name}-darwin-{arch}", option)
         headless(gui, env)
         if os.getenv("LEE_MAC_GUI_SMOKE") == "1":
-            env["LEE_SANDBOX_TEST_MAC_WINDOW"] = "1"
-            check("WKWebView authenticated and closed" in run(gui), "macOS window check failed")
-            print("WKWebView authentication and shutdown verified")
+            window_lifecycle(gui, env)
     print(f"Verified {arch} app, CLI, runtime, desktop API isolation and shutdown")
 
 

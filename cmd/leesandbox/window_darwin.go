@@ -31,6 +31,8 @@ type macDesktop struct {
 	service  *sbx.Service
 	server   *sbx.Server
 	shutting atomic.Bool
+	smoke    bool
+	stopped  atomic.Bool
 }
 
 var activeMacDesktop atomic.Pointer[macDesktop]
@@ -65,7 +67,10 @@ func showWindow(url string, focus <-chan struct{}, paths sbx.Paths, svc *sbx.Ser
 	if err != nil {
 		return err
 	}
-	d := &macDesktop{service: svc, server: srv}
+	d := &macDesktop{service: svc, server: srv, smoke: os.Getenv("LEE_SANDBOX_TEST_MAC_WINDOW") == "1"}
+	if d.smoke && !d.emptySmokeHome() {
+		return errors.New("macOS window test requires an empty, isolated temporary home")
+	}
 	if !activeMacDesktop.CompareAndSwap(nil, d) {
 		return errLocked
 	}
@@ -75,6 +80,8 @@ func showWindow(url string, focus <-chan struct{}, paths sbx.Paths, svc *sbx.Ser
 	}
 	srv.SetDialogHandler(macDialog)
 	defer srv.SetDialogHandler(nil)
+	srv.SetMountPicker(chooseMacMount)
+	defer srv.SetMountPicker(nil)
 
 	page := C.CString(url)
 	script := C.CString(options.script)
@@ -101,17 +108,82 @@ func showWindow(url string, focus <-chan struct{}, paths sbx.Paths, svc *sbx.Ser
 			}
 		}
 	}()
-	smoke := os.Getenv("LEE_SANDBOX_TEST_MAC_WINDOW") == "1" &&
-		filepath.IsAbs(os.Getenv("LEE_SANDBOX_LOCAL")) && filepath.IsAbs(os.Getenv("LEE_SANDBOX_ROAMING")) &&
-		filepath.Clean(os.Getenv("LEE_SANDBOX_LOCAL")) == paths.Local && filepath.Clean(os.Getenv("LEE_SANDBOX_ROAMING")) == paths.Roaming
-	result := C.leeWindowRun(page, script, rules, name, secret, macBool(smoke), macBool(svc.Prefs().Language == "en-US"))
+	result := C.leeWindowRun(page, script, rules, name, secret, macBool(d.smoke), macBool(svc.Prefs().Language == "en-US"))
 	if result != 0 {
 		return fmt.Errorf("macOS 工作台启动或身份验证失败（%d）", result)
 	}
-	if smoke {
-		fmt.Println("Lee Sandbox WKWebView authenticated and closed")
+	if d.smoke {
+		if !d.stopped.Load() {
+			return errors.New("macOS window test did not complete verified shutdown")
+		}
+		fmt.Println("Lee Sandbox WKWebView authenticated, hidden, restored, reconnected and stopped")
 	}
 	return nil
+}
+
+// This test drives real close preferences. Never arm it against an existing
+// workspace, a redirected state DB, or paths outside the fresh test home.
+func (d *macDesktop) emptySmokeHome() bool {
+	if !d.smoke || d.service == nil || d.service.Store == nil || os.Getenv("LEE_SANDBOX_STATE_DB") != "" || os.Getenv("LEE_SANDBOX_DB_PATH") != "" {
+		return false
+	}
+	p := d.service.Paths
+	home := os.Getenv("HOME")
+	temp, err := filepath.EvalSymlinks(os.TempDir())
+	if err != nil || !filepath.IsAbs(home) || filepath.Dir(home) != temp || !strings.HasPrefix(filepath.Base(home), "lee-wk-smoke-") ||
+		p.Local != filepath.Join(home, "Local") || p.Roaming != filepath.Join(home, "Roaming") ||
+		os.Getenv("LEE_SANDBOX_HOST_SSH") != filepath.Join(home, ".ssh") {
+		return false
+	}
+	for _, dir := range []string{home, p.Local, p.Roaming, filepath.Join(home, ".ssh")} {
+		info, e := os.Lstat(dir)
+		if e != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
+			return false
+		}
+	}
+	db, e := filepath.EvalSymlinks(p.StateDB())
+	if e != nil || !strings.HasPrefix(db, p.Roaming+string(filepath.Separator)) {
+		return false
+	}
+	boxes, e := d.service.Store.ListSandboxes()
+	return e == nil && len(boxes) == 0
+}
+
+//export leeSmokeClosePref
+func leeSmokeClosePref(mode C.int) C.int {
+	d := activeMacDesktop.Load()
+	if d == nil || !d.emptySmokeHome() || (mode != 1 && mode != 2) {
+		return 0
+	}
+	p := d.service.Prefs()
+	p.CloseBehavior = map[C.int]string{1: "tray", 2: "exit"}[mode]
+	_, e := d.service.UpdatePrefs(p)
+	return macBool(e == nil && leeWindowPrefs()&3 == mode)
+}
+
+// Invoked by the desktop handler off the AppKit thread. This is a selection
+// only. The backend must still validate the root, identity and access mode.
+func chooseMacMount() (string, error) {
+	d := activeMacDesktop.Load()
+	if d == nil || d.shutting.Load() || d.smoke {
+		return "", errors.New("工作台暂时无法选择目录")
+	}
+	var value *C.char
+	choice := C.leeChooseMount(&value)
+	if value != nil {
+		defer C.free(unsafe.Pointer(value))
+	}
+	if choice == 0 {
+		return "", nil
+	}
+	if choice != 1 || value == nil || activeMacDesktop.Load() != d || d.shutting.Load() {
+		return "", errors.New("无法打开 macOS 目录选择器")
+	}
+	path := C.GoString(value)
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return "", errors.New("请选择有效的本机目录")
+	}
+	return path, nil
 }
 
 func macDialog(ctx context.Context, d sbx.Dialog) (sbx.DialogResult, error) {
@@ -206,6 +278,10 @@ func (d *macDesktop) shutdown() {
 	if en {
 		browser = "Browser"
 	}
+	if d.smoke && !d.emptySmokeHome() {
+		nativeText("Window test isolation lost", func(v *C.char) { C.leeEndShutdown(v) })
+		return
+	}
 	err := d.server.ExitWorkbenchWithClients(ctx, func(s string) {
 		nativeText(s, func(v *C.char) { C.leeShutdownProgress(v) })
 	}, confirm("Claude Desktop"), confirm(browser))
@@ -218,5 +294,6 @@ func (d *macDesktop) shutdown() {
 		nativeText(message, func(v *C.char) { C.leeEndShutdown(v) })
 		return
 	}
+	d.stopped.Store(true)
 	C.leeEndShutdown(nil)
 }

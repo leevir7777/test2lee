@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -123,10 +124,31 @@ func checkMacDesktopNetworkPolicy(t *testing.T, cmd *exec.Cmd, allowed int) {
 	}
 	// Same executable and inner profile, with and without the outer boundary.
 	// No web traffic, profile data or app credentials are involved.
-	inner := []string{"-p", "(version 1)(allow default)(deny network*)", "/usr/bin/true"}
+	inner := []string{"-p", macDesktopChildProbe, "/usr/bin/true"}
 	baseline := exec.Command(cmd.Path, inner...)
 	baseline.Env, baseline.Dir = cmd.Env, cmd.Dir
-	t.Logf("Local policy control: single=%t, nested=%t", baseline.Run() == nil, probePolicy(append([]string{cmd.Path}, inner...)...) == nil)
+	nested := probePolicy(append([]string{cmd.Path}, inner...)...) == nil
+	t.Logf("Local policy control: single=%t, nested=%t", baseline.Run() == nil, nested)
+	if !nested && macDesktopIsolationAvailable() {
+		t.Error("preflight and actual isolation disagree")
+	}
+	// Only true(1) is run for these controls. Never alter the app's policy.
+	network, _, ok := strings.Cut(macDesktopPolicy, "(deny file-read*")
+	if !ok {
+		t.Fatal("missing file rules")
+	}
+	for _, c := range []struct{ name, outer string }{
+		{"identical", macDesktopChildProbe},
+		{"different", macDesktopChildProbe + "(deny file-write*)"},
+		{"network", fmt.Sprintf(network, allowed)},
+	} {
+		ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+		probe := exec.CommandContext(ctx, cmd.Path, append([]string{"-p", c.outer, cmd.Path}, inner...)...)
+		probe.Env, probe.Dir = cmd.Env, cmd.Dir
+		out, err := probe.CombinedOutput()
+		cancel()
+		t.Logf("Inert local probe %s nested=%t, permission denied=%t", c.name, err == nil, bytes.Contains(bytes.ToLower(out), []byte("operation not permitted")))
+	}
 }
 
 func requireMacDesktopRunner(t *testing.T) {

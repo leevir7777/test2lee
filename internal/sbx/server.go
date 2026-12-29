@@ -189,6 +189,7 @@ type Server struct {
 	workbenchExiting atomic.Bool
 	workbenchWrites  sync.RWMutex
 	dialogHost       atomic.Pointer[DialogHandler]
+	mountPicker      atomic.Pointer[MountPicker]
 	dialogBusy       atomic.Bool
 	backend          Backend
 	port             int

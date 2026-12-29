@@ -26,11 +26,23 @@ import (
 var macDesktopIsolationAvailable = sync.OnceValue(func() bool {
 	ctx, stop := context.WithTimeout(context.Background(), 4*time.Second)
 	defer stop()
-	const probe = "(version 1)(allow default)(deny network*)"
-	const tool = "/usr/bin/sandbox-exec"
-	cmd := exec.CommandContext(ctx, tool, "-p", probe, tool, "-p", probe, "/usr/bin/true")
-	cmd.Dir = "/"
-	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin"}
+	// Identical nested profiles can succeed when the real policies cannot.
+	// Exercise the actual outer policy and an inert, distinct inner policy.
+	root, err := os.MkdirTemp("/private/tmp", "lee-isolation-")
+	if err != nil {
+		return false
+	}
+	defer os.RemoveAll(root)
+	local := filepath.Join(root, "local")
+	home := macDesktopHome(Paths{Local: local}, "test")
+	if os.MkdirAll(home, 0700) != nil {
+		return false
+	}
+	args := macDesktopPolicyArgs(local, filepath.Join(root, "roaming"), home, "test", filepath.Join(root, "claude"), 1)
+	args = append(args, macSandboxTool, "-p", macDesktopChildProbe, "/usr/bin/true")
+	cmd := exec.CommandContext(ctx, macSandboxTool, args...)
+	cmd.Dir = home
+	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + home}
 	cmd.WaitDelay = time.Second
 	return cmd.Run() == nil
 })
@@ -57,6 +69,20 @@ const macDesktopPolicy = `(version 1)
 
 func macDesktopHome(p Paths, id string) string {
 	return claudeinject.DefaultManagedDir(p.BrowserDir(id))
+}
+
+const macSandboxTool = "/usr/bin/sandbox-exec"
+const macDesktopChildProbe = "(version 1)(allow default)(deny network*)"
+
+func macDesktopPolicyArgs(local, roaming, home, id, hostClaude string, port int) []string {
+	canon := Paths{Local: local}
+	return []string{
+		"-D", "LEE_LOCAL=" + local, "-D", "LEE_ROAMING=" + roaming, "-D", "LEE_HOME=" + home,
+		"-D", "LEE_ASSETS=" + filepath.Dir(macDesktopRoot(local)), "-D", "LEE_VERSION=" + macDesktopRoot(local),
+		"-D", "LEE_BROWSERS=" + canon.BrowsersDir(), "-D", "LEE_BOX=" + canon.BrowserDir(id),
+		"-D", "LEE_APP=" + filepath.Join(macDesktopRoot(local), "Claude.app"), "-D", "HOST_CLAUDE=" + hostClaude,
+		"-p", fmt.Sprintf(macDesktopPolicy, port),
+	}
 }
 
 func macDesktopCommand(p Paths, id string, st DesktopStatus, settings *desktopLaunchSettings, t *desktopTunnel) (*exec.Cmd, string, error) {
@@ -102,14 +128,8 @@ func macDesktopCommand(p Paths, id string, st DesktopStatus, settings *desktopLa
 		return nil, "", errDesktopProfile
 	}
 	endpoint := t.endpoint()
-	policy := fmt.Sprintf(macDesktopPolicy, t.listener.Addr().(*net.TCPAddr).Port)
-	cmd := exec.Command("/usr/bin/sandbox-exec",
-		"-D", "LEE_LOCAL="+local, "-D", "LEE_ROAMING="+roaming, "-D", "LEE_HOME="+home,
-		"-D", "LEE_ASSETS="+filepath.Dir(macDesktopRoot(local)), "-D", "LEE_VERSION="+macDesktopRoot(local),
-		"-D", "LEE_BROWSERS="+canon.BrowsersDir(), "-D", "LEE_BOX="+canon.BrowserDir(id),
-		"-D", "LEE_APP="+filepath.Join(macDesktopRoot(local), "Claude.app"), "-D", "HOST_CLAUDE="+hostClaude,
-		"-p", policy, exe,
-		"--user-data-dir="+profile, "--proxy-server="+endpoint, "--lang="+settings.lang)
+	args := macDesktopPolicyArgs(local, roaming, home, id, hostClaude, t.listener.Addr().(*net.TCPAddr).Port)
+	cmd := exec.Command(macSandboxTool, append(args, exe, "--user-data-dir="+profile, "--proxy-server="+endpoint, "--lang="+settings.lang)...)
 	cmd.Dir = home
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	locale := strings.ReplaceAll(settings.lang, "-", "_") + ".UTF-8"

@@ -1170,10 +1170,14 @@ function renderPortMapSection(body) {
 // 宿主目录 bind 到沙箱路径；沙箱里看到的就是这份文件，不复制。
 function renderMountsSection(body) {
   window.renderLeeMCP?.(body);
+  const id = detail.sb.id;
+  const mac = !!globalThis.leeOnMac;
+  const locked = mac && detail.sb.status !== 'stopped';
   const box = loadingBox();
   body.append(box);
-  loadFeature(box, `/api/sandboxes/${detail.sb.id}/mounts`, (data) => {
-    const id = detail.sb.id;
+  const endpoint = `/api/sandboxes/${encodeURIComponent(id)}/mounts`;
+  loadFeature(box, endpoint, (data) => {
+    if (detail.sb?.id !== id) return;
     let mounts = data.mounts.slice();
     const rows = el('div', { class: 'rows' });
     const draw = () => {
@@ -1186,12 +1190,25 @@ function renderMountsSection(body) {
             el('div', { class: 'cell-main', text: `${m.host_path} → ${m.guest_path}` }),
             el('div', { class: 'cell-sub', text: state + (m.detail ? ' · ' + m.detail : '') })),
           el('label', { class: 'muted small' },
-            el('input', { type: 'checkbox', checked: m.read_only, onchange: (e) => { mounts[i].read_only = e.target.checked; } }), ' 只读'),
-          el('button', { type: 'button', class: 'btn btn-small', text: '删除', onclick: () => { mounts.splice(i, 1); draw(); } })));
+            el('input', { type: 'checkbox', disabled: locked, checked: m.read_only, onchange: (e) => { mounts[i].read_only = e.target.checked; } }), ' 只读'),
+          locked ? null : el('button', { type: 'button', class: 'btn btn-small', text: '删除', onclick: () => { mounts.splice(i, 1); draw(); } })));
       });
     };
     draw();
-    const hostInput = el('input', { type: 'text', placeholder: globalThis.leeOnMac ? '/Users/lee/work' : 'C:\\Users\\lee\\work' });
+    const hostInput = el('input', { type: 'text', readonly: mac, placeholder: mac ? '/Users/lee/work' : 'C:\\Users\\lee\\work' });
+    let selectedIdentity = '';
+    const chooseFolder = mac ? actionButton('选择文件夹', async ev => {
+      const button = ev.currentTarget;
+      button.disabled = true;
+      try {
+        const picked = await postJSON(endpoint, { action: 'pick' });
+        if (picked.cancelled || !box.isConnected || detail.sb?.id !== id) return;
+        if (!picked.host_path || !picked.source_id) throw new Error('请重新选择项目文件夹');
+        hostInput.value = hostInput.title = picked.host_path;
+        selectedIdentity = picked.source_id;
+      } catch (err) { toast(err.message, true); }
+      finally { button.disabled = false; }
+    }) : null;
     const guestInput = el('input', { type: 'text', placeholder: '/workspace/project' });
     const roInput = el('input', { type: 'checkbox' });
     roInput.checked=true;
@@ -1207,27 +1224,37 @@ function renderMountsSection(body) {
           draw();
         }catch(e){toast(e.message,true)}finally{button.disabled=false}
       })]:[]),
+      ...(locked ? [noteBox('停止沙箱后可修改共享目录')] : [
       noteBox('非只读目录的更改会同步到本机。每 30 秒检查并尝试恢复断开的映射。'),
       el('div', { class: 'fields' },
         el('label', { class: 'grow' }, '宿主机目录', hostInput),
+        chooseFolder,
         el('label', { class: 'grow' }, '沙箱路径', guestInput),
         el('label', {}, '只读', roInput)),
       el('div', { class: 'detail-actions' },
         actionButton('添加映射', () => {
           const h = hostInput.value.trim(), g = guestInput.value.trim();
           if (!h || !g) { toast('宿主机目录和沙箱路径都要填', true); return; }
-          mounts.push({ host_path: h, guest_path: g, read_only: roInput.checked });
+          if (mac && !selectedIdentity) { toast('请重新选择项目文件夹', true); return; }
+          mounts.push({ host_path: h, guest_path: g, read_only: roInput.checked, ...(mac ? { source_id: selectedIdentity } : {}) });
+          selectedIdentity = ''; hostInput.title = '';
           hostInput.value = ''; guestInput.value = ''; roInput.checked = true;
           draw();
         }),
-        actionButton('保存', async () => {
+        actionButton('保存', async ev => {
+          if (mac && selectedIdentity) { toast('请先添加已选择的映射', true); return; }
+          const button = ev.currentTarget;
+          button.disabled = true;
           try {
-            const saved=await postJSON(`/api/sandboxes/${id}/mounts`, { action: 'save', mounts });
+            const saved=await postJSON(endpoint, { action: 'save', mounts });
+            if (!box.isConnected || detail.sb?.id !== id) return;
             const failed = saved?.mounts?.some(m=>m.status==='failed');
             toast(failed?'部分目录未挂载，请查看映射状态':'目录映射已保存',!!failed);
             renderDetail();
           } catch (err) { toast(err.message, true); }
+          finally { button.disabled = false; }
         })),
+      ]),
     ));
   });
 }

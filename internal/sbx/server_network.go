@@ -40,8 +40,16 @@ func (s *Server) mountAction(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	switch req.Action {
+	case "pick":
+		s.pickMountDirectory(w, r, id)
 	case "save", "":
-		mounts, err := f.SetDirMounts(id, req.Mounts)
+		var mounts []DirMount
+		var err error
+		if svc, ok := f.(*Service); usesLima && ok {
+			mounts, err = svc.setDirMounts(id, req.Mounts, s.confirmMacMounts(r.Context()))
+		} else {
+			mounts, err = f.SetDirMounts(id, req.Mounts)
+		}
 		if err != nil {
 			status, msg := classify(err)
 			writeError(w, status, msg)

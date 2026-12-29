@@ -3,10 +3,12 @@ package sbx
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,9 +128,51 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(ro, "source"), []byte("source"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.SetDirMounts(sb.ID, []DirMount{{HostPath: ro, GuestPath: "/workspace/ro", ReadOnly: true}, {HostPath: rw, GuestPath: "/workspace/rw"}}); err != nil {
+	srv := &Server{backend: s, desktop: &desktopGate{}}
+	var selected string
+	srv.SetMountPicker(func() (string, error) { return selected, nil })
+	defer srv.SetMountPicker(nil)
+	action := func(body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/sandboxes/"+sb.ID+"/mounts", strings.NewReader(body))
+		req.SetPathValue("id", sb.ID)
+		rec := httptest.NewRecorder()
+		srv.mountAction(rec, req)
+		return rec
+	}
+	if rec := action(`{"action":"pick"}`); rec.Code != 200 || !strings.Contains(rec.Body.String(), "cancelled") {
+		t.Fatal("picker cancellation", rec.Code)
+	}
+	selected = home
+	if rec := action(`{"action":"pick"}`); rec.Code == 200 {
+		t.Fatal("granted home")
+	}
+	items := []DirMount{{GuestPath: "/workspace/ro", ReadOnly: true}, {GuestPath: "/workspace/rw"}}
+	for i, folder := range []string{ro, rw} {
+		selected = folder
+		rec := action(`{"action":"pick"}`)
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &items[i]) != nil || items[i].HostPath != folder || items[i].SourceID == "" {
+			t.Fatal("picker did not bind folder", rec.Code)
+		}
+	}
+	body, err := json.Marshal(map[string]any{"action": "save", "mounts": items})
+	if err != nil {
 		t.Fatal(err)
 	}
+	if rec := action(string(body)); rec.Code == 200 || len(s.loadMounts(sb.ID)) != 0 {
+		t.Fatal("selection alone must not grant access")
+	}
+	asked := 0
+	srv.SetDialogHandler(func(_ context.Context, d Dialog) (DialogResult, error) {
+		asked++
+		return DialogResult{Accepted: d.Kind == "confirm"}, nil
+	})
+	defer srv.SetDialogHandler(nil)
+	for pass := 1; pass <= 2; pass++ {
+		if rec := action(string(body)); rec.Code != 200 || asked != 2 {
+			t.Fatalf("folder approval pass %d HTTP %d prompts %d", pass, rec.Code, asked)
+		}
+	}
+	t.Log("Folder selection, confirmation, cancellation, grant reuse and access modes passed")
 	mounts, err := limaMounts(s, sb)
 	if err != nil || strings.Count(mounts, "\"location\"") != 2 || strings.Count(mounts, "\"writable\":true") != 1 {
 		t.Fatal("incorrect shared directory permissions", err)

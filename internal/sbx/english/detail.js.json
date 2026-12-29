@@ -1,4 +1,12 @@
 {
+  "选择文件夹": "Choose folder",
+  "请重新选择项目文件夹": "Please select the project folder again",
+  "请先添加已选择的映射": "Add your selected mapping before saving",
+  "停止沙箱后可修改共享目录": "Stop this sandbox to edit shared folders",
+  "已取消目录授权": "Folder access cancelled",
+  "沙箱状态已变化，请重新选择": "Sandbox status changed. Select the folder again.",
+  "请选择未经过链接的项目目录": "Select a project folder without symbolic links",
+  "请使用 Mac 桌面工作台选择目录": "Choose a folder from the Mac desktop app",
   "安装 Claude Code": "Install Claude Code",
   "正在沙箱内安装官方组件…": "Installing the official package in this sandbox…",
   "Claude Code 已安装": "Claude Code installed",

@@ -1,7 +1,7 @@
 name: Lee Sandbox desktop
 on:
   push:
-    branches: [main, mac-qa]
+    branches: [main, mac-qa, mac-arm-qa]
   workflow_dispatch:
     inputs:
       gui_smoke:
@@ -11,7 +11,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: desktop-${{ github.ref_name == 'mac-qa' && github.sha || github.ref }}
+  group: desktop-${{ startsWith(github.ref_name, 'mac-') && github.sha || github.ref }}
   cancel-in-progress: false
 jobs:
   desktop:
@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(github.ref_name == 'mac-qa' && '[{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]' || '[{"platform":"windows-amd64","runner":"windows-2025"},{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]') }}
+        include: ${{ fromJSON(github.ref_name == 'mac-arm-qa' && '[{"platform":"macos-arm64","runner":"macos-15"}]' || github.ref_name == 'mac-qa' && '[{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]' || '[{"platform":"windows-amd64","runner":"windows-2025"},{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
     defaults:
@@ -81,6 +81,22 @@ jobs:
         run: |
           set -euo pipefail
           go test -v -timeout 120s -mod=readonly -count=1 -run '^Test(WebKitBoundSession|DesktopWebViewPrivateStore|Lima.*|MacArchiveAndLogKeyIsolation)$' ./internal/sbx ./cmd/leesandbox ./internal/wsl2
+      - name: Check packaged ARM Linux service in a separate offline software VM
+        if: ${{ success() && github.ref_name == 'mac-arm-qa' && matrix.platform == 'macos-arm64' }}
+        timeout-minutes: 25
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          python3 -B packaging/lee-macos/test_arm_guest_qa.py
+          if ! command -v qemu-system-aarch64 >/dev/null || ! command -v qemu-img >/dev/null; then
+            brew install qemu
+          fi
+          qemu-system-aarch64 --version
+          python3 -B packaging/lee-macos/arm_guest_qa.py "dist/LeeSandbox-$LEE_VERSION-macos-arm64.zip" --timeout 900
+          echo "Packaged arm64 guest tested under software emulation only. Does not verify Apple VZ or VirtioFS." >> "$GITHUB_STEP_SUMMARY"
       - name: Official Claude Desktop installation and isolated launch
         if: ${{ !cancelled() && runner.os == 'macOS' && env.LEE_VERSION != '' }}
         run: |

@@ -127,3 +127,121 @@ test('Windows and older fixtures retain three enabled tool choices', () => {
     assert.equal(context.hasFeature({}, 'desktop'), true);
   }
 });
+
+// Render the shared form and invoke its real click handlers. No OS dialog,
+// running guest, external DOM package or live HTTP service is needed.
+function mountForm(hostOs, status = 'stopped', mounts = []) {
+  function createElement(tag) {
+    return {
+      tag, children:[], value:'', isConnected:true, disabled:false,
+      append(...nodes) { this.children.push(...nodes); },
+      replaceChildren(...nodes) { this.children=nodes; },
+      setAttribute(key, value) { this[key]=value; },
+      addEventListener(key, handler) { this[key]=handler; }
+    };
+  }
+  const body=createElement('body'), requests=[], alerts=[];
+  const endpoint='/api/sandboxes/alpha/mounts';
+  const ctx=vm.createContext({
+    window:{}, document:{createElement, documentElement:{dataset:{hostOs}}},
+    detail:{sb:{id:'alpha',status}}, renders:0,
+    loadingBox:()=>createElement('div'),
+    loadFeature:(_, url, draw)=>{ assert.equal(url,endpoint); draw({mounts}); },
+    section:(title,...children)=>({title,children}),
+    noteBox:textContent=>({textContent,children:[]}),
+    toast:(message,warning)=>alerts.push([message,!!warning])
+  });
+  ctx.renderDetail=()=>{ctx.renders++};
+  ctx.postJSON=async (url, data)=>{
+    assert.equal(url,endpoint);
+    requests.push(JSON.parse(JSON.stringify(data)));
+    if (data.action==='pick') return ctx.pick();
+    if (data.action==='apply') return {mounts};
+    assert.equal(data.action,'save');
+    return {mounts:data.mounts};
+  };
+  const start=detailScript.indexOf('function renderMountsSection(');
+  const end=detailScript.indexOf('function patchedRules(',start);
+  assert(start>=0 && end>start);
+  vm.runInContext([
+    section('globalThis.leeOnMac =','// The native window supplies'),
+    section('function el(', 'function svgIcon('),
+    section('function actionButton(', 'async function startWorkspace('),
+    detailScript.slice(start,end)
+  ].join('\n'),ctx);
+  ctx.renderMountsSection(body);
+  const flatten=node=>node && typeof node==='object'?[node,...node.children.flatMap(flatten)]:[];
+  const nodes=()=>flatten(body);
+  const button=label=>nodes().find(n=>n.tag==='button'&&n.textContent===label);
+  const click=label=>{
+    const target=button(label);
+    assert(target&&!target.disabled,label);
+    return target.click({currentTarget:target});
+  };
+  const host=nodes().find(n=>n.tag==='input'&&n.placeholder?.endsWith('work'));
+  return {body,ctx,requests,alerts,nodes,button,click,host};
+}
+
+test('Mac stopped sandbox saves the picked folder and its identity with read-only access', async () => {
+  const {ctx,requests,alerts,button,click,host}=mountForm('darwin');
+  assert.equal(host.readonly,true);
+  const picked={host_path:'/Users/lee/工作 区',source_id:'fixture-origin'};
+  ctx.pick=()=>picked;
+  await click('选择文件夹');
+  assert.equal(button('选择文件夹').disabled,false);
+  assert.equal(host.value,picked.host_path);
+  await click('保存');
+  assert.match(alerts.at(-1)[0],/先添加/);
+  assert.deepEqual(requests,[{action:'pick'}]);
+  await click('添加映射');
+  assert.equal(host.value,'');
+  await click('保存');
+  assert.deepEqual(requests[1],{action:'save',mounts:[{...picked,guest_path:'/workspace/project',read_only:true}]});
+  assert.equal(ctx.renders,1);
+});
+
+test('Mac folder selection drops cancellation, missing identity and stale replies',async () => {
+  for(const outcome of ['cancel','missing','switch','detach']) {
+    const {body,ctx,button,click,host,requests,alerts}=mountForm('darwin');
+    let resolve;
+    ctx.pick=()=>new Promise(done=>{resolve=done});
+    const pending=click('选择文件夹');
+    assert.equal(button('选择文件夹').disabled,true);
+    if(outcome==='switch')ctx.detail.sb={id:'other',status:'stopped'};
+    if(outcome==='detach')body.children[0].isConnected=false;
+    resolve({host_path:'/Users/lee/project',cancelled:outcome==='cancel',source_id:outcome==='missing'?'':'fixture-id'});
+    await pending;
+    assert.equal(host.value,'',outcome);
+    assert.equal(button('选择文件夹').disabled,false);
+    assert.equal(alerts.length,outcome==='missing'?1:0);
+    assert.deepEqual(requests,[{action:'pick'}]);
+  }
+});
+
+test('Mac running and unknown guests lock edits while only running guests can reconnect',async () => {
+  for(const status of ['running','unknown','creating']) {
+    const {nodes,button,click,requests,host}=mountForm('darwin',status,[
+      {host_path:'/Users/lee/project',guest_path:'/workspace/project',read_only:true,source_id:'fixture-id'}
+    ]);
+    assert.equal(host,undefined);
+    for(const label of ['添加映射','保存','删除','选择文件夹'])assert.equal(button(label),undefined);
+    assert.equal(nodes().find(n=>n.type==='checkbox').disabled,true);
+    assert(nodes().some(n=>n.textContent?.includes('停止沙箱后')));
+    if(status==='running'){
+      await click('重新连接目录');
+      assert.deepEqual(requests,[{action:'apply'}]);
+    }else assert.equal(button('重新连接目录'),undefined);
+  }
+});
+
+test('Windows retains manual folder entry and editing while running',async () => {
+  const {host,button,click,requests}=mountForm('windows','running');
+  assert.equal(button('选择文件夹'),undefined);
+  assert(!host.readonly);
+  host.value='C:\\Projects\\sample';
+  await click('添加映射');
+  await click('保存');
+  assert.deepEqual(requests,[{action:'save',mounts:[
+    {host_path:'C:\\Projects\\sample',guest_path:'/workspace/project',read_only:true}
+  ]}]);
+});

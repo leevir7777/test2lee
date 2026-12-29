@@ -216,6 +216,10 @@ func (s *Service) saveMounts(id string, mounts []DirMount) error {
 
 // SetDirMounts 整表覆盖目录映射：先校验，再存，沙箱在跑就顺手挂上。
 func (s *Service) SetDirMounts(id string, mounts []DirMount) ([]DirMount, error) {
+	return s.setDirMounts(id, mounts, nil)
+}
+
+func (s *Service) setDirMounts(id string, mounts []DirMount, confirm mountConfirmation) ([]DirMount, error) {
 	sb, err := s.lookupSandbox(id)
 	if err != nil {
 		return nil, err
@@ -231,6 +235,9 @@ func (s *Service) SetDirMounts(id string, mounts []DirMount) ([]DirMount, error)
 	}
 	running, err := s.runtime.preflightRunning(context.Background(), sb)
 	if err != nil {
+		if usesLima {
+			return nil, fmt.Errorf("未确认虚拟机运行状态，映射未更改：%w", err)
+		}
 		return nil, fmt.Errorf("未确认 WSL 运行状态，映射未更改：%w", err)
 	}
 	if runtime.GOOS == "darwin" && running {
@@ -283,6 +290,12 @@ func (s *Service) SetDirMounts(id string, mounts []DirMount) ([]DirMount, error)
 			SourceID:   sourceID,
 		})
 	}
+	oldMounts := s.loadMounts(sb.ID)
+	if confirm != nil {
+		if err := confirm(sb, mounts, oldMounts, clean); err != nil {
+			return nil, err
+		}
+	}
 	for i, m := range clean {
 		real, grant, e := s.authorizeExplicitMountSource(sb.ID, m.HostPath)
 		if e != nil {
@@ -291,9 +304,13 @@ func (s *Service) SetDirMounts(id string, mounts []DirMount) ([]DirMount, error)
 		if grant == nil || real != m.RealSource {
 			return nil, errors.New("宿主目录已变更，请重新选择")
 		}
+		if usesLima {
+			if current, e := mountDirectoryID(real); e != nil || current != m.SourceID {
+				return nil, errors.New("宿主目录已变更，请重新选择")
+			}
+		}
 		clean[i].GrantID = grant.ID
 	}
-	oldMounts := s.loadMounts(sb.ID)
 	if err := s.saveMounts(sb.ID, clean); err != nil {
 		return nil, err
 	}

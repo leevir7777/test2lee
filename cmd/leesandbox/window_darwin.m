@@ -15,6 +15,9 @@
 @property(retain) WKWebView *web;
 @property(retain) NSStatusItem *status;
 @property(retain) NSView *progress;
+@property(retain) NSView *recovery;
+@property(retain) NSButton *retry;
+@property(retain) WKNavigation *pending;
 @property(retain) NSTextField *statusText;
 @property(copy) NSString *page;
 @property(copy) NSString *script;
@@ -22,10 +25,16 @@
 @property(copy) NSString *cookie;
 @property(copy) NSString *ruleName;
 @property(assign) BOOL smoke, english, ready, stopping, ending, requesting;
+@property(assign) NSUInteger epoch, smokeStage;
+@property(assign) NSTimeInterval lastRestart;
 @property(assign) int result;
 - (void)focus:(id)sender;
 - (void)finish:(int)code;
 - (void)requestClose:(BOOL)explicitQuit;
+- (void)trackLoad:(WKNavigation *)navigation;
+- (void)reloadWorkbench:(id)sender;
+- (void)showRecovery;
+- (void)smokeAfterAuthentication;
 @end
 
 static LeeWorkbench *host;
@@ -47,6 +56,7 @@ static void showNotice(NSString *title, NSString *body) {
 
 - (void)focus:(id)sender {
     if (self.ending) return;
+    if ([NSApp isHidden]) [NSApp unhide:nil];
     [NSApp activateIgnoringOtherApps:YES];
     if (self.window.isMiniaturized) [self.window deminiaturize:nil];
     [self.window makeKeyAndOrderFront:nil];
@@ -59,6 +69,7 @@ static void showNotice(NSString *title, NSString *body) {
     [self.web stopLoading];
     [self.web.configuration.userContentController removeAllUserScripts];
     self.web.navigationDelegate = nil;
+    self.pending = nil;
     if (self.status) [[NSStatusBar systemStatusBar] removeStatusItem:self.status];
     [self.window orderOut:nil];
     [NSApp stop:nil];
@@ -123,7 +134,7 @@ static void showNotice(NSString *title, NSString *body) {
     self.window.delegate = self;
     self.window.contentMinSize = NSMakeSize(MIN(820,w),MIN(520,h));
     [self.window center];
-    [self.window setFrameAutosaveName:@"LeeWorkbench"];
+    if (!self.smoke) [self.window setFrameAutosaveName:@"LeeWorkbench"];
     [self focus:nil];
 
     // All requests, including script, CSS, frames and redirects, must be
@@ -145,6 +156,7 @@ static void showNotice(NSString *title, NSString *body) {
                                      configuration:config] autorelease];
         self.web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
         self.web.navigationDelegate = self;
+        self.web.hidden = YES;
         self.web.allowsBackForwardNavigationGestures = NO;
         if (@available(macOS 13.3, *)) self.web.inspectable = NO;
         [self.window.contentView addSubview:self.web positioned:NSWindowBelow relativeTo:nil];
@@ -158,12 +170,71 @@ static void showNotice(NSString *title, NSString *body) {
         if (!cookie || !cookie.isHTTPOnly || ![cookie.domain isEqual:@"127.0.0.1"] ||
             cookie.expiresDate != nil || ![cookie.path isEqual:@"/"]) { [self finish:3]; return; }
         [config.websiteDataStore.httpCookieStore setCookie:cookie completionHandler:^{
-            if (!self.ending) [self.web loadRequest:[NSURLRequest requestWithURL:url]];
+            if (!self.ending) [self reloadWorkbench:nil];
         }];
     }];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        if (!self.ready && !self.ending && !self.stopping) [self finish:4];
+        if (!self.epoch && !self.ending && !self.stopping) [self finish:4];
     });
+}
+
+// Only reload the pinned local origin. A failed navigation must not discard
+// a live workbench, bypass client shutdown, or expose an unauthenticated page.
+- (void)reloadWorkbench:(id)sender {
+    if (self.ending || self.stopping || !self.web) return;
+    self.pending = nil;
+    [self.web stopLoading];
+    NSURL *url = [NSURL URLWithString:self.page];
+    [self trackLoad:[self.web loadRequest:[NSURLRequest requestWithURL:url
+                                cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15]]];
+}
+- (void)trackLoad:(WKNavigation *)navigation {
+    if (!navigation) { [self showRecovery]; return; }
+    self.ready = NO;
+    self.web.hidden = YES;
+    self.retry.enabled = NO;
+    self.epoch++;
+    self.pending = navigation;
+    NSUInteger epoch = self.epoch;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 20*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (!self.ending && self.epoch == epoch && !self.ready) [self showRecovery];
+    });
+}
+- (void)webView:(WKWebView *)webView didStartProvisionalNavigation:(WKNavigation *)navigation {
+    // The shared workbench also initiates reloads from JavaScript.
+    if (!self.ending && self.ready && !self.pending) [self trackLoad:navigation];
+}
+
+- (void)showRecovery {
+    if (self.ending) return;
+    if (self.smoke && self.smokeStage != 1) { [self finish:5]; return; }
+    self.epoch++;
+    self.pending = nil;
+    self.ready = NO;
+    self.web.hidden = YES;
+    [self.web stopLoading];
+    if (self.recovery) {
+        self.retry.enabled = YES;
+        return;
+    }
+    NSTextField *message = [NSTextField labelWithString:label(@"工作台连接中断", @"Workbench disconnected")];
+    message.font = [NSFont boldSystemFontOfSize:18];
+    NSTextField *hint = [NSTextField labelWithString:label(@"重新连接不会重启沙箱。", @"Reconnecting keeps your sandboxes running.")];
+    hint.textColor = NSColor.secondaryLabelColor;
+    self.retry = [NSButton buttonWithTitle:label(@"重新连接", @"Reconnect") target:self action:@selector(reloadWorkbench:)];
+    NSButton *exit = [NSButton buttonWithTitle:label(@"退出并停止", @"Quit and Stop") target:self action:@selector(quit:)];
+    NSStackView *buttons = [NSStackView stackViewWithViews:@[self.retry, exit]];
+    NSStackView *stack = [NSStackView stackViewWithViews:@[message, hint, buttons]];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeCenterX;
+    stack.spacing = 12;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    self.recovery = stack;
+    [self.window.contentView addSubview:stack positioned:NSWindowBelow relativeTo:self.progress];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.centerXAnchor constraintEqualToAnchor:self.window.contentView.centerXAnchor],
+        [stack.centerYAnchor constraintEqualToAnchor:self.window.contentView.centerYAnchor]
+    ]];
 }
 
 - (BOOL)allowedURL:(NSURL *)url {
@@ -208,6 +279,9 @@ static void showNotice(NSString *title, NSString *body) {
     }];
 }
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    if (self.ending || !self.pending || self.pending != navigation) return;
+    if (![self allowedURL:webView.URL]) { [self showRecovery]; return; }
+    NSUInteger epoch = self.epoch;
     // Even a public version-marker page is HTML. Require the interactive
     // workbench, its script, and an authenticated round-trip before success.
     NSString *probe = @"if(!document.getElementById('brand-version') || "
@@ -216,24 +290,73 @@ static void showNotice(NSString *title, NSString *body) {
                        "return r.ok && (r.headers.get('content-type')||'').includes('application/json');";
     [webView callAsyncJavaScript:probe arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld
               completionHandler:^(id result, NSError *error) {
-        if (self.ending) return;
-        if (error || ![result isEqual:@YES]) {[self finish:5]; return;}
+        if (self.ending || self.epoch != epoch || self.pending != navigation) return;
+        if (error || ![result isEqual:@YES]) {[self showRecovery]; return;}
+        self.pending = nil;
+        [self.recovery removeFromSuperview];
+        self.recovery = nil;
+        self.retry = nil;
         self.ready=YES;
-        if (self.smoke) [self finish:0];
+        self.web.hidden = self.stopping;
+        if (self.smoke) [self smokeAfterAuthentication];
     }];
 }
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    if (self.pending && navigation == self.pending) [self showRecovery];
+}
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    if (self.pending && navigation == self.pending) [self showRecovery];
+}
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
-    if (!self.ending && !self.stopping) [webView reload];
+    if (self.ending) return;
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    if (self.stopping || self.recovery || (self.lastRestart && now-self.lastRestart < 30)) {
+        [self showRecovery];
+        return;
+    }
+    self.lastRestart = now;
+    [self reloadWorkbench:nil];
 }
 
+// Run in an isolated empty HOME only. Drive AppKit actions on the real window,
+// keep the same status item and WebKit store, then exercise normal Go shutdown.
+- (void)smokeAfterAuthentication {
+    if (self.ending || self.stopping || !self.smoke) return;
+    if (!self.status.button.image || self.status.menu.numberOfItems < 3 ||
+        !self.window.isVisible || self.web.hidden || self.recovery) { [self finish:10]; return; }
+    if (self.smokeStage == 0) {
+        if (!leeSmokeClosePref(1)) { [self finish:11]; return; }
+        self.smokeStage = 1;
+        [self.window performClose:nil];
+        if (self.window.isVisible || !self.status.button || self.stopping) { [self finish:12]; return; }
+        NSMenu *menu = self.status.menu;
+        NSMenuItem *show = [menu itemAtIndex:0];
+        if (show.target != self || show.action != @selector(focus:)) { [self finish:13]; return; }
+        [menu performActionForItemAtIndex:0];
+        if (!self.window.isVisible || !self.status.button) { [self finish:14]; return; }
+        // Simulate a navigation failure, then issue a real request through the
+        // native retry button. Authentication must succeed again before exit.
+        [self showRecovery];
+        if (!self.web.hidden || !self.retry.enabled || self.ready) { [self finish:15]; return; }
+        self.smokeStage = 2;
+        [self.retry performClick:nil];
+        return;
+    }
+    if (self.smokeStage != 2 || !leeSmokeClosePref(2)) { [self finish:16]; return; }
+    self.smokeStage = 3;
+    [self.window performClose:nil];
+    if (!self.stopping || !self.progress || !self.web.hidden) [self finish:17];
+}
 
 - (void)requestClose:(BOOL)explicitQuit {
     if (self.ending || self.stopping || self.requesting || NSApp.modalWindow ||
-        self.window.attachedSheet || self.smoke) return;
+        self.window.attachedSheet) return;
+    if (self.smoke && (explicitQuit || (self.smokeStage != 1 && self.smokeStage != 3))) return;
     self.requesting = YES;
     int prefs = leeWindowPrefs();
     self.english = (prefs & 4) != 0;
     int mode = prefs & 3;
+    if (self.smoke && mode != (self.smokeStage == 1 ? 1 : 2)) { self.requesting = NO; return; }
     BOOL remember = NO;
     if (!mode || explicitQuit) {
         [self focus:nil];
@@ -336,6 +459,35 @@ void leeStartupNotice(const char *text) {
         showNotice(@"Lee Sandbox", leeString(text));
     }
 }
+int leeChooseMount(char **value) {
+    if (!value || [NSThread isMainThread]) return -1;
+    __block int result = -1;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            if (!host || host.ending || host.stopping || host.smoke || !host.ready ||
+                host.requesting || NSApp.modalWindow || host.window.attachedSheet) return;
+            [host focus:nil];
+            NSOpenPanel *panel = [NSOpenPanel openPanel];
+            panel.canChooseFiles = NO;
+            panel.canChooseDirectories = YES;
+            panel.allowsMultipleSelection = NO;
+            panel.resolvesAliases = NO;
+            panel.canCreateDirectories = NO;
+            panel.showsHiddenFiles = NO;
+            panel.treatsFilePackagesAsDirectories = NO;
+            panel.prompt = label(@"选择目录", @"Choose Folder");
+            panel.message = label(@"选择要共享的项目目录", @"Choose the project folder to share");
+            if ([panel runModal] != NSModalResponseOK) { result = 0; return; }
+            NSURL *url = panel.URL;
+            if (!url.isFileURL || !url.path.isAbsolutePath || !host.ready || host.ending || host.stopping) return;
+            const char *path = url.fileSystemRepresentation;
+            if (!path) return;
+            *value = strdup(path);
+            if (*value) result = 1;
+        }
+    });
+    return result;
+}
 int leeDialog(const char *title, const char *text, const char *kind, const char *action,
               const char *initial, int english, char **value) {
     if ([NSThread isMainThread]) return -1;
@@ -422,11 +574,12 @@ void leeEndShutdown(const char *message) {
         NSString *failure = message ? leeString(message) : nil;
         dispatch_async(dispatch_get_main_queue(), ^{
             if (!failure) {[host finish:0];return;}
+            if (host.smoke) { [host finish:18]; return; }
             host.stopping = NO;
             [host.progress removeFromSuperview];
             host.progress = nil;
             host.statusText = nil;
-            host.web.hidden = NO;
+            host.web.hidden = !host.ready;
             [host focus:nil];
             if (failure.length) showNotice(label(@"未能安全退出", @"Could not exit safely"), failure);
         });
