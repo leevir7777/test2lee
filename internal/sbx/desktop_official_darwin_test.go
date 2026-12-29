@@ -121,6 +121,12 @@ func checkMacDesktopNetworkPolicy(t *testing.T, cmd *exec.Cmd, allowed int) {
 	if check(blocked.Addr().(*net.TCPAddr).Port) == nil {
 		t.Fatal("macOS policy admitted an unrelated loopback port")
 	}
+	// Same executable and inner profile, with and without the outer boundary.
+	// No web traffic, profile data or app credentials are involved.
+	inner := []string{"-p", "(version 1)(allow default)(deny network*)", "/usr/bin/true"}
+	baseline := exec.Command(cmd.Path, inner...)
+	baseline.Env, baseline.Dir = cmd.Env, cmd.Dir
+	t.Logf("Local policy control: single=%t, nested=%t", baseline.Run() == nil, probePolicy(append([]string{cmd.Path}, inner...)...) == nil)
 }
 
 func requireMacDesktopRunner(t *testing.T) {
@@ -324,6 +330,13 @@ func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopSt
 			if !owner.owns() || tunnel.received.Load() <= 0 {
 				t.Fatal("no official TLS bytes delivered to signed app")
 			}
+			deadline := time.Now().Add(25 * time.Second)
+			for owner.owns() && macDesktopWindow(owner.pid, 3)&3 != 1 && time.Now().Before(deadline) {
+				time.Sleep(250 * time.Millisecond)
+			}
+			if !owner.owns() || macDesktopWindow(owner.pid, 3)&3 != 1 {
+				t.Fatal("no visible client window after a verified TLS response")
+			}
 			t.Logf("Signed app received %d encrypted bytes through allowed official TLS connection. Rendered sign-in page and account access unverified.", tunnel.received.Load())
 		} else {
 			t.Log("Confirmed signed app, PID/profile and TLS initiation through offline loopback relay.")
@@ -388,14 +401,16 @@ func logMacDesktopStartup(t *testing.T, owner macDesktopIdentity, cmd *exec.Cmd)
 // crash payloads. Emit only known labels and numeric source line numbers.
 type desktopTestErrors struct{ buf bytes.Buffer }
 
-// Keep source locations and useful words only from the Chromium FATAL
+// Keep source locations and useful words only from the Chromium error
 // line. Strip every path, quoted string, flag and unrecognized token.
 func logDesktopFatal(t *testing.T, data []byte) {
 	t.Helper()
 	loc := regexp.MustCompile(`(?i)(?:^|[/ :])((?:electron|chrome|sandbox|crashpad|process|mac|path|content|gpu|file|base|helper|browser|seatbelt|os|platform|logging|app|thread|child|global|command|shell|icu|check|main)[a-z0-9_]{0,48}\.(?:cc|mm|cpp|m|h))[:(]([0-9]{1,5})`)
 	allowed := " a an and is are was were to not no in on at of for the this as or has be must should can could cannot will with from failed failure found find helper executable process subprocess app application bundle directory exists exist does invalid path get locate missing create load initialize init open set provide unset check fatal error unexpected empty main same different framework browser crashpad gpu renderer utility child service subprocess sandbox seatbelt temporary temp tmpdir socket too long exceeds length limit size permission denied operation permitted access read write resources resource file binary info plist identifier code signature mach port register launch spawn name data root user home library support current default profile unavailable valid apple delegate result required clang electron chromium content mac macos helper_path helperpath helper_app_path helper_bundle pathservice path_service child_process_exe path_child_process_exe path_framework_bundle gethelperpath filepathexists pathexists external_helpers electron_framework_bundle_path failed_to_load "
+	allowed += " sandbox_init sandbox_apply sandbox_init_with_parameters sandboxed already sandbox_init_with_extensions sandbox_compile_string sandbox_apply_container sandbox_init_with_parameters_and_extensions sandbox_exec "
+	reported := make(map[string]bool)
 	for _, line := range strings.Split(strings.ToLower(string(data)), "\n") {
-		if !strings.Contains(line, "fatal") {
+		if !strings.Contains(line, "fatal") && !strings.Contains(line, "failed to initialize") && !strings.Contains(line, "operation not permitted") && !strings.Contains(line, "error:") {
 			continue
 		}
 		location := "unknown"
@@ -416,8 +431,14 @@ func logDesktopFatal(t *testing.T, data []byte) {
 				break
 			}
 		}
-		t.Logf("Fatal source=%s description=%s", location, strings.Join(safe, " "))
-		return
+		label := location + " " + strings.Join(safe, " ")
+		if !reported[label] {
+			reported[label] = true
+			t.Logf("Startup symptom %s", label)
+		}
+		if len(reported) >= 8 {
+			return
+		}
 	}
 }
 

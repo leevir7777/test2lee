@@ -1,15 +1,86 @@
 package sbx
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leevir7777/Lee-sandbox/internal/sbxguest"
 	"github.com/lima-vm/lima/v2/pkg/limayaml"
 )
+
+func TestLimaProvisionStageOrdering(t *testing.T) {
+	for _, tc := range []struct {
+		name, missing, reply, failStage string
+		ok, activated                   bool
+	}{
+		{"ready", "", "reply", "", true, true},
+		{"not-tracked", "", "untracked", "回包方向", false, false},
+		{"missing-tools", "missing=nft\nmissing=jq", "", "nft, jq", false, false},
+		{"no-status", "", "unknown", "回包方向", false, false},
+		{"account-error", "", "reply", "初始化登录凭据", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sb := NewSandbox("test")
+			sb.RootPassword, sb.WorkspacePassword = "private-root-fixture", "private-workspace-fixture"
+			observing, synced, verified, activated := false, false, false, false
+			var log bytes.Buffer
+			r := &Runtime{guestContextFn: func(ctx context.Context, got *Sandbox, user, script string) (string, error) {
+				end, bounded := ctx.Deadline()
+				if got != sb || user != "root" || !bounded || time.Until(end) > 33*time.Second || strings.Contains(script, "apt-get") {
+					t.Fatal("unexpected or unbounded preparation step")
+				}
+				switch {
+				case strings.Contains(script, limaCheckImage):
+					return tc.missing, nil
+				case strings.Contains(script, limaTrackControl):
+					observing = true
+				case strings.Contains(script, limaCheckControl):
+					if !observing || !synced {
+						t.Fatal("no separate control round trip")
+					}
+					verified = tc.reply == "reply"
+					return tc.reply, nil
+				case strings.Contains(script, limaActivateGuard):
+					if !observing || !verified {
+						t.Fatal("reply-only filter was activated too early")
+					}
+					activated = true
+				case strings.Contains(script, limaStopTracking):
+					observing = false
+				case strings.Contains(script, "chpasswd"):
+					if !activated {
+						t.Fatal("password published without a firewall")
+					}
+					if tc.name == "account-error" {
+						return script, errors.New("exit status 1")
+					}
+				case observing && strings.Contains(script, "id -u"):
+					synced = true
+				}
+				return "", nil
+			}}
+			err := (limaBootstrap{r: r, sb: sb, log: &log}).prepare(t.Context(), 501)
+			if (err == nil) != tc.ok || observing || activated != tc.activated || err != nil && !strings.Contains(err.Error(), tc.failStage) {
+				t.Fatal("wrong stage", err, log.String())
+			}
+			if strings.Contains(log.String(), "private-") || err != nil && strings.Contains(err.Error(), "private-") {
+				t.Fatal("logged account values")
+			}
+		})
+	}
+	if !strings.Contains(renderLimaLogin(NewSandbox("test"), 34567, "", ""), "BindsTo="+GuestAgentUnitName) {
+		t.Fatal("login outlives guest service")
+	}
+	if strings.Contains(limaTrackControl, " accept") || strings.Contains(limaTrackControl, " drop") || !strings.Contains(limaTrackControl, "tcp sport 22 ct direction reply ct state established counter") {
+		t.Fatal("control probe must only observe replies")
+	}
+}
 
 func TestLimaNetworkGate(t *testing.T) {
 	sb := NewSandbox("guest")
@@ -59,6 +130,7 @@ func TestLimaFirstStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	setup = limaCheckImage + limaBootGuard + limaActivateGuard + setup
 	for _, part := range []string{"uid=501", "--user-group --uid", "Before=network-pre.target", "policy drop", "systemctl enable --quiet lee-boot-filter.service"} {
 		if !strings.Contains(setup, part) {
 			t.Fatal(part)
@@ -101,6 +173,9 @@ func TestLimaVendoredParser(t *testing.T) {
 				}
 				if err := limayaml.Validate(doc, false); err != nil {
 					t.Fatal(err)
+				}
+				if len(doc.Provision) != 1 || doc.Provision[0].Mode != "boot" || doc.Provision[0].Script == nil || *doc.Provision[0].Script != limaEarlyTracking {
+					t.Fatal("early conntrack hook missing or changed")
 				}
 				if *doc.User.Name != "leeops" || int(*doc.User.UID) == os.Getuid() || *doc.User.Home != "/home/leeops" || len(doc.Mounts) != 0 || *doc.SSH.LoadDotSSHPubKeys || *doc.SSH.ForwardAgent || *doc.PropagateProxyEnv {
 					t.Fatal("unexpected management account, mounts, keys or host environment")

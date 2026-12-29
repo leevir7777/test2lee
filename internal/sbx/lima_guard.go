@@ -20,11 +20,54 @@ else
 fi
 `
 
-// A fresh cloud image needs packages once, before the first workspace exists.
+// The pinned image already supplies all of these tools. Never run a network
+// package upgrade before the proxy is ready, including on resumed guests.
+const limaCheckImage = `set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+test "$(id -u)" = 0
+test -d /run/systemd/system
+test -f /etc/ssh/ssh_host_ed25519_key.pub
+for tool in nft locale-gen curl jq git tar python3 nsenter ip runuser sshd timeout; do
+  command -v "$tool" >/dev/null || printf 'missing=%s\n' "$tool"
+done
+test -s /etc/ssl/certs/ca-certificates.crt || echo missing=ca-certificates
+`
+
+// The SSH ControlMaster may predate conntrack. If its first tracked packet
+// travels from sshd to the host, subsequent output is marked "original" and
+// would be blocked by a reply-only policy. This counter starts tracking but
+// cannot override an existing drop rule, authorize a port or modify guestd.
+const limaTrackControl = `set -eu
+if ! /usr/sbin/nft list chain inet lee_boot_observe output >/dev/null 2>&1; then
+/usr/sbin/nft -f - <<'LEE_TRACK'
+table inet lee_boot_observe {
+  chain output {
+    type filter hook output priority -5;
+    tcp sport 22 ct direction reply ct state established counter
+  }
+}
+LEE_TRACK
+fi
+`
+
+// cloud-init executes this before the first SSH login. On later boots
+// lee-boot-filter already references conntrack. Keep its drop policy intact.
+const limaEarlyTracking = `if ! /usr/sbin/nft list chain inet lee_sandbox output >/dev/null 2>&1; then
+` + limaTrackControl + "fi\n"
+
+const limaCheckControl = `set -euo pipefail
+nft -nn list chain inet lee_boot_observe output | awk '
+  /counter packets/ {for(i=1;i<NF;i++) if($i=="packets") {seen=1; reply=($(i+1)+0>0)}}
+  END {if(!seen) exit 1; print reply ? "reply" : "untracked"}'
+`
+
+const limaStopTracking = "set -eu\nnft delete table inet lee_boot_observe\n"
+
 // Future boots begin with an empty outbound allowlist. The guest agent replaces
 // this table atomically once it knows the current authenticated endpoint. No
 // passwords or ephemeral ports are persisted in the boot rules.
-const limaBootGuard = `install -d -m 0700 /var/lib/lee-sandbox
+const limaBootGuard = `set -euo pipefail
+install -d -m 0700 /var/lib/lee-sandbox
 cat >/var/lib/lee-sandbox/boot.nft <<'LEE_GUARD'
 table inet lee_sandbox
 delete table inet lee_sandbox
@@ -52,12 +95,15 @@ RemainAfterExit=yes
 [Install]
 WantedBy=sysinit.target
 LEE_UNIT
-systemctl daemon-reload
-systemctl enable --quiet lee-boot-filter.service
+timeout 12 systemctl daemon-reload
+timeout 12 systemctl enable --quiet lee-boot-filter.service
+`
+
+const limaActivateGuard = `set -eu
 if ! systemctl is-active --quiet lee-sandbox-guestd.service; then
-  systemctl start lee-boot-filter.service
-  nft list chain inet lee_sandbox output | grep -q 'policy drop'
+  timeout 15 systemctl start lee-boot-filter.service
 fi
+nft list chain inet lee_sandbox output | grep -q 'policy drop'
 `
 
 func limaBootstrapScript(uid int) (string, error) {
@@ -65,23 +111,6 @@ func limaBootstrapScript(uid int) (string, error) {
 		return "", errors.New("无法确认普通 macOS 用户的文件权限")
 	}
 	return `set -euo pipefail
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-test -d /run/systemd/system
-test -f /etc/ssh/ssh_host_ed25519_key.pub
-ready() {
-  local tool
-  for tool in nft locale-gen curl jq git tar python3 nsenter ip runuser sshd; do
-    command -v "$tool" >/dev/null || return 1
-  done
-  test -s /etc/ssl/certs/ca-certificates.crt
-}
-if ! ready; then
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get -o Acquire::Retries=2 -q update
-  apt-get -o DPkg::Lock::Timeout=60 -qy --no-install-recommends install nftables locales curl ca-certificates jq git tar python3 iproute2 openssh-server util-linux
-  ready
-fi
-` + limaBootGuard + `
 uid=` + strconv.Itoa(uid) + `
 if ! id workspace >/dev/null 2>&1; then
   ! getent passwd "$uid" >/dev/null || exit 1

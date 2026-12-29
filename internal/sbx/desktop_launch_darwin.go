@@ -350,19 +350,42 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 			}
 		}
 	}()
-	select {
-	case <-session.done:
-		return nil, errors.New(s.restartMessage("Claude Desktop 已在启动期间退出。", "Claude Desktop exited during startup."))
-	case <-time.After(1800 * time.Millisecond):
-	case <-ctx.Done():
+	// A running main process does not prove that Electron managed to
+	// start a renderer. Verify both a real window and traffic from this
+	// signed process tree before reporting a successful launch.
+	startupError := func(reason error) (func() error, error) {
 		tunnel.cancel()
-		_ = s.closeMacDesktop(context.Background(), id, nil, workbenchExitProgress{})
-		return nil, ctx.Err()
+		if err := s.closeMacDesktop(context.Background(), id, nil, workbenchExitProgress{}); err != nil {
+			return nil, errors.Join(reason, err)
+		}
+		return nil, reason
+	}
+	ready := time.NewTicker(300 * time.Millisecond)
+	defer ready.Stop()
+	timeout := time.NewTimer(45 * time.Second)
+	defer timeout.Stop()
+waitReady:
+	for {
+		select {
+		case <-session.done:
+			return nil, errors.New(s.restartMessage("Claude Desktop 已在启动期间退出。", "Claude Desktop exited during startup."))
+		case <-ready.C:
+			if owner.owns() && macDesktopWindow(owner.pid, 3)&3 == 1 && tunnel.received.Load() > 0 {
+				break waitReady
+			}
+		case <-timeout.C:
+			if owner.owns() && macDesktopWindow(owner.pid, 3)&3 == 1 {
+				return startupError(errors.New(s.restartMessage("未能确认 Claude Desktop 经沙箱代理收到响应，已停止连接。", "No application response verified through the sandbox proxy. Connection stopped.")))
+			}
+			return startupError(errors.New(s.restartMessage("未能确认 Claude Desktop 窗口已正常打开，已停止连接。", "No usable Claude Desktop window was detected. Connection stopped.")))
+		case <-tunnel.ctx.Done():
+			return startupError(s.desktopRouteError(errDesktopRouteChanged))
+		case <-ctx.Done():
+			return startupError(ctx.Err())
+		}
 	}
 	if !current(ctx) || tunnel.ctx.Err() != nil {
-		tunnel.cancel()
-		_ = s.closeMacDesktop(context.Background(), id, nil, workbenchExitProgress{})
-		return nil, s.desktopRouteError(errDesktopRouteChanged)
+		return startupError(s.desktopRouteError(errDesktopRouteChanged))
 	}
 	if log != nil {
 		log(launch.startMessage(s.Prefs().Language, st.Version, sb.Name, true))

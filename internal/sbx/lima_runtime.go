@@ -161,6 +161,10 @@ containerd:
   system: false
   user: false
 propagateProxyEnv: false
+provision:
+- mode: boot
+  script: |
+    %s
 portForwards:
 - guestIP: "127.0.0.1"
   guestPort: %d
@@ -171,7 +175,7 @@ portForwards:
   guestIPMustBeZero: false
   proto: any
   ignore: true
-`, machine, arch, machine, hash, managementUID, strings.TrimSpace(mounts), ssh, ssh), nil
+`, machine, arch, machine, hash, managementUID, strings.TrimSpace(mounts), strings.ReplaceAll(strings.TrimSpace(limaEarlyTracking), "\n", "\n    "), ssh, ssh), nil
 }
 
 type limaLease struct {
@@ -298,6 +302,9 @@ func changeLimaConfig(original []byte, mounts string, ssh int) ([]byte, error) {
 	if ssh != 0 {
 		if ssh < 1024 || ssh > 65535 {
 			return nil, ErrInvalid
+		}
+		if _, ok := doc["provision"]; !ok {
+			doc["provision"] = []any{map[string]any{"mode": "boot", "script": limaEarlyTracking}}
 		}
 		// Refresh the *entire* port policy on upgrades. Lima defaults
 		// guestIPMustBeZero to true for 0.0.0.0, so a bare "ignore"

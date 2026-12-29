@@ -47,10 +47,11 @@ func (r *Runtime) startLima(ctx context.Context, sb *Sandbox, log io.Writer, a *
 	}
 	// Keep Lima's SSH service intact. Public login gets a separate daemon,
 	// separate login policy, and a loopback-only forwarded port.
-	if _, err = r.RootExecContext(ctx, sb, limaCloseLogin); err != nil {
-		return fmt.Errorf("无法确认虚拟机登录入口已关闭：%w", err)
+	boot := limaBootstrap{r: r, sb: sb, log: log, fresh: !up}
+	if _, err = boot.step(ctx, "暂停登录", limaCloseLogin, 15); err != nil {
+		return err
 	}
-	if err = r.bootstrapLima(ctx, sb); err != nil {
+	if err = boot.prepare(ctx, os.Getuid()); err != nil {
 		return err
 	}
 	if err = beforeLogin(ctx, sb); err != nil {
@@ -90,24 +91,6 @@ func (r *Runtime) startLima(ctx context.Context, sb *Sandbox, log io.Writer, a *
 	return nil
 }
 
-func (r *Runtime) bootstrapLima(ctx context.Context, sb *Sandbox) error {
-	setup, err := limaBootstrapScript(os.Getuid())
-	if err != nil {
-		return err
-	}
-	if _, err := r.RootExecContext(ctx, sb, setup); err != nil {
-		return fmt.Errorf("Ubuntu 依赖准备失败，请检查系统镜像与网络：%w", err)
-	}
-	if sb.RootPassword == "" || sb.WorkspacePassword == "" || strings.ContainsAny(sb.RootPassword+sb.WorkspacePassword, "\x00\n\r:") {
-		return ErrInvalid
-	}
-	script := "set -eu\nprintf '%s\\n' " + shQuote("workspace:"+sb.WorkspacePassword) + " " + shQuote("root:"+sb.RootPassword) + " | chpasswd\n"
-	if _, err := r.RootExecContext(ctx, sb, script); err != nil {
-		return errors.New("虚拟机账号初始化失败")
-	}
-	return nil
-}
-
 func renderLimaLogin(sb *Sandbox, port int, workspace, root string) string {
 	opt := accessOf(sb)
 	users := "workspace"
@@ -141,6 +124,8 @@ cat >/etc/systemd/system/lee-login.service <<'LEE'
 [Unit]
 Description=Lee Sandbox login
 After=network.target lee-sandbox-guestd.service
+BindsTo=lee-sandbox-guestd.service
+PartOf=lee-sandbox-guestd.service
 [Service]
 Type=simple
 ExecStartPre=/usr/bin/systemctl is-active --quiet lee-sandbox-guestd.service
