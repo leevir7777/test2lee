@@ -213,6 +213,31 @@ AcceptEnv LANG LC_*
 AuthorizedKeysFile /etc/ssh/lee-keys/%%u .ssh/authorized_keys
 Subsystem sftp internal-sftp
 LEE
+cat >/etc/ssh/lee-login-stop <<'LEE_STOP'
+set -euo pipefail
+port=$1
+case "$port" in ''|*[!0-9]*) exit 1;; esac
+test "$port" -ge 1024 && test "$port" -le 65535 || exit 1
+flow=(-t -4 state established src 127.0.0.1 sport = ":$port" dst 127.0.0.1)
+if [ "$2" = stop ]; then
+  # PAM can move an authenticated channel out of the listener's cgroup.
+  # Only withdraw transports on this unit's verified loopback listener.
+  pid=${MAINPID:-0}
+  case "$pid" in ''|*[!0-9]*) exit 1;; esac
+  test "$pid" -gt 1
+  test "/proc/$pid/exe" -ef /usr/sbin/sshd
+  /usr/bin/ss -H -lntp "sport = :$port" | awk -v pid="$pid" -v addr="127.0.0.1:$port" '
+    $4 == addr && index($0,"pid="pid","){ok++} END{exit !(NR==1 && ok==1)}'
+  /usr/bin/ss -K "${flow[@]}" >/dev/null
+else
+  # After systemd has stopped the listener, verify without touching
+  # any socket that may since have been bound by a different process.
+  test "$2" = verify
+  left=$(/usr/bin/ss -Hn "${flow[@]}")
+  test -z "$left"
+fi
+LEE_STOP
+chmod 0600 /etc/ssh/lee-login-stop
 cat >/etc/systemd/system/lee-login.service <<'LEE'
 [Unit]
 Description=Lee Sandbox login
@@ -224,6 +249,8 @@ Type=simple
 ExecStartPre=/usr/bin/systemctl is-active --quiet lee-sandbox-guestd.service
 ExecStartPre=/usr/sbin/sshd -t -f /etc/ssh/lee-sshd.conf
 ExecStart=/usr/sbin/sshd -D -f /etc/ssh/lee-sshd.conf
+ExecStop=/bin/bash /etc/ssh/lee-login-stop %d stop
+ExecStopPost=/bin/bash /etc/ssh/lee-login-stop %d verify
 KillMode=control-group
 LEE
 %s
@@ -231,7 +258,7 @@ LEE
 systemctl daemon-reload
 systemctl restart lee-login.service
 systemctl is-active --quiet lee-login.service
-`, shQuote(workspace), shQuote(root), port, yesNo(opt.RootLogin), users, yesNo(opt.PasswordAuthentication), installTerminalPrompt(sb))
+`, shQuote(workspace), shQuote(root), port, yesNo(opt.RootLogin), users, yesNo(opt.PasswordAuthentication), port, port, installTerminalPrompt(sb))
 }
 
 func (r *Runtime) stopLima(sb *Sandbox) error {

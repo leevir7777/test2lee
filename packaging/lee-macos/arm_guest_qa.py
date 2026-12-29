@@ -307,6 +307,20 @@ def disconnected(client):
         client.stdin.close()
         client.stdout.close()
 
+def stop_and_check(client, action):
+    # Keep an unrelated loopback flow alive across both stop paths.
+    with socket.socket() as other_listener:
+        other_listener.bind(("127.0.0.1", 0))
+        other_listener.listen(1)
+        with socket.create_connection(other_listener.getsockname(), timeout=5) as other:
+            control, _ = other_listener.accept()
+            with control:
+                check(client.poll() is None)
+                action()
+                disconnected(client)
+                control.sendall(b"ok")
+                expect_bytes(other, b"ok")
+
 def lifecycle(proc, initial, secret_dir):
     key, known = secret_dir / "login", secret_dir / "known"
     run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "qa", "-f", str(key))
@@ -325,9 +339,7 @@ def lifecycle(proc, initial, secret_dir):
     assert_drop()
     heartbeat()
     stage("disconnected")
-    check(client.poll() is None)
-    run("systemctl", "stop", service)
-    disconnected(client)
+    stop_and_check(client, lambda: run("systemctl", "stop", service))
     check(run("systemctl", "show", "-p", "ActiveState", "--value", service) == "inactive")
     # Do not shut down login ourselves: exercise production BindsTo/PartOf.
     assert_closed()
@@ -344,8 +356,7 @@ def lifecycle(proc, initial, secret_dir):
     stage("restarted")
     client = verify_login(key, known, host)
     stage("reauthenticated")
-    script(spec["close"])
-    disconnected(client)
+    stop_and_check(client, lambda: script(spec["close"]))
     assert_closed()
     assert_drop()
     Path("/etc/ssh/lee-keys/workspace").unlink()

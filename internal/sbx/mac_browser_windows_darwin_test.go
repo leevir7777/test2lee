@@ -99,6 +99,47 @@ func TestMacBundledBrowserShowSelection(t *testing.T) {
 	}
 }
 
+func TestMacBundledBrowserSingleWindowHistory(t *testing.T) {
+	sb := &Sandbox{ID: "a", CreatedAt: "now"}
+	req := browserLocaleRequest{PID: 7, Created: 7001}
+	window := macBrowserWindow{id: 22, tabs: []string{"first"}}
+	view := window.identity(sb, req)
+	var h macWindowHistory
+	if h.offScreen(view, 1, 0, "maximized", false) {
+		t.Fatal("headless or never-visible window identified as minimized")
+	}
+	for _, state := range []string{"normal", "maximized"} {
+		if h.offScreen(view, 1, 1, state, false) || !h.offScreen(view, 1, 0, state, false) {
+			t.Fatal("missed a previously visible, single hidden window", state)
+		}
+		if h.offScreen(view, 1, -1, state, false) || h.offScreen(view, 1, 0, state, true) ||
+			h.offScreen(view, 1, 0, "fullscreen", false) || h.offScreen(view, 1, 0, "", false) {
+			t.Fatal("unverified window, app hiding or fullscreen transition treated as minimization")
+		}
+	}
+	for _, change := range []func(*clientWindowID){
+		func(id *clientWindowID) { id.box = "other" },
+		func(id *clientWindowID) { id.created = "previous" },
+		func(id *clientWindowID) { id.pid++ },
+		func(id *clientWindowID) { id.born++ },
+		func(id *clientWindowID) { id.view.Handle++ },
+		func(id *clientWindowID) { id.cookie++ },
+	} {
+		changed := view
+		change(&changed)
+		h.offScreen(view, 1, 1, "maximized", false)
+		if h.offScreen(changed, 1, 0, "maximized", false) {
+			t.Fatal("reused a different window's visibility")
+		}
+	}
+	for _, counts := range [][2]int{{2, 0}, {2, 1}, {1, 2}, {0, 0}} {
+		h.offScreen(view, 1, 1, "maximized", false)
+		if h.offScreen(view, counts[0], counts[1], "maximized", false) || h.offScreen(view, 1, 0, "maximized", false) {
+			t.Fatal("ambiguous window count kept a stale visibility record", counts)
+		}
+	}
+}
+
 func TestMacBundledBrowserShowLocks(t *testing.T) {
 	s := newV030Service(t)
 	sb := NewSandbox("inactive")
@@ -153,7 +194,19 @@ func requireMacBrowserView(t *testing.T, parent context.Context, s *Service, sb 
 		}
 		bounds := macWindowBounds(ctx, &w, uint32(view.view.Handle))
 		visible := macBrowserScreens(c.req.PID, 0)
-		consistent := want == "hidden" && bounds == "minimized" || want == "visible" && macVisibleBounds(bounds)
+		// On macOS a minimized zoomed window retains its maximized bounds.
+		// Accept that representation only after the same original window
+		// was proven on-screen and its native visibility loss was confirmed.
+		consistent := want == "visible" && macVisibleBounds(bounds)
+		if want == "hidden" {
+			consistent = bounds == "minimized"
+			if raw, ok := macWindowHistories.Load(c); ok && !consistent {
+				h := raw.(*macWindowHistory)
+				h.mu.Lock()
+				consistent = h.seen == view && len(rows) == 1 && visible == 0 && (bounds == "normal" || bounds == "maximized")
+				h.mu.Unlock()
+			}
+		}
 		if state == want && visible == screens && consistent && !macBrowserHidden(c.req.PID, false) {
 			stable++
 			if stable >= 2 {
@@ -183,6 +236,7 @@ func checkMacBrowserRestore(t *testing.T, s *Service, sb *Sandbox, c *browserCon
 		t.Fatal("could not identify the remaining visible browser window")
 	}
 	view := rows[0].id
+	requireMacBrowserView(t, ctx, s, sb, c, view, "visible", 1)
 	w := browserDocumentWatch{session: c.session}
 	if !w.call(ctx, "", "Browser.setWindowBounds", map[string]any{
 		"windowId": view.view.Handle, "bounds": map[string]string{"windowState": "minimized"}}, &struct{}{}) {

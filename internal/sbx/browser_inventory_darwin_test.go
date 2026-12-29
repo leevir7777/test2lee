@@ -126,6 +126,10 @@ func macBrowserLocalSite(c net.Conn, served chan<- bool, config *tls.Config, pro
 		fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(proof), proof)
 		return
 	}
+	if port == 80 && traffic != nil && req.URL.RequestURI() == "/ready" {
+		io.WriteString(c, "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+		return
+	}
 	if port != 80 || req.URL.RequestURI() != "/browser" {
 		return
 	}

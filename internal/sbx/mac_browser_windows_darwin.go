@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -68,6 +69,69 @@ func macVisibleBounds(state string) bool {
 	return state == "normal" || state == "maximized" || state == "fullscreen"
 }
 
+// A zoomed AppKit window can still report "maximized" through both CDP
+// methods when it is minimized. A PID-wide count can only disambiguate this
+// for a single, previously visible window with unchanged tabs and owner.
+type macWindowHistory struct {
+	mu   sync.Mutex
+	seen clientWindowID
+}
+
+func (h *macWindowHistory) offScreen(view clientWindowID, count, visible int, state string, appHidden bool) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if count != 1 || visible > 1 || h.seen != view {
+		h.seen = clientWindowID{}
+	}
+	if count != 1 || view.box == "" || view.pid <= 1 || view.born <= 0 || view.view.Handle == 0 || appHidden {
+		return false
+	}
+	if visible == 1 && macVisibleBounds(state) {
+		h.seen = view
+	}
+	return h.seen == view && visible == 0 && (state == "maximized" || state == "normal")
+}
+
+var macWindowHistories sync.Map // *browserControl -> *macWindowHistory, scoped to the inherited pipe
+
+func (c *browserControl) macSingleOffScreen(ctx context.Context, sb *Sandbox, windows []macBrowserWindow, state string, appHidden bool) (bool, error) {
+	if len(windows) == 0 || c.req.control() != c || !c.ready.Load() {
+		return false, errClientWindowChanged
+	}
+	raw, loaded := macWindowHistories.LoadOrStore(c, &macWindowHistory{})
+	h := raw.(*macWindowHistory)
+	if !loaded {
+		go func() {
+			<-c.session.done
+			macWindowHistories.CompareAndDelete(c, h)
+		}()
+	}
+	view := windows[0].identity(sb, c.req)
+	if !h.offScreen(view, len(windows), macBrowserScreens(c.req.PID, 0), state, appHidden) {
+		return false, nil
+	}
+	// A single empty frame can occur while switching Spaces. Recheck the
+	// private target list as well as WindowServer before issuing any action.
+	select {
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-time.After(100 * time.Millisecond):
+	}
+	after, err := c.macWindowList(ctx)
+	if err != nil || len(after) != 1 || after[0].identity(sb, c.req) != view || !c.ready.Load() || c.req.verify() != nil {
+		return false, errClientWindowChanged
+	}
+	w := browserDocumentWatch{session: c.session}
+	if latest := macWindowBounds(ctx, &w, after[0].id); latest != state && latest != "minimized" {
+		return false, errClientWindowChanged
+	}
+	ok := h.offScreen(view, 1, macBrowserScreens(c.req.PID, 0), state, macBrowserHidden(c.req.PID, false))
+	if c.req.control() != c || ctx.Err() != nil {
+		return false, errClientWindowChanged
+	}
+	return ok, nil
+}
+
 func (c *browserControl) macWindowList(ctx context.Context) ([]macBrowserWindow, error) {
 	var list struct {
 		TargetInfos []struct{ Type, Subtype, TargetID string }
@@ -114,8 +178,6 @@ func (s *Service) macBrowserWindows(ctx context.Context, sb *Sandbox) []clientWi
 		return nil
 	}
 	hidden := macBrowserHidden(c.req.PID, false)
-	// A zero count alone could also be a headless process or a window
-	// between spaces. Never infer an individual window's state from it.
 	w := browserDocumentWatch{session: c.session}
 	out := make([]clientWindow, 0, len(windows))
 	for _, v := range windows {
@@ -124,6 +186,13 @@ func (s *Service) macBrowserWindows(ctx context.Context, sb *Sandbox) []clientWi
 			return nil
 		}
 		state := "visible"
+		if len(out) == 0 {
+			offScreen, err := c.macSingleOffScreen(ctx, sb, windows, stateNow, hidden)
+			if err != nil {
+				return nil
+			}
+			hidden = hidden || offScreen
+		}
 		if hidden || stateNow == "minimized" || v.state == "minimized" {
 			state = "hidden"
 		}
@@ -261,14 +330,19 @@ func (c *browserControl) macWindowAction(ctx context.Context, sb *Sandbox, id cl
 			return nil
 		}
 		state := macWindowBounds(ctx, &w, v.id)
-		minimized := state == "minimized" || v.state == "minimized"
 		if state != "minimized" && !macVisibleBounds(state) || c.req.control() != c {
 			return errClientWindowChanged
 		}
+		appHidden := macBrowserHidden(c.req.PID, false)
+		offScreen, err := c.macSingleOffScreen(ctx, sb, windows, state, appHidden)
+		if err != nil {
+			return err
+		}
+		minimized := state == "minimized" || v.state == "minimized" || offScreen
 		// App hiding and window minimization are independent. If the window
 		// is minimized, an already visible sibling cannot prove its return.
 		needVisible := 0
-		if minimized || macBrowserHidden(c.req.PID, false) {
+		if minimized || appHidden {
 			needVisible = 1
 			if n := macBrowserScreens(c.req.PID, 0); minimized && n > 0 && n < len(windows) {
 				needVisible = n + 1
@@ -303,7 +377,7 @@ func (c *browserControl) macWindowAction(ctx context.Context, sb *Sandbox, id cl
 					if err != nil || c.req.verify() != nil || c.req.control() != c || !c.ready.Load() {
 						return errClientWindowChanged
 					}
-					if _, err := selectMacBrowserWindow(sb, c.req, after, &id); err != nil {
+					if _, err := selectMacBrowserWindow(sb, c.req, after, &id); err != nil || offScreen && len(after) != 1 {
 						return errClientWindowChanged
 					}
 					return ctx.Err()

@@ -9,8 +9,10 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -22,10 +24,70 @@ type macSiteTraffic struct {
 	http, tls, upgrade atomic.Int64
 }
 
+// Only after the real navigation has failed. Report stage counts and known
+// error codes, never log files, document contents, addresses or credentials.
+// The diagnostic request uses the same loopback SOCKS endpoint and cannot
+// replace the required browser GET or turn the test green.
+func reportMacSiteFailure(t *testing.T, c *browserControl, target string) {
+	t.Helper()
+	if c.req.verify() != nil {
+		t.Log("browser ownership lost")
+		return
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(c.req.Want.ProfileDir), "host-singbox.log"))
+	var inbound, outbound, dns, errors int
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.Contains(line, "lee-check.invalid") {
+			continue
+		}
+		if strings.Contains(line, "inbound") {
+			inbound++
+		}
+		if strings.Contains(line, "outbound") {
+			outbound++
+		}
+		if strings.Contains(line, "dns:") {
+			dns++
+		}
+		if strings.Contains(line, "ERROR") {
+			errors++
+		}
+	}
+	t.Logf("Document core log available=%t inbound=%d outbound=%d DNS=%d errors=%d", err == nil, inbound, outbound, dns, errors)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	w := browserDocumentWatch{session: c.session}
+	w.ids[0] = target
+	if target != "" && w.attachTab(ctx, 0) {
+		var result struct{ ErrorText string }
+		ok := w.call(ctx, w.attached[0], "Page.navigate", map[string]string{"url": "http://lee-check.invalid/browser"}, &result)
+		code := regexp.MustCompile(`^net::ERR_[A-Z_0-9]{1,60}$`).FindString(result.ErrorText)
+		t.Logf("Document recheck completed=%t error=%q", ok, code)
+	}
+	endpoint, err := url.Parse(c.req.Want.ProxyURL)
+	if err != nil || endpoint.Scheme != "socks5" || endpoint.Hostname() != "127.0.0.1" || endpoint.Port() == "" {
+		return
+	}
+	transport := &http.Transport{Proxy: http.ProxyURL(endpoint)}
+	defer transport.CloseIdleConnections()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://lee-check.invalid/ready", nil)
+	if err != nil {
+		return
+	}
+	response, err := transport.RoundTrip(req)
+	if err != nil {
+		t.Logf("Local HTTP control failed (%T)", err)
+		return
+	}
+	defer response.Body.Close()
+	t.Logf("Local HTTP control status %d", response.StatusCode)
+}
+
 func verifyMacTestPage(t *testing.T, c *browserControl, got *macSiteTraffic, served <-chan bool) {
 	t.Helper()
 	var pages, blank, loading, loaded int
 	delivered := false
+	var target string
 	for until := time.Now().Add(12 * time.Second); time.Now().Before(until); time.Sleep(100 * time.Millisecond) {
 		r34must(t, c.req.verify())
 		if !delivered {
@@ -36,7 +98,7 @@ func verifyMacTestPage(t *testing.T, c *browserControl, got *macSiteTraffic, ser
 			}
 		}
 		var state struct {
-			TargetInfos []struct{ Type, URL, Title string }
+			TargetInfos []struct{ Type, URL, Title, TargetID string }
 		}
 		r34must(t, json.Unmarshal(c.session.send("Target.getTargets", nil), &state))
 		pages, blank, loading, loaded = 0, 0, 0, 0
@@ -49,6 +111,7 @@ func verifyMacTestPage(t *testing.T, c *browserControl, got *macSiteTraffic, ser
 			case "about:blank", "":
 				blank++
 			case "http://lee-check.invalid/browser":
+				target = tab.TargetID
 				if tab.Title == "Lee private browser test" {
 					loaded++
 				} else {
@@ -61,8 +124,10 @@ func verifyMacTestPage(t *testing.T, c *browserControl, got *macSiteTraffic, ser
 			return
 		}
 	}
-	t.Fatalf("Managed test navigation incomplete: HTTP=%d TLS proofs=%d HTTPS attempts=%d served=%t pages=%d blank=%d pending=%d loaded=%d",
+	t.Errorf("Managed test navigation incomplete: HTTP=%d TLS proofs=%d HTTPS attempts=%d served=%t pages=%d blank=%d pending=%d loaded=%d",
 		got.http.Load(), got.tls.Load(), got.upgrade.Load(), delivered, pages, blank, loading, loaded)
+	reportMacSiteFailure(t, c, target)
+	t.FailNow()
 }
 
 // The only reachable test sites are SOCKS responders for reserved names.

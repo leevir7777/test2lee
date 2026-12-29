@@ -120,6 +120,11 @@ func TestLimaTerminalAndSSH(t *testing.T) {
 	}
 	sb := NewSandbox("本机测试")
 	doc := renderLimaLogin(sb, 45123, "ssh-ed25519 AA", "")
+	for _, want := range []string{"ExecStop=/bin/bash /etc/ssh/lee-login-stop 45123 stop", "ExecStopPost=/bin/bash /etc/ssh/lee-login-stop 45123 verify", "state established src 127.0.0.1", "dst 127.0.0.1", "MAINPID", "/proc/$pid/exe", "pid=", "test -z \"$left\""} {
+		if !strings.Contains(doc, want) {
+			t.Fatal("missing scoped SSH disconnect guard", want)
+		}
+	}
 	for _, want := range []string{"PermitRootLogin no", "ListenAddress 127.0.0.1", "Port 45123", "AllowUsers workspace", "systemctl restart lee-login.service"} {
 		if !strings.Contains(doc, want) {
 			t.Fatal(want)
