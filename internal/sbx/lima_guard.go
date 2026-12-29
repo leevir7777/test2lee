@@ -161,6 +161,7 @@ func (r *Runtime) checkLimaNetwork(parent context.Context, sb *Sandbox, ports Po
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
 	cfg := NewGuestConfig(sb, ports, limaGateway)
+	cfg.DedicatedNetwork = true
 	out, err := r.RootExecContext(ctx, sb, "set -e\nsystemctl is-enabled --quiet "+GuestAgentUnitName+"\nsystemctl is-active --quiet "+GuestAgentUnitName+"\nnft list chain inet lee_sandbox output\n")
 	if ctx.Err() != nil {
 		return ctx.Err()

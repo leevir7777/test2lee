@@ -304,6 +304,13 @@ func (s *Service) setDirMounts(id string, mounts []DirMount, confirm mountConfir
 			SourceID:   sourceID,
 		})
 	}
+	if usesLima {
+		// Check the proposed selection, not the old table: a conflicting
+		// legacy entry must remain removable even when its source is gone.
+		if err := checkLimaMountSet(clean); err != nil {
+			return nil, err
+		}
+	}
 	oldMounts, err := s.readMounts(sb.ID)
 	if err != nil {
 		return nil, err
@@ -317,6 +324,9 @@ func (s *Service) setDirMounts(id string, mounts []DirMount, confirm mountConfir
 		// The native confirmation can remain open while a stale instance
 		// resumes. Verify again before writing even the first grant.
 		if err := s.runtime.checkLimaMountEdit(context.Background(), sb); err != nil {
+			return nil, err
+		}
+		if err := checkLimaMountSet(clean); err != nil {
 			return nil, err
 		}
 	}
@@ -375,6 +385,11 @@ func (s *Service) ApplyDirMounts(id string) ([]DirMount, error) {
 	mounts, err := s.readMounts(sb.ID)
 	if err != nil {
 		return nil, err
+	}
+	if usesLima {
+		if err := checkLimaMountSet(mounts); err != nil {
+			return nil, err
+		}
 	}
 	s.applyMountsContext(context.Background(), sb, mounts)
 	return s.DirMounts(sb.ID)

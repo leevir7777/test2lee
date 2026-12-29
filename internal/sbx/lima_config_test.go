@@ -122,12 +122,20 @@ func TestLimaNetworkGate(t *testing.T) {
 		{"ready", rules, reply, true},
 		{"wrong-port", strings.ReplaceAll(rules, "30022", "30023"), reply, false},
 		{"wrong-host", strings.ReplaceAll(rules, limaGateway, "192.168.5.3"), reply, false},
+		{"different-udp-peer", strings.Replace(rules, limaGateway+" udp", "192.168.5.3 udp", 1), reply, false},
+		{"unmanaged-allow", strings.Replace(rules, "policy drop;", "policy drop;\n    tcp dport 30023 counter packets 0 bytes 0 accept", 1), reply, false},
+		{"altered-dns-ports", strings.Replace(rules, "{ 53, 853 }", "{ 53, 854 }", 1), reply, false},
+		{"unbound-tunnel", strings.Replace(rules, "oifname \"lo\"", "oifname \"eth0\"", 1), reply, false},
+		{"foreign-guest", sbxguest.RenderRuleset(NewGuestConfig(sb, p, limaGateway, 30023)), reply, false},
 		{"no-filter", strings.ReplaceAll(rules, "policy drop", "policy accept"), reply, false},
 		{"anonymous-allowed", rules, strings.ReplaceAll(reply, "407", "200"), false},
 		{"wrong-source", rules, strings.ReplaceAll(reply, "192.168.5.15", "127.0.0.1"), false},
 		{"timeout", rules, "timeout", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if !tc.good && tc.listing == rules && tc.reply == reply {
+				t.Fatal("invalid test fixture did not change the network observation")
+			}
 			r := &Runtime{guestContextFn: func(ctx context.Context, s *Sandbox, user, script string) (string, error) {
 				if user != "root" || s != sb {
 					t.Fatal("wrong guest")

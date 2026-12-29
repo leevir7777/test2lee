@@ -84,6 +84,9 @@ func (s *Service) checkRunningMounts(ctx context.Context, id string) {
 		return
 	}
 	mounts := s.loadMounts(id)
+	if usesLima && checkLimaMountSet(mounts) != nil {
+		return
+	}
 	for i := range mounts {
 		if up, err := s.runtime.preflightRunning(ctx, sb); err != nil || !up || ctx.Err() != nil {
 			return

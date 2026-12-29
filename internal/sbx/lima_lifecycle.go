@@ -134,6 +134,9 @@ func (s *Service) verifyLimaResumption(parent context.Context, sb *Sandbox, port
 	if err != nil {
 		return err
 	}
+	if err := checkLimaMountSet(shares); err != nil {
+		return err
+	}
 	for _, m := range shares {
 		if ok, e := s.guestMount(ctx, sb, m, "check"); e != nil || !ok {
 			return errors.New("共享目录尚未就绪，请检查挂载状态")

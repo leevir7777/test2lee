@@ -14,7 +14,7 @@ int leeDesktopWindow(int pid, int action) {
             case 1:
                 if (app.hidden) [app unhide];
                 if (app.active) return 1;
-                return [app activateWithOptions:NSApplicationActivateAllWindows | NSApplicationActivateIgnoringOtherApps] ? 1 : 0;
+                return [app activateWithOptions:NSApplicationActivateAllWindows] ? 1 : 0;
             case 2: return [app terminate] ? 1 : 0;
             case 3: {
                 // Only classify on-screen windows for this verified PID.

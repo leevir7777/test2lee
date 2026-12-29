@@ -49,6 +49,15 @@ static NSString *leeString(const char *s) {
 static NSString *label(NSString *zh, NSString *en) {
     return host.english ? en : zh;
 }
+static void activateWorkbench(void) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
+    if (@available(macOS 14.0, *)) {
+        [NSApp activate];
+        return;
+    }
+#endif
+    [[NSRunningApplication currentApplication] activateWithOptions:0];
+}
 static void showNotice(NSString *title, NSString *body) {
     NSAlert *alert = [[[NSAlert alloc] init] autorelease];
     alert.messageText = title;
@@ -90,7 +99,7 @@ static int leeMountResult(NSOpenPanel *panel, NSModalResponse response, char **v
 - (void)focus:(id)sender {
     if (self.ending) return;
     if ([NSApp isHidden]) [NSApp unhide:nil];
-    [NSApp activateIgnoringOtherApps:YES];
+    activateWorkbench();
     if (self.window.isMiniaturized) [self.window deminiaturize:nil];
     [self.window makeKeyAndOrderFront:nil];
 }
@@ -560,7 +569,7 @@ void leeBringForward(void) {
 void leeStartupNotice(const char *text) {
     @autoreleasepool {
         [NSApplication sharedApplication];
-        [NSApp activateIgnoringOtherApps:YES];
+        activateWorkbench();
         showNotice(@"Lee Sandbox", leeString(text));
     }
 }

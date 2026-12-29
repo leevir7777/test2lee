@@ -386,6 +386,9 @@ func (r *Runtime) WriteGuestRuntimeConfig(sb *Sandbox, cfg sbxguest.Config) erro
 }
 
 func (r *Runtime) writeGuestRuntimeConfigContext(parent context.Context, sb *Sandbox, cfg sbxguest.Config) error {
+	if usesLima && r.limaService != nil {
+		cfg.DedicatedNetwork = true
+	}
 	if err := cfg.Validate(); err != nil {
 		return err
 	}

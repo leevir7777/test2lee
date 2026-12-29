@@ -166,11 +166,14 @@ func TestRenderRulesetLetsOutPeerProxyPorts(t *testing.T) {
 	chain output {
 		type filter hook output priority filter; policy drop;
 		oifname "lo" counter accept comment "loopback"
+		ip daddr 169.254.0.0/16 counter drop comment "block-ipv4-link-local"
+		ip6 daddr fe80::/10 counter drop comment "block-ipv6-link-local"
 		meta nfproto ipv4 udp sport 68 udp dport 67 counter accept comment "dhcpv4"
 		ct direction reply ct state established,related counter accept comment "established-replies"
 		ip daddr 172.20.32.1 tcp dport 34617 counter packets 1 bytes 2 accept comment "host-proxy-only"
 		ip daddr 172.20.32.1 udp dport 34617 counter packets 0 bytes 0 accept comment "host-proxy-only-udp"
 		ip daddr 172.20.32.1 tcp dport 40123 counter packets 0 bytes 0 accept comment "host-proxy-only"
+		ip daddr 172.20.32.1 udp dport 40123 counter packets 0 bytes 0 accept comment "host-proxy-only-udp"
 		tcp dport { 53, 853 } counter drop comment "dns-lockdown"
 		udp dport { 53, 853 } counter drop comment "dns-lockdown-udp"
 		counter drop comment "default-deny"
@@ -184,6 +187,15 @@ func TestRenderRulesetLetsOutPeerProxyPorts(t *testing.T) {
 	older := Config{SchemaVersion: 1, ProxyHost: "172.20.32.1", ProxyPort: 40123}.WithDefaults()
 	if !RulesetEnforced(union, older) {
 		t.Errorf("the older sandbox rewrites a union table")
+	}
+	vm := older
+	vm.DedicatedNetwork = true
+	if RulesetEnforced(union, vm) || !RulesetEnforced(RenderRuleset(vm), vm) {
+		t.Fatal("a VM must require exactly its own proxy")
+	}
+	vm.PeerProxyPorts = []int{34617}
+	if vm.Validate() == nil || RulesetEnforced(union, vm) {
+		t.Fatal("a VM configuration cannot authorize an additional proxy")
 	}
 	// A table missing a peer's port is not enforced.
 	cfg.PeerProxyPorts = []int{40123, 40200}
@@ -210,9 +222,12 @@ func TestRulesetEnforced(t *testing.T) {
 	chain output {
 		type filter hook output priority filter; policy drop;
 		oifname "lo" counter accept comment "loopback"
+		ip daddr 169.254.0.0/16 counter drop comment "block-ipv4-link-local"
+		ip6 daddr fe80::/10 counter drop comment "block-ipv6-link-local"
 		meta nfproto ipv4 udp sport 68 udp dport 67 counter accept comment "dhcpv4"
 		ct direction reply ct state established,related counter accept comment "established-replies"
 		ip daddr 172.20.32.1 tcp dport 34617 counter packets 1 bytes 2 accept comment "host-proxy-only"
+		ip daddr 172.20.32.1 udp dport 34617 counter packets 0 bytes 0 accept comment "host-proxy-only-udp"
 		tcp dport { 53, 853 } counter drop comment "dns-lockdown"
 		udp dport { 53, 853 } counter drop comment "dns-lockdown-udp"
 		counter drop comment "default-deny"
@@ -222,6 +237,11 @@ func TestRulesetEnforced(t *testing.T) {
 		t.Errorf("an enforced chain was not recognised")
 	}
 	for name, broken := range map[string]string{
+		"changed IPv6 scope":        strings.Replace(listing, "fe80::/10", "fe80::/64", 1),
+		"unexpected accept":         strings.Replace(listing, "oifname", "counter accept\n oifname", 1),
+		"other UDP destination":     strings.Replace(listing, "172.20.32.1 udp", "172.20.32.2 udp", 1),
+		"drop port modified":        strings.Replace(listing, "53, 853", "53, 854", 1),
+		"wrong interface":           strings.Replace(listing, `"lo"`, `"eth0"`, 1),
 		"accept policy":             strings.Replace(listing, "policy drop", "policy accept", 1),
 		"no default deny":           strings.Replace(listing, `"default-deny"`, `"x"`, 1),
 		"other port":                strings.Replace(listing, "34617", "34618", 1),

@@ -26,7 +26,7 @@ RESOURCES = "LeeSandbox.app/Contents/Resources/"
 AGENT = "runtime-assets/guestd-linux-arm64"
 UNIT = "runtime-assets/sbx-guestd.service"
 LOGIN_CHECKS = ("proxy-challenge", "service-listening", "host-key", "login-policy")
-STAGES = ("cloud-init", "verified", "veth", "heartbeat", "firewall", "dns",
+STAGES = ("cloud-init", "verified", "veth", "heartbeat", "firewall", "reconciled", "dns",
           "resources", "key-ready", *LOGIN_CHECKS, "login", "disconnected",
           "stopped", "restarted", *LOGIN_CHECKS, "reauthenticated", "closed", "complete")
 
@@ -222,6 +222,17 @@ def assert_drop():
         pass
     check(counter() > before and not (base / "leaked").exists())
 
+def check_reconciliation(initial):
+    # Extra deny only. The offline guest never opens a new access path.
+    run("nft", "insert", "rule", "inet", "lee_sandbox", "output", "ip", "daddr",
+        peer, "tcp", "dport", str(other), "counter", "drop", "comment", '"qa-extra-deny"')
+    wait_for(lambda: json.loads(state.read_bytes())["firewall_syncs"] > initial["firewall_syncs"])
+    repaired = heartbeat()
+    check(repaired["pid"] == initial["pid"] and
+          repaired["firewall_syncs"] == initial["firewall_syncs"] + 1)
+    check("qa-extra-deny" not in run("nft", "-nn", "list", "chain", "inet", "lee_sandbox", "output"))
+    assert_drop()
+
 def dns_failure(s):
     query = bytes.fromhex("ab1201000001000000000000") + b"\x03tcg\x07invalid\x00\x00\x01\x00\x01"
     host, port = s["dns_listen"].rsplit(":", 1)
@@ -366,7 +377,7 @@ def main():
     check(os.geteuid() == 0 and set(os.listdir("/sys/class/net")) == {"lo"})
     base.mkdir(mode=0o700, parents=True)
     config.write_text(json.dumps(dict(schema_version=1, sandbox_id="arm-qa",
-        workspace_user="workspace", heartbeat_interval_ms=2000, proxy_host=peer,
+        workspace_user="workspace", heartbeat_interval_ms=2000, proxy_host=peer, dedicated_network=True,
         proxy_port=proxy, vm_username="fixture", vm_password=secrets.token_hex(16),
         dns_resolvers=[peer+":5300"])))
     config.chmod(0o600)
@@ -392,6 +403,8 @@ def main():
         (base / "guard").touch()
         assert_drop()
         stage("firewall")
+        check_reconciliation(initial)
+        stage("reconciled")
         dns_failure(initial)
         stage("dns")
         prepare_workspace()

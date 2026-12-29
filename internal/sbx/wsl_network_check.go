@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/leevir7777/Lee-sandbox/internal/sbxguest"
@@ -25,75 +24,8 @@ type GuestNetworkReport struct {
 var errGuestMembershipChanged = errors.New("WSL 运行成员、注册或代理归属已变化，请重新核对")
 var errGuestRuleMismatch = errors.New("共享规则与当前代理集合不兼容，未确认可安全收缩，请检查沙箱网络")
 
-// Compare the entire managed chain. Ignore counters and only the ordering of
-// the contiguous host proxy rules. nft may list the same state set in either
-// order. Keep the drop/accept rules and their positions significant.
-func normalizedGuestChain(text string) ([]string, []int) {
-	var chain, proxy []string
-	var ports []int
-	for _, line := range strings.Split(strings.TrimPrefix(text, sbxguest.RulesetHeader), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if k := slices.Index(fields, "counter"); k >= 0 && len(fields) > k+5 && fields[k+1] == "packets" && fields[k+3] == "bytes" {
-			if _, err := strconv.ParseUint(fields[k+2], 10, 64); err != nil {
-				return nil, nil
-			}
-			if _, err := strconv.ParseUint(fields[k+4], 10, 64); err != nil {
-				return nil, nil
-			}
-			fields = slices.Delete(fields, k+1, k+5)
-		}
-		line = strings.Join(fields, " ")
-		if strings.Contains(line, `comment "host-proxy-only`) {
-			k := slices.Index(fields, "dport")
-			if k < 0 || k+1 >= len(fields) {
-				return nil, nil
-			}
-			port, err := strconv.ParseUint(fields[k+1], 10, 16)
-			if err != nil || port == 0 {
-				return nil, nil
-			}
-			ports = append(ports, int(port))
-			proxy = append(proxy, line)
-			continue
-		}
-		if len(proxy) > 0 {
-			slices.Sort(proxy)
-			chain = append(chain, proxy...)
-			proxy = nil
-		}
-		line = strings.Replace(line, "ct state related,established ", "ct state established,related ", 1)
-		line = strings.Replace(line, "hook output priority 0;", "hook output priority filter;", 1)
-		chain = append(chain, line)
-	}
-	if len(proxy) != 0 {
-		return nil, nil
-	}
-	return chain, ports
-}
-
-// A repair may remove whole TCP/UDP pairs on the same host and UID. Re-render
-// the union and require exact equality to reject missing, broadened, partial,
-// duplicate or unrelated rules. A normal join has already published its own
-// candidate rules before the other agents are asked to reload.
 func guestRuleRelation(listing string, cfg sbxguest.Config) (exact, safe bool) {
-	if !sbxguest.RulesetEnforced(listing, cfg) {
-		return false, false
-	}
-	have, ports := normalizedGuestChain(listing)
-	if len(have) == 0 || len(ports) == 0 {
-		return false, false
-	}
-	want, _ := normalizedGuestChain(sbxguest.RenderRuleset(cfg))
-	if slices.Equal(have, want) {
-		return true, true
-	}
-	cfg.PeerProxyPorts = append(slices.Clone(cfg.PeerProxyPorts), ports...)
-	expanded, _ := normalizedGuestChain(sbxguest.RenderRuleset(cfg))
-	return false, slices.Equal(have, expanded)
+	return sbxguest.CompareRuleset(listing, cfg)
 }
 
 func sharedProxyRulesMatch(listing string, cfg sbxguest.Config) bool {

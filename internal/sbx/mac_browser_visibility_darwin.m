@@ -37,7 +37,9 @@ int leeBrowserHidden(int pid, int restore) {
               [app.bundleIdentifier isEqualToString:@"com.google.Chrome"])) return 0;
         if (restore) {
             if (app.hidden) [app unhide];
-            if (!app.active) [app activateWithOptions:NSApplicationActivateIgnoringOtherApps];
+            // Request normal activation for this instance. The private pipe
+            // selects the one window to raise, even with several open.
+            if (!app.active) [app activateWithOptions:0];
         }
         return app.hidden ? 1 : 0;
     }

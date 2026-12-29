@@ -58,6 +58,54 @@ func limaSourceMatches(m DirMount, real, id string) bool {
 	return id != "" && id == m.SourceID && real != "" && m.HostPath == real && m.RealSource == real
 }
 
+func checkLimaMountSet(mounts []DirMount) error {
+	if len(mounts) == 0 {
+		return nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	return checkLimaMountIdentities(home, mounts, mountDirectoryID)
+}
+
+// Case and Unicode spellings can refer to the same directory on APFS.
+// Compare the actual IDs of each selected directory and its ancestors,
+// including when a read-only folder is inside a writable alias. Do not
+// fold strings: a case-sensitive volume can have distinct Project/project.
+func checkLimaMountIdentities(home string, mounts []DirMount, identify func(string) (string, error)) error {
+	overlap := fmt.Errorf("%w: 请勿重复或嵌套共享同一个 Mac 目录", ErrInvalid)
+	selected := make(map[string]bool, len(mounts))
+	for _, m := range mounts {
+		if _, err := limaPathUnder(m.HostPath, home); err != nil {
+			return err
+		}
+		if !limaSourceMatches(m, m.HostPath, m.SourceID) {
+			return fmt.Errorf("%w: 共享目录缺少有效身份，请重新选择", ErrInvalid)
+		}
+		if selected[m.SourceID] {
+			return overlap
+		}
+		selected[m.SourceID] = true
+	}
+	for _, m := range mounts {
+		// Inspect parents before children. On macOS mountDirectoryID uses
+		// lstat and rejects links, non-directories and unreadable paths.
+		dir := home
+		for _, part := range strings.Split(strings.TrimPrefix(m.HostPath, home+"/"), "/") {
+			dir = path.Join(dir, part)
+			id, err := identify(dir)
+			if err != nil || id == "" || dir == m.HostPath && id != m.SourceID {
+				return fmt.Errorf("%w: 无法确认共享目录身份，请重新选择", ErrInvalid)
+			}
+			if dir != m.HostPath && selected[id] {
+				return overlap
+			}
+		}
+	}
+	return nil
+}
+
 // Must match the bundled Lima limayaml.MountTag. Only this tag, never a
 // host path or a guest-supplied fstab entry, crosses the recovery channel.
 func limaMountTag(source, guest string) string {
@@ -72,6 +120,9 @@ func (s *Service) verifyLimaMounts(ctx context.Context, sb *Sandbox) error {
 	}
 	if len(mounts) == 0 {
 		return nil
+	}
+	if err := checkLimaMountSet(mounts); err != nil {
+		return err
 	}
 	s.applyMountsContext(ctx, sb, mounts)
 	for _, m := range mounts {
@@ -132,6 +183,9 @@ func limaMounts(s *Service, sb *Sandbox) (string, error) {
 	items := []share{}
 	mounts, err := s.readMounts(sb.ID)
 	if err != nil {
+		return "", err
+	}
+	if err := checkLimaMountSet(mounts); err != nil {
 		return "", err
 	}
 	for _, m := range mounts {

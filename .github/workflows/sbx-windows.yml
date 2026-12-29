@@ -10,6 +10,7 @@ on:
         default: true
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: desktop-${{ startsWith(github.ref_name, 'mac-') && github.sha || github.ref }}
   cancel-in-progress: false
@@ -60,6 +61,7 @@ jobs:
           LEE_SKIP_NSIS=1 bash scripts/build-sbx.sh
           pwsh -NoLogo -NoProfile -NonInteractive -File scripts/package-lee-windows.ps1
       - name: Native macOS build and smoke test
+        id: mac_package
         if: runner.os == 'macOS'
         env:
           LEE_MAC_GUI_SMOKE: ${{ (github.event_name == 'push' || inputs.gui_smoke) && '1' || '0' }}
@@ -93,8 +95,26 @@ jobs:
         run: |
           set -euo pipefail
           go test -v -timeout 120s -mod=readonly -count=1 -run '^Test(WebKitBoundSession|DesktopWebViewPrivateStore|Lima.*|WebOnly.*|BrowserOnly.*|MacArchiveAndLogKeyIsolation)$' ./internal/sbx ./cmd/leesandbox ./internal/wsl2
+      - name: Download the original 0.5.1 package for the Mac upgrade check
+        id: previous_mac
+        if: ${{ !cancelled() && steps.mac_package.outcome == 'success' && (github.ref_name == 'mac-arm-qa' || github.ref_name == 'mac-qa') && env.LEE_VERSION == '0.5.2' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          previous="$(mktemp -d "$RUNNER_TEMP/lee-previous.XXXXXXXX")"
+          gh run download 52437888612 --repo "$GITHUB_REPOSITORY" --name "LeeSandbox-0.5.1-${{ matrix.platform }}" --dir "$previous"
+          echo "dir=$previous" >> "$GITHUB_OUTPUT"
+      - name: Upgrade, roll back and upgrade again on a temporary Mac profile
+        if: ${{ !cancelled() && steps.previous_mac.outcome == 'success' }}
+        env:
+          PREVIOUS_MAC: ${{ steps.previous_mac.outputs.dir }}
+        run: |
+          set -euo pipefail
+          python3 -B packaging/lee-macos/test_upgrade.py
+          python3 -Bu packaging/lee-macos/verify_upgrade.py "$PREVIOUS_MAC" "$PWD/dist" "$(go env GOARCH)" "$LEE_VERSION" "$GITHUB_SHA"
       - name: Check packaged ARM Linux service in a separate offline software VM
-        if: ${{ success() && github.ref_name == 'mac-arm-qa' && matrix.platform == 'macos-arm64' }}
+        if: ${{ !cancelled() && steps.mac_package.outcome == 'success' && github.ref_name == 'mac-arm-qa' && matrix.platform == 'macos-arm64' }}
         timeout-minutes: 25
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -119,6 +139,7 @@ jobs:
             grep -Eq "^[[:space:]]*--- PASS: TestMacDesktopOfficial/$scenario " "$RUNNER_TEMP/lee-desktop-test.log"
           done
       - name: Verify both formats and hashes
+        if: ${{ !cancelled() && (steps.mac_package.outcome == 'success' || (runner.os == 'Windows' && success())) }}
         run: |
           set -euo pipefail
           cd dist
@@ -130,9 +151,10 @@ jobs:
           else
             test -s "$prefix.dmg"
             shasum -a 256 -c "$prefix-SHA256SUMS.txt"
+            cat "$prefix-SHA256SUMS.txt"
           fi
           printf '%s\n' "$GITHUB_SHA" > "$prefix-commit.txt"
-      - if: github.ref_name == 'main'
+      - if: ${{ success() && github.ref_name == 'main' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: LeeSandbox-${{ env.LEE_VERSION }}-${{ matrix.platform }}

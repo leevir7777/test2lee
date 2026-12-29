@@ -85,6 +85,9 @@ type Config struct {
 	// proxy endpoint and every peer's. Without the peers two running
 	// sandboxes overwrite each other's ruleset on every heartbeat.
 	PeerProxyPorts []int `json:"peer_proxy_ports,omitempty"`
+	// Each Mac VM owns its own network namespace. A rule for a second
+	// sandbox is never valid there, even while other VMs are starting.
+	DedicatedNetwork bool `json:"dedicated_network,omitempty"`
 
 	// DNSListen is where the agent answers DNS inside the guest; each query is
 	// carried through the proxy to one of DNSResolvers. ResolvConf is the
@@ -186,6 +189,9 @@ func (c Config) Validate() error {
 	}
 	if c.ProxyUID != nil && *c.ProxyUID < 0 {
 		return fmt.Errorf("guest runtime config: proxy_uid %d is negative", *c.ProxyUID)
+	}
+	if c.DedicatedNetwork && len(c.PeerProxyPorts) > 0 {
+		return errors.New("guest runtime config: a dedicated VM cannot admit peer proxy ports")
 	}
 	for _, p := range c.PeerProxyPorts {
 		if p < 1 || p > 65535 {
