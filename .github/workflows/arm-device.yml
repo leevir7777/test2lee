@@ -1,0 +1,64 @@
+name: Apple Silicon device DMG
+on:
+  push:
+    branches: [arm-device]
+permissions:
+  contents: read
+concurrency:
+  group: arm-device-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  device:
+    name: Build and verify Apple Silicon image
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Check device build inputs
+        env:
+          RECIPIENT: ${{ vars.LEE_ARM_TEST_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          version="$(tr -d '\r\n' < VERSION)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          grep -Fxq "var BuildVersion = \"$version\"" internal/sbx/version.go
+          printf '%s\n' "$RECIPIENT" > "$RUNNER_TEMP/recipient.pem"
+          openssl x509 -in "$RUNNER_TEMP/recipient.pem" -checkend 3600 -noout
+          echo "LEE_VERSION=$version" >> "$GITHUB_ENV"
+          for js in internal/sbx/web/*.js; do node --check "$js"; done
+          node --test packaging/lee-macos/test-ui.mjs
+          go mod verify
+          python3 -B packaging/lee-macos/test_bundle.py
+      - name: Create ARM64 DMG and verify both packages without executing target code
+        run: bash scripts/build-lee-macos.sh --arm-device
+      - name: Encrypt the test DMG for local retrieval
+        run: |
+          set -euo pipefail
+          cd dist
+          prefix="LeeSandbox-$LEE_VERSION-macos-arm64"
+          shasum -a 256 -c "$prefix-SHA256SUMS.txt"
+          cat "$prefix-SHA256SUMS.txt"
+          openssl smime -encrypt -binary -aes-256-cbc -in "$prefix.dmg" -outform DER -out "$prefix.dmg.p7m" "$RUNNER_TEMP/recipient.pem"
+          test -s "$prefix.dmg.p7m"
+          printf '%s\n' "$GITHUB_SHA" > "$prefix-commit.txt"
+          echo "Apple Silicon test DMG only. Runtime and GUI checks pending on device." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AppleSilicon-device-${{ github.sha }}
+          path: |
+            dist/*-macos-arm64.dmg.p7m
+            dist/*-macos-arm64-SHA256SUMS.txt
+            dist/*-macos-arm64-commit.txt
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

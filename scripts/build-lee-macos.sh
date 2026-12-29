@@ -11,6 +11,18 @@ case "$(uname -m)" in
   x86_64) arch=amd64; linux_arch=x86_64 ;;
   *) echo 'Unsupported macOS architecture' >&2; exit 1 ;;
 esac
+device=0
+if [[ "${1:-}" == "--arm-device" && "$#" == 1 ]]; then
+  # A Mac build host may have an x86 CPU. Build *only* ARM binaries for
+  # the separate device test workflow. Never claim a native launch here.
+  [[ "${GITHUB_REF_NAME:-}" == arm-device && "${GITHUB_ACTIONS:-}" == true ]] || exit 2
+  device=1
+  arch=arm64
+  linux_arch=aarch64
+  export CGO_CFLAGS="-arch arm64" CGO_LDFLAGS="-arch arm64"
+elif [[ "$#" != 0 ]]; then
+  echo 'Invalid macOS build option' >&2; exit 2
+fi
 export GOOS=darwin GOARCH="$arch" CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=13.0
 # /usr/bin/clang resolves the developer directory and the macOS sysroot.
 # Calling the Xcode toolchain binary directly loses the system header search path.
@@ -62,8 +74,10 @@ flags="-s -w -X $module/internal/sbx.BuildVersion=$version -X $module/internal/s
 flags="$flags -X $module/internal/sbx.bundledChromiumSHA256=$browser_sha"
 # Exercise the production launcher at its real relative bundle path. Keep
 # this binary out of the signed bundle and out of both final archives.
-go test -mod=readonly -c -ldflags "$flags" -o "$bin/lee-browser.test" ./internal/sbx
-if [[ "$failed" == 0 ]]; then
+if [[ "$device" == 0 ]]; then
+  go test -mod=readonly -c -ldflags "$flags" -o "$bin/lee-browser.test" ./internal/sbx
+fi
+if [[ "$device" == 0 && "$failed" == 0 ]]; then
   LEE_TEST_BUNDLED_BROWSER=1 "$bin/lee-browser.test" -test.v -test.timeout=360s -test.run '^TestMacBundledBrowser' | tee "$stage/browser-check.log" || failed=1
   grep -q '^--- PASS: TestMacBundledBrowserLaunch ' "$stage/browser-check.log" || failed=1
   grep -q '^--- PASS: TestMacBundledBrowserDual ' "$stage/browser-check.log" || failed=1
@@ -99,7 +113,7 @@ for exe in "$bin/LeeSandbox" "$bin/sandbox" "$runtime/bin/limactl" \
   fi
   codesign --verify --strict "$exe"
 done
-if [[ "${LEE_TEST_MAC_GUEST:-0}" == 1 ]]; then
+if [[ "$device" == 0 && "${LEE_TEST_MAC_GUEST:-0}" == 1 ]]; then
   "$bin/lee-browser.test" -test.v -test.timeout=27m -test.run '^TestMacLimaInstalledRuntime$' | tee "$stage/lima-check.log"
   grep -q '^--- PASS: TestMacLimaInstalledRuntime ' "$stage/lima-check.log"
   if [[ "${LEE_TEST_VZ:-0}" == 1 ]]; then
@@ -111,7 +125,9 @@ rm -f -- "$bin/lee-browser.test"
 python3 "$tools/bundle.py" record "$app" "$arch" "$version" "$commit"
 "${sign[@]}" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
-python3 "$tools/smoke.py" "$app" "$arch" "$version" "$commit"
+if [[ "$device" == 0 ]]; then
+  python3 "$tools/smoke.py" "$app" "$arch" "$version" "$commit"
+fi
 
 # Verify the archives before publishing either output to dist.
 echo "Creating and extracting the release ZIP"
@@ -136,7 +152,12 @@ To update, save your work, quit Lee Sandbox from the menu bar and replace the ap
 Check the folder and its access mode before sharing. New shares are read-only by default.
 EOF
 echo "Creating and validating the installation image"
-python3 -B "$tools/verify_install.py" "$stage/$prefix.dmg" "$stage/recheck/LeeSandbox.app" "$arch" "$version" "$commit"
+if [[ "$device" == 1 ]]; then
+  printf '\nApple Silicon 真机测试包。未公证，尚未完成真机验收。\nApple Silicon device test build. Not notarized. On-device validation pending.\n' >> "$stage/image/安装说明 - Install.txt"
+  python3 -B "$tools/arm_device.py" "$stage/$prefix.dmg" "$stage/recheck/LeeSandbox.app" "$version" "$commit"
+else
+  python3 -B "$tools/verify_install.py" "$stage/$prefix.dmg" "$stage/recheck/LeeSandbox.app" "$arch" "$version" "$commit"
+fi
 (
   cd "$stage"
   shasum -a 256 "$prefix.dmg" "$prefix.zip" > "$prefix-SHA256SUMS.txt"
