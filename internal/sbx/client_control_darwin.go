@@ -9,7 +9,10 @@ import (
 )
 
 func desktopWindowState(pid int, started int64) string {
-	if started <= 0 || processCreationMS(pid) != started {
+	if !processAlive(pid) || started > 0 && processCreationMS(pid) != started {
+		return "exited"
+	}
+	if started <= 0 {
 		return "unknown"
 	}
 	switch macDesktopWindow(pid, 0) {
@@ -37,7 +40,8 @@ func (s *Service) restoreDesktopWindow(sb *Sandbox, ev desktopRouteEvidence) boo
 }
 
 func (s *Service) collectWindows(ctx context.Context, sb *Sandbox) ([]clientWindow, error) {
-	rows := []clientWindow{}
+	rows := s.macBrowserWindows(ctx, sb)
+	rows = append(rows, s.limaTerminalWindows(sb)...)
 	target, e := s.desktopForExit(ctx, sb)
 	if e != nil {
 		return rows, e
@@ -50,6 +54,12 @@ func (s *Service) collectWindows(ctx context.Context, sb *Sandbox) ([]clientWind
 }
 
 func (s *Service) controlWindow(ctx context.Context, id clientWindowID, closing bool, log func(string)) error {
+	if id.kind == "browser" {
+		return s.controlMacBrowserWindow(ctx, id, closing)
+	}
+	if id.kind == "terminal" {
+		return s.controlLimaTerminal(ctx, id, closing)
+	}
 	if id.kind != "desktop" {
 		return errClientWindowChanged
 	}

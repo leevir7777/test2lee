@@ -97,6 +97,10 @@ func desktopConnectHost(q *http.Request) (string, bool) {
 }
 
 func (r *desktopTunnel) ServeHTTP(w http.ResponseWriter, q *http.Request) {
+	if r.ctx.Err() != nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	host, ok := desktopConnectHost(q)
 	if !ok || r.peer == nil || r.current == nil || !r.peer(q.Context(), q.RemoteAddr, r.listener.Addr().String()) {
 		w.WriteHeader(http.StatusForbidden)
@@ -104,7 +108,7 @@ func (r *desktopTunnel) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(q.Context(), 15*time.Second)
 	defer cancel()
-	if !r.current(ctx) {
+	if ctx.Err() != nil || !r.current(ctx) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}
@@ -114,7 +118,7 @@ func (r *desktopTunnel) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 		return
 	}
 	defer up.Close()
-	if !r.current(ctx) {
+	if ctx.Err() != nil || !r.current(ctx) || r.ctx.Err() != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
 	}

@@ -31,6 +31,9 @@ func limaInstalled() WSLInfo {
 	if isElevated() {
 		return WSLInfo{Message: "请使用普通 macOS 用户启动工作台"}
 	}
+	if !vzSupported() {
+		return WSLInfo{Installed: true, Version: "Lima · VZ", Message: "当前 Mac 环境不提供 Apple 虚拟化，无法启动 Linux 虚拟机。"}
+	}
 	return WSLInfo{Version: "Lima · VZ", Installed: true, Usable: true, Message: "内置 Lima · Apple Virtualization"}
 }
 
@@ -237,6 +240,9 @@ func (r *Runtime) limaState(sb *Sandbox) (RuntimeState, error) {
 }
 
 func (r *Runtime) createLima(ctx context.Context, sb *Sandbox, p Ports, log io.Writer) error {
+	if !vzSupported() {
+		return errors.New("当前 Mac 环境不提供 Apple 虚拟化，无法启动 Linux 虚拟机。")
+	}
 	dir, err := limaDir(sb)
 	if err != nil {
 		return err

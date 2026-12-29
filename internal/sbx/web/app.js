@@ -1828,7 +1828,7 @@ function renderEnvironment() {
     const macStep = (key, patch) => Object.assign(steps.find(step => step.key === key), patch);
     macStep('egress', {desc:'每个沙箱使用所选的出口线路。'});
     macStep('wsl', {title:'Lima', action:null, status:wslDone ? '已就绪' : '未就绪',
-      desc:wslDone ? '每个沙箱使用独立的 Linux 虚拟机。' : env.wsl_last_error || '请核对 Lima 与内置组件。'});
+      desc:wslDone ? '每个沙箱使用独立的 Linux 虚拟机。' : wsl.message || env.wsl_last_error || '请核对 Lima 与内置组件。'});
     macStep('rootfs', {title:'Ubuntu 24.04', action:null, status:rootfs?.present ? '自动安装' : '未就绪',
       desc:'首次创建时自动准备 Ubuntu 24.04。'});
     macStep('browser', {title:'内置 Chromium', action:null, status:engine?.present ? '已就绪' : '缺失',

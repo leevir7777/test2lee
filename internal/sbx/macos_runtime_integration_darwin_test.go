@@ -33,6 +33,9 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 	t.Setenv("LEE_SANDBOX_LOCAL", p.Local)
 	t.Setenv("LEE_SANDBOX_ROAMING", p.Roaming)
 	t.Setenv("LEE_SANDBOX_HOST_SSH", filepath.Join(home, "ssh"))
+	if supported := os.Getenv("LEE_TEST_VZ") == "1"; supported != vzSupported() || supported != limaInstalled().Usable {
+		t.Fatal("setup status does not match native VZVirtualMachine.isSupported")
+	}
 	s, err := OpenAt(p)
 	if err != nil {
 		t.Fatal(err)

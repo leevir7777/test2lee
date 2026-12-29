@@ -15,6 +15,13 @@ import (
 const (
 	desktopMSIXURL  = "https://downloads.claude.ai/releases/win32/x64/20.3155.1/Claude-36341367c8cb1f07dc05a61b28902830e86018f4.msix"
 	desktopMSIXName = "Claude-" + claudeinject.OfficialMSIXVersion + "-x64.msix"
+
+	// Same pinned desktop release, distinct official universal macOS ZIP.
+	macDesktopVersion = "20.3155.1"
+	macDesktopArchive = "Claude-36341367c8cb1f07dc05a61b28902830e86018f4.zip"
+	macDesktopURL     = "https://downloads.claude.ai/releases/darwin/universal/" + macDesktopVersion + "/" + macDesktopArchive
+	macDesktopDigest  = "0b9b6cd05c500d56c5bb2ac48a2fdbd3e13206d7e8577eb3d49cef2da717bea4"
+	macDesktopBytes   = 426227413
 )
 
 type releaseAsset struct {
@@ -32,6 +39,8 @@ func releaseForURL(url string) (releaseAsset, bool) {
 		return releaseAsset{browserReleaseSHA256, previousBrowserURL, 183985872}, true
 	case desktopMSIXURL:
 		return releaseAsset{digest: claudeinject.OfficialMSIXDigest, size: claudeinject.OfficialMSIXBytes}, true
+	case macDesktopURL:
+		return releaseAsset{digest: macDesktopDigest, size: macDesktopBytes}, true
 	}
 	return releaseAsset{}, false
 }

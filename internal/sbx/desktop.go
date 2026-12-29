@@ -262,7 +262,7 @@ func (st DesktopStatus) publicDesktopStatus() map[string]any {
 	if runtime.GOOS == "darwin" {
 		out := map[string]any{
 			"platform": "darwin", "download_mode": "official",
-			"package_version": macDesktopVersion, "package_ready": st.packageReady(),
+			"package_version": macDesktopVersion, "package_size": macDesktopBytes, "package_ready": st.packageReady(),
 			"installed": st.Installed, "ready": st.Ready, "version": st.Version,
 			"signature_valid": st.SignatureValid, "signature_status": st.SignatureStatus,
 		}

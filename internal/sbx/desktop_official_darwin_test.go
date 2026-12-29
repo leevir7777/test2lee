@@ -1,14 +1,20 @@
 package sbx
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -98,12 +104,91 @@ func checkMacDesktopNetworkPolicy(t *testing.T, cmd *exec.Cmd, allowed int) {
 	}
 }
 
-// Native, opt-in CI only. The one external transfer is the pinned public
-// archive. No user credentials, real sandbox, or external proxy is used.
-func TestMacDesktopOfficial(t *testing.T) {
+func requireMacDesktopRunner(t *testing.T) {
+	t.Helper()
 	if os.Getenv("LEE_TEST_MAC_DESKTOP") != "1" || os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_OS") != "macOS" {
 		t.Skip("opt-in macOS Actions only")
 	}
+}
+
+// Only these exact production hosts can be reached through this CI-only
+// SOCKS endpoint. Keep end-to-end TLS intact. Inspect just its record type.
+func officialDesktopTLS(client net.Conn, host string) bool {
+	switch host {
+	case "claude.ai", "www.claude.ai", "claude.com", "api.anthropic.com", "downloads.claude.ai", "api.claude.ai":
+	default:
+		return false
+	}
+	header := make([]byte, 5)
+	if _, e := io.ReadFull(client, header); e != nil || header[0] != 0x16 || header[1] != 3 {
+		return false
+	}
+	endpoint, e := net.DialTimeout("tcp", net.JoinHostPort(host, "443"), 5*time.Second)
+	if e != nil {
+		return false
+	}
+	defer endpoint.Close()
+	_ = endpoint.SetDeadline(time.Now().Add(9 * time.Second))
+	if _, e = endpoint.Write(header); e != nil {
+		return false
+	}
+	go func() { _, _ = io.Copy(endpoint, client) }()
+	if _, e = io.ReadFull(endpoint, header); e != nil || header[0] != 0x16 || header[1] != 3 {
+		return false
+	}
+	if _, e = client.Write(header); e != nil {
+		return false
+	}
+	n, _ := io.Copy(client, endpoint)
+	return n > 0
+}
+
+// A separate anonymous HTTP check cannot establish that the native app
+// rendered a particular page. It sends no cookies and follows no redirects.
+func TestMacDesktopOfficialLogin(t *testing.T) {
+	requireMacDesktopRunner(t)
+	port, _ := desktopTestSOCKS(t, true, officialDesktopTLS)
+	tunnel, e := newDesktopTunnel(port)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer tunnel.Close()
+	tunnel.start(func(ctx context.Context, client, relay string) bool {
+		_, port, e := net.SplitHostPort(client)
+		if e != nil {
+			return false
+		}
+		out, e := exec.CommandContext(ctx, "/usr/sbin/lsof", "-nP", "-iTCP:"+port, "-sTCP:ESTABLISHED", "-Fpn").Output()
+		return e == nil && macDesktopPeerPID(out, client, relay) == os.Getpid()
+	}, func(context.Context) bool { return true })
+	u, e := url.Parse(tunnel.endpoint())
+	if e != nil {
+		t.Fatal(e)
+	}
+	tr := &http.Transport{Proxy: http.ProxyURL(u), DisableKeepAlives: true}
+	defer tr.CloseIdleConnections()
+	client := http.Client{Transport: tr, Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	r, e := client.Get("https://claude.ai/login")
+	if e != nil {
+		t.Fatal("official login address did not return a trusted HTTPS response")
+	}
+	defer r.Body.Close()
+	if r.TLS == nil || len(r.TLS.VerifiedChains) == 0 || tunnel.received.Load() <= 0 {
+		t.Fatal("unverified TLS login endpoint")
+	}
+	t.Logf("Anonymous Go HTTPS probe only: HTTP %d from official login address, verified TLS via local SOCKS. Does not verify native UI or account.", r.StatusCode)
+	if r.StatusCode < 200 || r.StatusCode >= 300 || !strings.Contains(strings.ToLower(r.Header.Get("Content-Type")), "text/html") {
+		t.Skip("HTTPS reachable. No successful HTML response from the login endpoint. No retry or workaround.")
+	}
+	n, e := io.Copy(io.Discard, io.LimitReader(r.Body, 4096))
+	if e != nil || n == 0 {
+		t.Fatal("login HTML unavailable")
+	}
+}
+
+// Native, opt-in CI only. No real sandbox, account or external proxy.
+func TestMacDesktopOfficial(t *testing.T) {
+	requireMacDesktopRunner(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	p := macTestDesktopPaths(t)
@@ -115,17 +200,30 @@ func TestMacDesktopOfficial(t *testing.T) {
 	}
 	st, e := importMacDesktop(ctx, archive, macDesktopRoot(p.Local))
 	if e != nil || !st.packageReady() {
-		t.Fatalf("official package %s: %v", macDesktopVersion, e)
+		t.Fatalf("official package %s (stage %s): %v", macDesktopVersion, st.Issue, e)
 	}
 	t.Logf("Official universal ZIP %s, SHA-256 and Anthropic signature verified", st.Version)
-	port, seen := localDesktopSOCKS(t, true)
+	t.Run("LocalSOCKS", func(t *testing.T) { runMacDesktopProbe(t, ctx, p, st, false) })
+	t.Run("OfficialTLS", func(t *testing.T) { runMacDesktopProbe(t, ctx, p, st, true) })
+}
+
+func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopStatus, live bool) {
+	var fwd func(net.Conn, string) bool
+	if live {
+		fwd = officialDesktopTLS
+	}
+	port, seen := desktopTestSOCKS(t, true, fwd)
 	tunnel, e := newDesktopTunnel(port)
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer tunnel.Close()
 	launch := &desktopLaunchSettings{lang: "en-US", timezone: "UTC", socks: port}
-	cmd, profile, e := macDesktopCommand(p, "ci-app", st, launch, tunnel)
+	instance := "ci-offline"
+	if live {
+		instance = "ci-official"
+	}
+	cmd, profile, e := macDesktopCommand(p, instance, st, launch, tunnel)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -140,8 +238,13 @@ func TestMacDesktopOfficial(t *testing.T) {
 	}
 	checkMacDesktopNetworkPolicy(t, cmd, tunnel.listener.Addr().(*net.TCPAddr).Port)
 	t.Log("OS policy admitted the assigned loopback relay and rejected an unrelated listener")
+	var stderr desktopTestErrors
+	cmd.Stderr = &stderr
+	cmd.WaitDelay = 2 * time.Second
+	started := time.Now()
 	owner, e := startMacDesktop(ctx, cmd, profile, st.Exe)
 	if e != nil {
+		t.Logf("Launch stderr categories=%s", desktopErrorTags(stderr.buf.Bytes()))
 		t.Fatal(e)
 	}
 	done := make(chan error, 1)
@@ -169,16 +272,119 @@ func TestMacDesktopOfficial(t *testing.T) {
 	if !owner.owns() || ownsDesktopProcess(owner.pid, owner.started+1, profile, st.Exe) || ownsDesktopProcess(owner.pid, owner.started, profile2, st.Exe) {
 		t.Fatal("unexpected instance identity")
 	}
-	tunnel.start(owner.peer, func(context.Context) bool { return true })
+	var attempts, matched atomic.Int64
+	tunnel.start(func(ctx context.Context, client, relay string) bool {
+		attempts.Add(1)
+		ok := owner.peer(ctx, client, relay)
+		if ok {
+			matched.Add(1)
+		}
+		return ok
+	}, func(context.Context) bool { return true })
+	defer func() {
+		t.Logf("Client session: eligible CONNECT=%d, verified process=%d, vendor streams=%d, received bytes=%d, app visibility=%s",
+			attempts.Load(), matched.Load(), tunnel.vendor.Load(), tunnel.received.Load(), desktopWindowState(owner.pid, owner.started))
+	}()
 	select {
 	case <-seen:
 		if !owner.owns() || tunnel.vendor.Load() < 1 {
 			t.Fatal("vendor connection not scoped to launched app")
 		}
-		t.Log("Confirmed signed app, PID/profile and vendor TLS initiation through isolated local relay. Browser sign-in and live service not tested.")
+		if live {
+			for i := 0; i < 200 && tunnel.received.Load() <= 0; i++ {
+				time.Sleep(10 * time.Millisecond)
+			}
+			if !owner.owns() || tunnel.received.Load() <= 0 {
+				t.Fatal("no official TLS bytes delivered to signed app")
+			}
+			t.Logf("Signed app received %d encrypted bytes through allowed official TLS connection. Rendered sign-in page and account access unverified.", tunnel.received.Load())
+		} else {
+			t.Log("Confirmed signed app, PID/profile and TLS initiation through offline loopback relay.")
+		}
 	case e := <-done:
+		t.Logf("Launch stderr categories=%s", desktopErrorTags(stderr.buf.Bytes()))
+		logDesktopCrash(t, owner, started)
 		t.Fatalf("signed Claude exited before a vendor CONNECT: %v", e)
 	case <-time.After(50 * time.Second):
-		t.Fatal("no vendor TLS initiation on this sandbox's fake SOCKS relay")
+		t.Fatal("no verified vendor TLS exchange on this sandbox's SOCKS relay")
 	}
+}
+
+// Test-only diagnostics. Never print paths, command lines, log content or
+// crash payloads. Emit only known labels and numeric source line numbers.
+type desktopTestErrors struct{ buf bytes.Buffer }
+
+func (w *desktopTestErrors) Write(b []byte) (int, error) {
+	if left := (128 << 10) - w.buf.Len(); left > 0 {
+		_, _ = w.buf.Write(b[:min(left, len(b))])
+	}
+	return len(b), nil
+}
+
+func desktopErrorTags(data []byte) string {
+	lower := strings.ToLower(string(data))
+	var tags []string
+	for _, tag := range []string{"fatal", "check failed", "operation not permitted", "permission denied", "access denied", "read-only", "no such file", "cannot create", "could not create", "failed to create", "failed to get", "failed to initialize", "failed to launch", "sandbox_init", "sandbox_apply", "sandbox-exec", "seatbelt", "sandbox", "bootstrap", "mach_port", "mach service", "xpc", "cfpreferences", "nsuserdefaults", "nsapplication", "application support", "keychain", "user data", "user-data", "temporary directory", "tmpdir", "singleton", "profile", "lock file", "cache", "path_service", "temp_dir", "crashpad", "crash_reporter", "process_singleton", "message_pump", "browser_main", "file_path", "gpu_process", "zygote", "dyld", "libsystem", "codesign", "signature", "code signature", "tcc", "uncaught exception", "nsinternalinconsistency", "termination", "exc_breakpoint", "sigtrap", "sigabrt", "assertion", "electron", "javascript", "enoent", "eperm", "eacces", "locale", "icu", "framework", "helper", "v8", "resource bundle", "executable path", "windowserver", "spawn", "posix_spawn", "base::", "chrome::", "directory", "bad cpu", "rosetta", "launchservices", "nsbundle", "database", "library", "disabled", "invalid argument", "resource temporarily unavailable"} {
+		if strings.Contains(lower, tag) {
+			tags = append(tags, tag)
+		}
+	}
+	if len(tags) == 0 {
+		return "no recognized category"
+	}
+	return strings.Join(tags, ",")
+}
+
+func logDesktopCrash(t *testing.T, owner macDesktopIdentity, since time.Time) {
+	t.Helper()
+	home, e := os.UserHomeDir()
+	if e != nil {
+		return
+	}
+	for i := 0; i < 16; i++ {
+		files, _ := filepath.Glob(filepath.Join(home, "Library", "Logs", "DiagnosticReports", "Claude-*.ips"))
+		for _, path := range files {
+			st, e := os.Lstat(path)
+			if e != nil || !st.Mode().IsRegular() || st.Size() > 8<<20 || st.ModTime().Before(since) {
+				continue
+			}
+			b, e := os.ReadFile(path)
+			if e != nil {
+				continue
+			}
+			var header struct {
+				Bundle string `json:"bundleID"`
+			}
+			var report struct {
+				PID                         int    `json:"pid"`
+				ProcPath                    string `json:"procPath"`
+				Exception, Termination, ASI json.RawMessage
+				Threads                     []struct {
+					Triggered bool
+					Frames    []struct{ Symbol string }
+				}
+			}
+			dec := json.NewDecoder(bytes.NewReader(b))
+			if dec.Decode(&header) != nil || header.Bundle != "com.anthropic.claudefordesktop" || dec.Decode(&report) != nil ||
+				report.PID != owner.pid || report.ProcPath != owner.image {
+				continue
+			}
+			msg := append(append([]byte{}, report.Exception...), report.Termination...)
+			msg = append(msg, report.ASI...)
+			t.Logf("Verified test PID crash categories=%s", desktopErrorTags(msg))
+			for _, th := range report.Threads {
+				if !th.Triggered {
+					continue
+				}
+				var frames []string
+				for _, f := range th.Frames[:min(15, len(th.Frames))] {
+					frames = append(frames, f.Symbol)
+				}
+				t.Logf("Faulting stack categories=%s", desktopErrorTags([]byte(strings.Join(frames, " "))))
+			}
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	t.Log("No matching test PID crash report")
 }

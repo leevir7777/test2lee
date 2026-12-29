@@ -16,10 +16,11 @@ import (
 // through it, and each leaves the sandbox's status and last error in the
 // database.
 type Service struct {
-	mcpSessions  mcpRegistry
-	mountMonitor mountMonitor
-	cliChecks    sync.Map
-	cliWriting   sync.Map
+	mcpSessions   mcpRegistry
+	mountMonitor  mountMonitor
+	cliChecks     sync.Map
+	cliWriting    sync.Map
+	limaTerminals sync.Map // clientWindowID -> *limaTerminalSession, private to this workbench
 
 	launchDisabled bool // CLI and detached helpers may never start environments.
 	Paths          Paths

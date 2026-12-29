@@ -12,9 +12,13 @@ func launchVisibleTerminal(Paths, string, string, string, string, []string) erro
 	return errors.ErrUnsupported
 }
 
-func RunTerminalSession(string) error { return errors.ErrUnsupported }
-func windowsTerminalPath() string     { return "" }
-func openTerminalStore() error        { return errors.ErrUnsupported }
+func RunTerminalSession(ticket string) error { return runLimaTerminalSession(ticket) }
+func windowsTerminalPath() string            { return "" }
+func openTerminalStore() error               { return errors.ErrUnsupported }
 
-func (*Service) closeSandboxTerminals(context.Context, string) error        { return nil }
-func (*Service) verifySandboxTerminalsClosed(context.Context, string) error { return nil }
+func (s *Service) closeSandboxTerminals(ctx context.Context, id string) error {
+	return s.stopLimaTerminals(ctx, id, true)
+}
+func (s *Service) verifySandboxTerminalsClosed(ctx context.Context, id string) error {
+	return s.stopLimaTerminals(ctx, id, false)
+}

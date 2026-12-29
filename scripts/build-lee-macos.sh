@@ -42,10 +42,16 @@ tools="$root/packaging/lee-macos"
 mkdir -p "$bin" "$runtime/bin" "$runtime/share/lima"
 python3 "$tools/bundle.py" prepare "$app" "$arch" "$version" "$commit"
 python3 -B "$tools/test_chromium.py"
-python3 -B "$tools/chromium.py" "$app" "$arch"
+failed=0
 browser="$app/Contents/Helpers/Chromium.app"
-browser_sha=$(shasum -a 256 "$browser/Contents/MacOS/Chromium" | awk '{print $1}')
-[[ "$browser_sha" =~ ^[0-9a-f]{64}$ ]]
+if python3 -B "$tools/chromium.py" "$app" "$arch"; then
+  browser_sha=$(shasum -a 256 "$browser/Contents/MacOS/Chromium" | awk '{print $1}')
+  [[ "$browser_sha" =~ ^[0-9a-f]{64}$ ]]
+else
+  # Keep the independent VM diagnostics available. Never sign or ship this build.
+  failed=1
+  browser_sha=""
+fi
 plutil -lint "$app/Contents/Info.plist"
 iconutil -c icns "$stage/LeeSandbox.iconset" -o "$res/LeeSandbox.icns"
 
@@ -56,7 +62,10 @@ flags="$flags -X $module/internal/sbx.bundledChromiumSHA256=$browser_sha"
 # Exercise the production launcher at its real relative bundle path. Keep
 # this binary out of the signed bundle and out of both final archives.
 go test -mod=readonly -c -ldflags "$flags" -o "$bin/lee-browser.test" ./internal/sbx
-LEE_TEST_BUNDLED_BROWSER=1 "$bin/lee-browser.test" -test.v -test.timeout=120s -test.run '^TestMacBundledBrowser'
+if [[ "$failed" == 0 ]]; then
+  LEE_TEST_BUNDLED_BROWSER=1 "$bin/lee-browser.test" -test.v -test.timeout=120s -test.run '^TestMacBundledBrowser' | tee "$stage/browser-check.log" || failed=1
+  grep -q '^--- PASS: TestMacBundledBrowserLaunch ' "$stage/browser-check.log" || failed=1
+fi
 go build -trimpath -mod=readonly -ldflags "$flags" -o "$bin/LeeSandbox" ./cmd/leesandbox
 go build -trimpath -mod=readonly -ldflags "$flags" -o "$bin/sandbox" ./cmd/sbx
 lima_module=github.com/lima-vm/lima/v2
@@ -88,6 +97,7 @@ if [[ "${LEE_TEST_MAC_GUEST:-0}" == 1 ]]; then
   "$bin/lee-browser.test" -test.v -test.timeout=27m -test.run '^TestMacLimaInstalledRuntime$' | tee "$stage/lima-check.log"
   grep -q '^--- PASS: TestMacLimaInstalledRuntime ' "$stage/lima-check.log"
 fi
+[[ "$failed" == 0 ]] || { echo 'Browser verification failed. No package produced.' >&2; exit 1; }
 rm -f -- "$bin/lee-browser.test"
 python3 "$tools/bundle.py" record "$app" "$arch" "$version" "$commit"
 "${sign[@]}" "$app"

@@ -1,5 +1,7 @@
 """No network or host browser required for Chromium layout and trust checks."""
 import plistlib
+import shutil
+import subprocess
 from pathlib import Path
 import tempfile
 import unittest
@@ -48,6 +50,37 @@ class ChromiumTest(unittest.TestCase):
             plist.write_bytes(plistlib.dumps({**info, key: "other"}))
             with self.assertRaisesRegex(ValueError, "identity or version"):
                 chromium.check_bundle(app, "amd64")
+
+    def test_clean_import_verifies_destination(self):
+        for arch in chromium.RELEASE:
+            source = self.fixture()
+            dest = source.parent / "Helpers/Chromium.app"
+            def command(args, check):
+                self.assertTrue(check)
+                if args[0] == "/usr/bin/ditto":
+                    self.assertEqual(args[1:], ["--norsrc", "--qtn", str(source), str(dest)])
+                    shutil.copytree(source, dest)
+                elif args[0] == "/usr/bin/codesign":
+                    self.assertEqual(args[-1], str(dest))
+                    self.assertIn("--verify", args)
+                    self.assertIn("--strict", args)
+            with patch("chromium.subprocess.run", side_effect=command) as run:
+                self.assertEqual(chromium.import_bundle(source, dest, arch), dest / "Contents/MacOS/Chromium")
+                steps = [c.args[0] for c in run.call_args_list]
+                self.assertEqual(sum("-verify_arch" in c for c in steps), 4)
+                self.assertTrue(any("--deep" in c for c in steps))
+                self.assertTrue(any("-R" in c and chromium.TEAM_ID in c[-2] for c in steps))
+
+    def test_invalid_nested_signature_rejected(self):
+        source = self.fixture()
+        dest = source.parent / "Helpers/Chromium.app"
+        def command(args, check):
+            if args[0] == "/usr/bin/ditto":
+                shutil.copytree(source, dest)
+            if "--deep" in args:
+                raise subprocess.CalledProcessError(1, args)
+        with patch("chromium.subprocess.run", side_effect=command), self.assertRaises(subprocess.CalledProcessError):
+            chromium.import_bundle(source, dest, "amd64")
 
     def test_nested_link_escape(self):
         app = self.fixture()

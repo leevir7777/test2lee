@@ -32,7 +32,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: false
+          cache: true
       - name: Verify source and frontend
         run: |
           set -euo pipefail
@@ -56,7 +56,7 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           set -euo pipefail
-          go test -count=1 -mod=readonly -run '^Test(DesktopWebViewPrivateStore|DesktopGateControl|MCPTaskGuards|MCPTaskQuery|LocalMCPSDKInMemory|DefaultStageCleanup|Project30Interface|DetailHeader33|RelaunchNotice|Lima.*|WebKitBoundSession|BrowserPackage.*|BrowserIntegrity28EngineAmbiguity|BrowserIntegrity28Switches)$' ./internal/sbx ./cmd/leesandbox ./internal/wsl2 ./packaging/windows/sbxfiles
+          go test -count=1 -mod=readonly -run '^Test(DesktopTunnel(Boundaries|DownloadPin)|DesktopWebViewPrivateStore|DesktopGateControl|MCPTaskGuards|MCPTaskQuery|LocalMCPSDKInMemory|DefaultStageCleanup|Project30Interface|DetailHeader33|RelaunchNotice|Lima.*|WebKitBoundSession|BrowserPackage.*|BrowserIntegrity28EngineAmbiguity|BrowserIntegrity28Switches)$' ./internal/sbx ./cmd/leesandbox ./internal/wsl2 ./packaging/windows/sbxfiles
           LEE_SKIP_NSIS=1 bash scripts/build-sbx.sh
           pwsh -NoLogo -NoProfile -NonInteractive -File scripts/package-lee-windows.ps1
       - name: Native macOS build and smoke test
@@ -68,7 +68,6 @@ jobs:
           set -euo pipefail
           test "macos-$(go env GOARCH)" = "${{ matrix.platform }}"
           python3 -B packaging/lee-macos/test_bundle.py
-          go test -mod=readonly -count=1 -run '^Test(WebKitBoundSession|DesktopWebViewPrivateStore|Lima.*|MacArchiveAndLogKeyIsolation)$' ./internal/sbx ./cmd/leesandbox ./internal/wsl2
           vz="$(xcrun swift -e 'import Virtualization; print(VZVirtualMachine.isSupported ? "1" : "0")')"
           case "$vz" in
             1) echo "VZ is available. The guest will be exercised." ;;
@@ -77,11 +76,16 @@ jobs:
             *) exit 1 ;;
           esac
           LEE_TEST_VZ="$vz" bash scripts/build-lee-macos.sh
+      - name: Native macOS service, terminal and sandbox checks
+        if: ${{ !cancelled() && runner.os == 'macOS' && env.LEE_VERSION != '' }}
+        run: |
+          set -euo pipefail
+          go test -v -mod=readonly -count=1 -run '^Test(WebKitBoundSession|DesktopWebViewPrivateStore|Lima.*|MacArchiveAndLogKeyIsolation)$' ./internal/sbx ./cmd/leesandbox ./internal/wsl2
       - name: Official Claude Desktop installation and isolated launch
         if: ${{ !cancelled() && runner.os == 'macOS' && env.LEE_VERSION != '' }}
         run: |
           set -euo pipefail
-          LEE_TEST_MAC_DESKTOP=1 go test -mod=readonly -count=1 -timeout 12m -v -run '^Test(MacDesktopOfficial|MacDesktopIdentityBoundaries|DesktopTunnelBoundaries)$' ./internal/sbx | tee "$RUNNER_TEMP/lee-desktop-test.log"
+          LEE_TEST_MAC_DESKTOP=1 go test -mod=readonly -count=1 -timeout 12m -v -run '^Test(MacDesktopOfficial(Login)?|MacDesktopIdentityBoundaries|DesktopTunnel(Boundaries|DownloadPin))$' ./internal/sbx | tee "$RUNNER_TEMP/lee-desktop-test.log"
           grep -q '^--- PASS: TestMacDesktopOfficial ' "$RUNNER_TEMP/lee-desktop-test.log"
       - name: Verify both formats and hashes
         run: |

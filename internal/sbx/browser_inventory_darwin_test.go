@@ -150,6 +150,7 @@ func TestMacBundledBrowserLaunch(t *testing.T) {
 			blank = blank || tab.URL == "about:blank"
 		}
 		if loaded && blank {
+			checkMacBrowserWindows(t, p, sb, ports, app.control)
 			t.Logf("Verified bundled Chromium %s, enforced profile, private pipe, local SOCKS navigation and two windows", e.Version)
 			return
 		}

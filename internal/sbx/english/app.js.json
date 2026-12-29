@@ -1,4 +1,5 @@
 {
+  "当前 Mac 环境不提供 Apple 虚拟化，无法启动 Linux 虚拟机。": "Apple virtualization is unavailable on this Mac. The Linux VM cannot start.",
   "关闭浏览器、桌面版、终端和虚拟机，保留文件": "Close browsers, Claude Desktop, terminals and the VM. Keep files.",
   "正在停止浏览器、桌面版、终端和虚拟机…": "Stopping browsers, Claude Desktop, terminals and VMs…",
   "内置浏览器和 Claude 桌面版": "Bundled browser and Claude Desktop",

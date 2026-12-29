@@ -309,7 +309,9 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 				return
 			case <-ticker.C:
 				if !current(tunnel.ctx) {
-					_ = tunnel.Close()
+					// Drop active streams immediately. Keep the port reserved
+					// until this client exits so a second process cannot reuse it.
+					tunnel.cancel()
 					return
 				}
 			}
@@ -320,9 +322,13 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 		return nil, errors.New(s.restartMessage("Claude Desktop 已在启动期间退出。", "Claude Desktop exited during startup."))
 	case <-time.After(1800 * time.Millisecond):
 	case <-ctx.Done():
+		tunnel.cancel()
+		_ = s.closeMacDesktop(context.Background(), id, nil, workbenchExitProgress{})
 		return nil, ctx.Err()
 	}
 	if !current(ctx) || tunnel.ctx.Err() != nil {
+		tunnel.cancel()
+		_ = s.closeMacDesktop(context.Background(), id, nil, workbenchExitProgress{})
 		return nil, s.desktopRouteError(errDesktopRouteChanged)
 	}
 	if log != nil {

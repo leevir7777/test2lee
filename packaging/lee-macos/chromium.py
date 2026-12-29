@@ -29,7 +29,7 @@ LICENSES = (
 )
 
 
-def check_bundle(browser, arch):
+def check_layout(browser, arch):
     if browser.name != "Chromium.app" or browser.is_symlink() or not browser.is_dir():
         raise ValueError("Unexpected Chromium bundle")
     root = browser.resolve(strict=True)
@@ -49,9 +49,26 @@ def check_bundle(browser, arch):
     framework = browser / "Contents/Frameworks/Chromium Framework.framework/Chromium Framework"
     for binary in (exe, framework):
         subprocess.run(["/usr/bin/lipo", str(binary), "-verify_arch", RELEASE[arch][0]], check=True)
+    return exe
+
+
+def check_bundle(browser, arch):
+    exe = check_layout(browser, arch)
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(browser)], check=True)
     requirement = f'identifier "{BUNDLE_ID}" and anchor apple generic and certificate leaf[subject.OU] = "{TEAM_ID}"'
     subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "-R", requirement, str(browser)], check=True)
+    return exe
+
+
+def import_bundle(source, browser, arch):
+    # The pinned, read-only DMG carries Finder metadata on some nested tools.
+    # Copy file contents and symlinks, preserving quarantine explicitly. Only
+    # the final app is eligible for use, after deep strict + publisher checks.
+    original = check_layout(source, arch)
+    subprocess.run(["/usr/bin/ditto", "--norsrc", "--qtn", str(source), str(browser)], check=True)
+    exe = check_bundle(browser, arch)
+    if sha(exe) != sha(original):
+        raise ValueError("Chromium executable changed during import")
     return exe
 
 
@@ -73,11 +90,9 @@ def install(app, arch):
                         str(mount), str(image)], check=True)
         try:
             source = mount / "Chromium.app"
-            check_bundle(source, arch)
-            subprocess.run(["/usr/bin/ditto", str(source), str(browser)], check=True)
+            exe = import_bundle(source, browser, arch)
         finally:
             subprocess.run(["/usr/bin/hdiutil", "detach", str(mount)], check=True)
-    exe = check_bundle(browser, arch)
     notice = app / "Contents/Resources/licenses/Chromium"
     notice.mkdir(parents=True)
     sources = []

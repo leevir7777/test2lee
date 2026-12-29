@@ -13,15 +13,8 @@ import (
 	"time"
 )
 
-// Universal ZIP from Anthropic, pinned independently of the Windows MSIX.
-// Recheck the archive digest and the publisher on each version change.
 const (
-	macDesktopVersion     = "20.3155.1"
-	macDesktopArchive     = "Claude-36341367c8cb1f07dc05a61b28902830e86018f4.zip"
-	macDesktopURL         = "https://downloads.claude.ai/releases/darwin/universal/" + macDesktopVersion + "/" + macDesktopArchive
-	macDesktopDigest      = "0b9b6cd05c500d56c5bb2ac48a2fdbd3e13206d7e8577eb3d49cef2da717bea4"
-	macDesktopMaxZip      = 900 << 20
-	macDesktopRequirement = `identifier "com.anthropic.claudefordesktop" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "Q6L2SF6YDW"`
+	macDesktopRequirement = `identifier "com.anthropic.claudefordesktop" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and certificate leaf[subject.OU] = "Q6L2SF6YDW"`
 )
 
 func macDesktopRoot(local string) string {
@@ -65,8 +58,12 @@ func auditMacDesktop(parent context.Context, root string) DesktopStatus {
 	}
 	// The publisher requirement applies only to the outer app. Nested code
 	// has separate identifiers and is verified recursively by the first pass.
-	if exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "--deep", "--strict", app).Run() != nil ||
-		exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "-R="+macDesktopRequirement, app).Run() != nil {
+	st.Issue = "signature_invalid"
+	if exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "--deep", "--strict", app).Run() != nil {
+		return st
+	}
+	st.Issue = "publisher_mismatch"
+	if exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "-R="+macDesktopRequirement, app).Run() != nil {
 		return st
 	}
 	st.SignatureValid = true
@@ -84,48 +81,15 @@ func auditMacDesktop(parent context.Context, root string) DesktopStatus {
 }
 
 func verifyMacDesktopArchive(ctx context.Context, path string) error {
-	st, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > macDesktopMaxZip {
-		return errReleaseDigest
-	}
-	return (releaseAsset{digest: macDesktopDigest, size: st.Size()}).verify(ctx, path)
-}
-
-type boundedMacDownload struct{ http.RoundTripper }
-
-func (c boundedMacDownload) RoundTrip(req *http.Request) (*http.Response, error) {
-	r, e := c.RoundTripper.RoundTrip(req)
-	if e != nil {
-		return nil, e
-	}
-	if r.ContentLength > macDesktopMaxZip || r.ContentLength < 0 {
-		r.Body.Close()
-		return nil, errReleaseDigest
-	}
-	if r.StatusCode == http.StatusPartialContent {
-		_, _, total, ok := downloadRange(r.Header.Get("Content-Range"))
-		if !ok || total > macDesktopMaxZip {
-			r.Body.Close()
-			return nil, errReleaseDigest
-		}
-	}
-	return r, nil
+	a, _ := releaseForURL(macDesktopURL)
+	return a.verify(ctx, path)
 }
 
 func downloadMacDesktop(ctx context.Context, client *http.Client, path string, log func(string)) error {
-	c := *client
-	if c.Transport == nil {
-		c.Transport = http.DefaultTransport
-	}
-	c.Transport = boundedMacDownload{c.Transport}
-	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	if e := downloadFile(ctx, &c, macDesktopURL, path, log); e != nil {
+	if e := downloadFile(ctx, client, macDesktopURL, path, log); e != nil {
 		return fmt.Errorf("下载 Claude Desktop 失败：%w", safeTransferError(e))
 	}
-	return verifyMacDesktopArchive(ctx, path)
+	return nil
 }
 
 // Extract a verified private snapshot. An offline original, the system app
@@ -139,7 +103,7 @@ func importMacDesktop(ctx context.Context, source, root string) (DesktopStatus, 
 	defer os.RemoveAll(work)
 	snapshot := filepath.Join(work, "package.zip")
 	st, e := os.Lstat(source)
-	if e != nil || !st.Mode().IsRegular() || st.Size() > macDesktopMaxZip {
+	if e != nil || !st.Mode().IsRegular() || st.Size() != macDesktopBytes {
 		return empty, errReleaseDigest
 	}
 	in, e := os.Open(source)
@@ -155,7 +119,7 @@ func importMacDesktop(ctx context.Context, source, root string) (DesktopStatus, 
 	if e != nil {
 		return empty, errDesktopCache
 	}
-	n, copyErr := io.Copy(out, &rootfsReader{ctx: ctx, r: io.LimitReader(in, macDesktopMaxZip+1)})
+	n, copyErr := io.Copy(out, &rootfsReader{ctx: ctx, r: io.LimitReader(in, macDesktopBytes+1)})
 	if out.Close() != nil || copyErr != nil || n != st.Size() {
 		return empty, errDesktopCache
 	}
@@ -168,8 +132,8 @@ func importMacDesktop(ctx context.Context, source, root string) (DesktopStatus, 
 	if exec.CommandContext(ctx, "/usr/bin/ditto", "-x", "-k", snapshot, dir).Run() != nil {
 		return empty, errors.New("无法展开 Claude Desktop 官方安装包")
 	}
-	if !auditMacDesktop(ctx, dir).packageReady() {
-		return empty, errors.New("无法验证 Claude Desktop 版本或 Anthropic 签名，已取消安装")
+	if st := auditMacDesktop(ctx, dir); !st.packageReady() {
+		return st, errors.New("无法验证 Claude Desktop 版本或 Anthropic 签名，已取消安装")
 	}
 	if e = ctx.Err(); e != nil {
 		return empty, e

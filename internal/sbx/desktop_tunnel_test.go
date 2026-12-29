@@ -3,10 +3,13 @@ package sbx
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +19,10 @@ import (
 // or stores client data. It can either echo a static test marker, or observe
 // just the first TLS record type from a native app with an empty profile.
 func localDesktopSOCKS(t *testing.T, native bool) (int, <-chan bool) {
+	return desktopTestSOCKS(t, native, nil)
+}
+
+func desktopTestSOCKS(t *testing.T, native bool, forward func(net.Conn, string) bool) (int, <-chan bool) {
 	t.Helper()
 	l, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
@@ -55,7 +62,11 @@ func localDesktopSOCKS(t *testing.T, native bool) (int, <-chan bool) {
 					return
 				}
 				_, _ = conn.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 1, 1})
-				if native {
+				if forward != nil {
+					if !forward(conn, name) {
+						return
+					}
+				} else if native {
 					if string(read(1)) != "\x16" {
 						return
 					}
@@ -73,6 +84,37 @@ func localDesktopSOCKS(t *testing.T, native bool) (int, <-chan bool) {
 		}
 	}()
 	return l.Addr().(*net.TCPAddr).Port, seen
+}
+
+type macDesktopTruncated struct{ calls int }
+
+func (tr *macDesktopTruncated) RoundTrip(req *http.Request) (*http.Response, error) {
+	tr.calls++
+	if req.URL.String() != macDesktopURL || req.Header.Get("Range") != "" {
+		return nil, errors.New("unexpected download request")
+	}
+	return &http.Response{StatusCode: 200, ContentLength: 4, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("junk"))}, nil
+}
+
+func TestDesktopTunnelDownloadPin(t *testing.T) {
+	a, ok := releaseForURL(macDesktopURL)
+	if !ok || a.size != 426227413 || a.digest != "0b9b6cd05c500d56c5bb2ac48a2fdbd3e13206d7e8577eb3d49cef2da717bea4" ||
+		!strings.HasPrefix(macDesktopURL, "https://downloads.claude.ai/releases/darwin/universal/20.3155.1/") {
+		t.Fatal("unexpected official universal package")
+	}
+	tr := &macDesktopTruncated{}
+	client := &http.Client{Transport: tr}
+	dir := t.TempDir()
+	for attempt := 1; attempt <= 2; attempt++ {
+		e := downloadFile(t.Context(), client, macDesktopURL, filepath.Join(dir, macDesktopArchive), nil)
+		if !errors.Is(e, errReleaseDigest) || tr.calls != attempt {
+			t.Fatalf("invalid content survived download %d: %v", attempt, e)
+		}
+		files, e := os.ReadDir(dir)
+		if e != nil || len(files) != 0 {
+			t.Fatal("invalid partial or validator held over to next download")
+		}
+	}
 }
 
 func TestDesktopTunnelBoundaries(t *testing.T) {

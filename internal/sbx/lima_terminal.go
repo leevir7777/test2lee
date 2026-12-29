@@ -2,7 +2,6 @@ package sbx
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -21,7 +20,7 @@ func limaTerminalScript(binary string, args, env []string) (string, error) {
 		return "", ErrInvalid
 	}
 	var b strings.Builder
-	b.WriteString("#!/bin/sh\n/usr/bin/unlink \"$0\" || exit 1\nexec /usr/bin/env -i")
+	b.WriteString("#!/bin/sh\n/bin/rm -f -- \"$0\" || exit 1\nexec /usr/bin/env -i")
 	argv := append(append(append([]string{}, env...), binary), args...)
 	for _, a := range argv {
 		if strings.ContainsAny(a, "\x00\r\n") {
@@ -61,38 +60,7 @@ func (s *Service) launchLimaTerminal(sb *Sandbox, name string, args []string) er
 	} else {
 		return ErrInvalid
 	}
-	script, e := limaTerminalScript(name, args, env)
-	if e != nil {
-		return e
-	}
-	f, e := os.CreateTemp("", "Lee-Sandbox-*.command")
-	if e != nil {
-		return e
-	}
-	path := f.Name()
-	started := false
-	defer func() {
-		if !started {
-			_ = os.Remove(path)
-		}
-	}()
-	if _, e = f.WriteString(script); e == nil {
-		e = f.Chmod(0700)
-	}
-	if closeErr := f.Close(); e == nil {
-		e = closeErr
-	}
-	if e != nil {
-		return e
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	if e = exec.CommandContext(ctx, "/usr/bin/open", "-b", "com.apple.Terminal", path).Run(); e != nil {
-		return errors.New("未能打开 macOS 终端")
-	}
-	started = true
-	time.AfterFunc(2*time.Minute, func() { _ = os.Remove(path) })
-	return nil
+	return s.openLimaTerminal(sb, name, args, env)
 }
 
 func darwinListenerPID(port int) int {
