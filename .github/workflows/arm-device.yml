@@ -12,7 +12,7 @@ jobs:
     name: ${{ github.ref_name == 'arm-device' && 'Build and verify Apple Silicon image' || 'Check Apple Silicon guest test inputs' }}
     # Keep the target fixed. A re-run uses the native build host pool.
     runs-on: ${{ github.run_attempt == 1 && 'macos-26-intel' || 'macos-26' }}
-    timeout-minutes: 45
+    timeout-minutes: 80
     defaults:
       run:
         shell: bash
@@ -75,17 +75,14 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+      - name: Prepare a minimal ARM emulator and check its offline machine
+        timeout-minutes: 22
+        run: bash scripts/prepare-arm-guest-emulator.sh
       - name: Verify Linux ARM64 tunnel, firewall, service and SSH in an offline guest
         if: github.ref_name == 'arm-device'
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: '1'
-          HOMEBREW_NO_INSTALL_CLEANUP: '1'
-        timeout-minutes: 25
+        timeout-minutes: 34
         run: |
           set -euo pipefail
-          if ! command -v qemu-system-aarch64 >/dev/null || ! command -v qemu-img >/dev/null; then
-            brew install qemu
-          fi
           qemu-system-aarch64 --version
-          python3 -B packaging/lee-macos/arm_guest_qa.py "dist/LeeSandbox-$LEE_VERSION-macos-arm64.zip" --timeout 1100
+          python3 -B packaging/lee-macos/arm_guest_qa.py "dist/LeeSandbox-$LEE_VERSION-macos-arm64.zip" --timeout 1200
           echo "Offline QEMU ARM64 guest verified. Apple Virtualization and VirtioFS require on-device testing." >> "$GITHUB_STEP_SUMMARY"
