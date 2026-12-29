@@ -887,8 +887,8 @@ def qemu_command(binary):
     # All mutable files are fixed, relative names under a newly-created directory.
     return [str(binary), "-machine", "virt", "-accel", "tcg", "-cpu", "max",
             "-m", "2048", "-smp", "2", "-nodefaults", "-no-user-config",
-            "-display", "none", "-serial", "null", "-monitor", "none",
-            "-chardev", "stdio,id=report,signal=off", "-device", "virtio-serial-pci",
+            "-display", "none", "-serial", "stdio", "-monitor", "none",
+            "-chardev", "file,id=report,path=progress.bin,append=on", "-device", "virtio-serial-pci",
             "-device", "virtserialport,chardev=report,name=org.lee.qa",
             "-nic", "none", "-device", "virtio-rng-pci",
             "-drive", "if=pflash,format=raw,unit=0,readonly=on,file=code.fd",
@@ -920,24 +920,48 @@ class Progress:
         return False
 
 
+class BootMarkers:
+    # Report only these fixed names. Never print guest console data.
+    def __init__(self):
+        self.pending = b""
+        self.seen = set()
+
+    def feed(self, chunk):
+        self.pending += chunk
+        for marker in (b"UEFI firmware", b"Linux version ", b"Ubuntu 24.04",
+                       b"cloud-init", b"Cloud-init", b"Kernel panic", b"No bootable"):
+            if marker not in self.seen and marker in self.pending:
+                self.seen.add(marker)
+                print("Guest boot marker: " + marker.decode("ascii").strip(), flush=True)
+        self.pending = self.pending[-32:]
+
+
 def boot(work, binary, token, timeout):
     reader = Progress(token)
     end = time.monotonic() + timeout
     # Avoid inheriting credentials, host SSH agents or QEMU configuration.
     env = {"HOME": str(work), "TMPDIR": str(work), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
     print("Booting private arm64 TCG guest without a network adapter", flush=True)
-    with subprocess.Popen(qemu_command(binary), cwd=work, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+    # On POSIX, EOF from /dev/null closes a stdio chardev. A virtserialport
+    # connected to it can then hang on open in cloud-init. Use a write-only
+    # file backend for test results, never the console or a network socket.
+    write_new(work / "progress.bin", b"")
+    markers = BootMarkers()
+    with (work / "progress.bin").open("rb", buffering=0) as report, subprocess.Popen(
+            qemu_command(binary), cwd=work, env=env, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
         try:
             with selectors.DefaultSelector() as selector:
                 selector.register(proc.stdout, selectors.EVENT_READ)
                 while time.monotonic() < end:
-                    if not selector.select(1):
-                        continue
-                    chunk = os.read(proc.stdout.fileno(), 65536)
-                    require(chunk, "QEMU exited before " + STAGES[reader.index])
-                    if reader.feed(chunk):
+                    data = report.read(65536)
+                    require(report.tell() <= 65536, "Unexpected guest progress size")
+                    if data and reader.feed(data):
                         return
+                    if selector.select(0.5):
+                        chunk = os.read(proc.stdout.fileno(), 65536)
+                        require(chunk, "QEMU exited before " + STAGES[reader.index])
+                        markers.feed(chunk)
             raise TimeoutError("QEMU timed out before " + STAGES[reader.index])
         finally:
             if proc.poll() is None:

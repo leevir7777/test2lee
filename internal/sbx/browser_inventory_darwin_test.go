@@ -285,6 +285,10 @@ func checkMacBundledLaunch(t *testing.T, visible bool, scale float64, waitForFir
 		t.Fatal("browser did not reach the selected SOCKS endpoint")
 	}
 	if waitForFirst {
+		if err := confirmArmBrowserWindow(t.Context(), app.control); err != nil {
+			logMacScreenDiagnostics(t, req)
+			t.Fatal(err)
+		}
 		requireBrowserScreens(t, req, 1)
 	}
 	r34must(t, req.openBlankWindow(t.Context()))

@@ -1219,6 +1219,14 @@ func (s *Service) openBrowserWithUpdateLocked(ctx context.Context, id string, lo
 		return ports, err
 	}
 	go func() { _ = browser.cmd.Wait(); browser.control.session.close() }()
+	if limaARMGuest {
+		// Keep the existing launch lock until WindowServer has actually
+		// presented this PID. A second click must not race first paint.
+		// A timeout leaves the verified browser managed and recoverable.
+		if err := confirmArmBrowserWindow(ctx, browser.control); err != nil {
+			return ports, err
+		}
+	}
 	if log != nil {
 		log("浏览器已打开")
 	}

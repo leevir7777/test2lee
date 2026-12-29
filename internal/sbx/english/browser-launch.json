@@ -1,4 +1,5 @@
 {
+  "未确认浏览器窗口已显示，已保留会话。请在「窗口与会话」中唤醒浏览器": "The browser session is still open, but no window was visible. Use Windows and Sessions to bring it forward.",
   "无法确认浏览器资料目录是否已释放，请检查进程状态和权限后重试": "Could not verify that the profile is free. Check processes and permissions before trying again.",
   "此沙箱的浏览器资料仍被占用，请保存工作并关闭对应窗口后重试": "This browser profile is still in use. Save your work and close the corresponding windows before retrying.",
   "浏览器已打开": "Browser opened",

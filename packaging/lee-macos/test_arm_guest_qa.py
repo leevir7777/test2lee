@@ -173,10 +173,10 @@ class ArmGuestQA(unittest.TestCase):
     def test_no_host_access(self):
         cmd = qa.qemu_command("qemu-system-aarch64")
         for key, value in (("-accel", "tcg"), ("-cpu", "max"), ("-nic", "none"),
-                           ("-monitor", "none"), ("-serial", "null"), ("-smp", "2"), ("-m", "2048")):
+                           ("-monitor", "none"), ("-serial", "stdio"), ("-smp", "2"), ("-m", "2048")):
             self.assertEqual(cmd[cmd.index(key) + 1], value)
         self.assertEqual([cmd[i+1] for i,s in enumerate(cmd) if s == "-chardev"],
-                         ["stdio,id=report,signal=off"])
+                         ["file,id=report,path=progress.bin,append=on"])
         self.assertIn("virtserialport,chardev=report,name=org.lee.qa", cmd)
         line = " ".join(cmd)
         for forbidden in ("hostfwd", "guestfwd", "-netdev", "-virtfs", "-fsdev", "-no-reboot",
@@ -315,6 +315,23 @@ class ArmGuestQA(unittest.TestCase):
         for text in ("old != current", "attempts() > 0", 'script(spec["boot_guard"])',
                      'new_config("fixture-reboot")', 'connect(local)', 'socket.EAI_AGAIN'):
             self.assertIn(text, qa.GUEST)
+
+    def test_boot_output_is_never_a_result(self):
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            markers = qa.BootMarkers()
+            markers.feed(b"user-private Ubuntu 2")
+            markers.feed(b"4.04\nLEEARM_" + TOKEN.encode() + b"_complete!\n")
+            markers.feed(b"untrusted Ubuntu 24.04 details")
+        self.assertEqual(log.getvalue().strip(), "Guest boot marker: Ubuntu 24.04")
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "progress.bin").write_bytes(b"old")
+            with mock.patch.object(qa.subprocess, "Popen") as popen:
+                with self.assertRaises(FileExistsError), contextlib.redirect_stdout(io.StringIO()):
+                    qa.boot(work, "qemu", TOKEN, 10)
+                popen.assert_not_called()
+            self.assertEqual((work / "progress.bin").read_bytes(), b"old")
 
     def test_serial_requires_all_stages_in_order(self):
         prefix = ("LEEARM_" + TOKEN + "_").encode()
