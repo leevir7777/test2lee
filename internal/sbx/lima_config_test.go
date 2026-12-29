@@ -14,6 +14,27 @@ import (
 	"github.com/lima-vm/lima/v2/pkg/limayaml"
 )
 
+func TestLimaCancelledStartupLeavesNoWork(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	r := &Runtime{guestContextFn: func(context.Context, *Sandbox, string, string) (string, error) {
+		t.Fatal("guest command ran after cancellation")
+		return "", nil
+	}}
+	sb := &Sandbox{}
+	_, hostErr := r.hostKeyContext(ctx, sb)
+	for name, err := range map[string]error{
+		"host key": hostErr,
+		"login":    r.setupLoginContext(ctx, sb, 0),
+		"locale":   r.applyLocaleTimezoneContext(ctx, sb),
+		"agent":    r.installGuestAgentContext(ctx, sb),
+	} {
+		if !errors.Is(err, context.Canceled) {
+			t.Errorf("%s ignored cancellation: %v", name, err)
+		}
+	}
+}
+
 func TestLimaProvisionStageOrdering(t *testing.T) {
 	for _, tc := range []struct {
 		name, missing, reply, failStage string
@@ -23,6 +44,7 @@ func TestLimaProvisionStageOrdering(t *testing.T) {
 		{"not-tracked", "", "untracked", "回包方向", false, false},
 		{"missing-tools", "missing=nft\nmissing=jq", "", "nft, jq", false, false},
 		{"no-status", "", "unknown", "回包方向", false, false},
+		{"no-hostname", "", "reply", "本机名映射", false, false},
 		{"account-error", "", "reply", "初始化登录凭据", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -38,6 +60,11 @@ func TestLimaProvisionStageOrdering(t *testing.T) {
 				switch {
 				case strings.Contains(script, limaCheckImage):
 					return tc.missing, nil
+				case strings.Contains(script, limaLocalHostname):
+					if tc.name == "no-hostname" {
+						return "", nil
+					}
+					return "present", nil
 				case strings.Contains(script, limaTrackControl):
 					observing = true
 				case strings.Contains(script, limaCheckControl):

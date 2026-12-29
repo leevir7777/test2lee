@@ -12,11 +12,72 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/leevir7777/Lee-sandbox/internal/wsl2"
 )
+
+// Report live progress without echoing command output, launch scripts or credentials.
+type macGuestProgress struct{ t *testing.T }
+
+func (p macGuestProgress) Write(b []byte) (int, error) {
+	switch phase := strings.TrimSpace(string(b)); phase {
+	case "正在准备 Ubuntu 24.04 虚拟机…", "正在启动 Ubuntu 虚拟机…",
+		"Ubuntu · 检查虚拟机本机名", "Ubuntu · 已补充虚拟机本机名映射",
+		"Ubuntu · 暂停登录", "Ubuntu · 启用管理连接计数", "Ubuntu · 清理管理连接计数",
+		"Ubuntu · 核实管理通道", "Ubuntu · 核实 SSH 回包方向", "Ubuntu · 激活启动防火墙",
+		"Ubuntu · 重建首次启动的管理连接", "Ubuntu · 检查预装组件", "Ubuntu · 安装启动防火墙",
+		"Ubuntu · 准备工作账户", "Ubuntu · 初始化登录凭据":
+		p.t.Log(phase)
+	}
+	return len(b), nil
+}
+
+// Only print names from this list. A guest diagnostic must never include
+// arbitrary login output, the guest configuration, or any credential.
+func macGuestStageReport(t *testing.T, parent context.Context, r *Runtime, sb *Sandbox) {
+	ctx, stop := context.WithTimeout(parent, 24*time.Second)
+	defer stop()
+	before := time.Now()
+	output, err := r.RootExecContext(ctx, sb, `set -eu
+echo entered
+systemctl is-active --quiet lee-sandbox-guestd.service && echo active
+test -s /var/lib/lee-sandbox/guest-runtime/state.json && echo heartbeat
+getent -s files hosts "$(hostname)" >/dev/null && echo localmap
+timeout 2 getent ahostsv4 "$(hostname)" >/dev/null && echo resolved
+timeout 3 sudo -n /usr/bin/true >/dev/null && echo sudo
+nft list chain inet lee_sandbox output | grep -Fq 'policy drop' && echo filtered
+echo finished`)
+	t.Logf("Management command completed=%t in %s", err == nil, time.Since(before).Round(time.Millisecond))
+	for _, stage := range []string{"entered", "active", "heartbeat", "localmap", "resolved", "sudo", "filtered", "finished"} {
+		if strings.Contains("\n"+output+"\n", "\n"+stage+"\n") {
+			t.Log("Guest confirmed", stage)
+		}
+	}
+}
+
+// Start with a clean environment. Only the guest's normal login hooks may
+// supply authentication, and only a pinned host endpoint may receive it.
+func macWorkspaceProbe(port int, body string) string {
+	return fmt.Sprintf(`set -eu
+runuser -u workspace -- env -i HOME=/workspace PATH=/usr/local/bin:/usr/bin:/bin /bin/bash -ls <<'LEE_LOGIN_PROBE'
+set -eu
+test -s /workspace/.claude/settings.json
+test -r /etc/lee-sandbox/proxy.env
+test -n "$LEE_PROXY_USERNAME"
+test -n "$LEE_PROXY_PASSWORD"
+endpoint=%s:%d
+test "$LEE_PROXY_HOST:$LEE_PROXY_PORT" = "$endpoint"
+case "$http_proxy" in http://*:*@"$endpoint") ;; *) exit 1 ;; esac
+test "$http_proxy" = "$HTTP_PROXY"
+test "$http_proxy" = "$https_proxy"
+test "$http_proxy" = "$HTTPS_PROXY"
+%s
+LEE_LOGIN_PROBE
+`, limaGateway, port, body)
+}
 
 // Run from the staged bundle so this exercises the packaged manager, its
 // entitlements and template parser. Never use the runner's personal Lima home.
@@ -45,6 +106,7 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 	sb := NewSandbox("mac-runtime")
 	sb.Timezone = "UTC"
 	sb.Locale = "en_US.UTF-8"
+	sb.SetClaudeConfig(NewClaudeConfig())
 	if err = s.Store.CreateSandbox(sb); err != nil {
 		t.Fatal(err)
 	}
@@ -105,16 +167,28 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 		}
 		cfg := NewGuestConfig(sb, ports, limaGateway)
 		auth := "Basic " + base64.StdEncoding.EncodeToString([]byte(cfg.ProxyUsername+":"+cfg.ProxyPassword))
+		var accepted, anonymous, invalid atomic.Int32
 		server := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("Proxy-Authorization") != auth {
+			// The readiness check also sends an anonymous CONNECT. Count
+			// only explicit, absolute-form test requests from the login shell.
+			probe := r.Method == "GET" && r.URL.String() == "http://lee.invalid/probe" && r.Host == "lee.invalid"
+			if header := r.Header.Get("Proxy-Authorization"); header != auth {
+				if probe {
+					if header == "" {
+						anonymous.Add(1)
+					} else {
+						invalid.Add(1)
+					}
+				}
 				w.Header().Set("Proxy-Authenticate", "Basic realm=\"test\"")
 				w.WriteHeader(407)
 				return
 			}
-			if r.Method != "GET" || r.Host != "lee.invalid" || r.URL.Path != "/probe" {
+			if !probe {
 				w.WriteHeader(403)
 				return
 			}
+			accepted.Add(1)
 			io.WriteString(w, "lee-guest-ok")
 		})}
 		go server.Serve(l)
@@ -123,7 +197,8 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 		t.Log("Creating isolated Ubuntu instance with the staged VZ driver")
 		createCtx, cancelCreate := context.WithTimeout(ctx, 6*time.Minute)
 		defer cancelCreate()
-		if err := r.createLima(createCtx, sb, ports, io.Discard); err != nil {
+		progress := macGuestProgress{t}
+		if err := r.createLima(createCtx, sb, ports, progress); err != nil {
 			t.Fatal(err)
 		}
 		defer func() {
@@ -139,12 +214,13 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 			t.Logf("Starting VZ instance for boot %d", i)
 			bootCtx, cancelBoot := context.WithTimeout(ctx, 7*time.Minute)
 			defer cancelBoot()
-			if err := r.startLima(bootCtx, sb, io.Discard, &startAttempt{}, func(c context.Context, b *Sandbox) error {
+			if err := r.startLima(bootCtx, sb, progress, &startAttempt{}, func(c context.Context, b *Sandbox) error {
 				t.Log("Bootstrapped Ubuntu. Installing the guest service")
 				if err := s.prepareSSHLogin(c, b); err != nil {
 					return err
 				}
 				err := r.ensureGuestAgentContext(c, b)
+				macGuestStageReport(t, c, r, b)
 				if err == nil {
 					t.Log("Guest service started")
 				}
@@ -152,7 +228,7 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			hostKey, err := r.HostKey(sb)
+			hostKey, err := r.hostKeyContext(bootCtx, sb)
 			if err != nil || strings.TrimSpace(hostKey) == "" {
 				t.Fatal("no verified login service host key", err)
 			}
@@ -160,8 +236,23 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := r.ApplyLocaleTimezone(sb); err != nil {
+			if err := r.applyLocaleTimezoneContext(bootCtx, sb); err != nil {
 				t.Fatal("applying guest locale", err)
+			}
+			t.Log("Installing Claude settings and the authenticated guest proxy profile")
+			if err := r.InstallClaudeSettings(sb); err != nil {
+				t.Fatal("installing guest Claude settings failed")
+			}
+			host, err := r.GuestHostAddressContext(bootCtx, sb)
+			if err != nil || host != limaGateway {
+				t.Fatal("guest host probe did not resolve the pinned Lima gateway")
+			}
+			proxy, err := s.guestProxySpecForHost(sb, s.kernel(sb), host)
+			if err != nil || proxy.Port != ports.VMSocks || proxy.Username != cfg.ProxyUsername || proxy.Password != cfg.ProxyPassword || proxy.Username == "" || proxy.Password == "" {
+				t.Fatal("guest proxy profile differs from the bound endpoint")
+			}
+			if err := s.installGuestProxyEnv(bootCtx, sb, proxy); err != nil {
+				t.Fatal("installing guest proxy profile failed")
 			}
 			sshCtx, closeSSH := context.WithTimeout(ctx, 15*time.Second)
 			loginTest := exec.CommandContext(sshCtx, "/usr/bin/ssh", "-F", login.Config, "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
@@ -173,15 +264,28 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 				t.Fatal("SSH alias with pinned host key and managed workspace key failed", sshErr)
 			}
 			check := `set -eu
-systemctl is-active --quiet lee-sandbox-guestd.service lee-login.service
+systemctl is-active --quiet lee-sandbox-guestd.service
+systemctl is-active --quiet lee-login.service
+test "$(stat -c '%U:%G:%a' /etc/lee-sandbox/proxy.env)" = root:workspace:640
 runuser -u workspace -- bash -euc '
 test "$(cat /workspace/ro/source)" = source
 ! touch /workspace/ro/denied 2>/dev/null || exit 1
 printf "ready" >/workspace/rw/result
 '
-` + "test \"$(runuser -u workspace -- curl -q -fsS --max-time 8 --noproxy '' --proxy " + shQuote(fmt.Sprintf("http://%s:%d", limaGateway, ports.VMSocks)) + " --proxy-user " + shQuote(cfg.ProxyUsername+":"+cfg.ProxyPassword) + " http://lee.invalid/probe)\" = lee-guest-ok\n"
-			if _, err := r.RootExecContext(ctx, sb, check); err != nil {
-				t.Fatal("guest service, directory or proxy assertion failed")
+`
+			if _, err := r.RootExecContext(bootCtx, sb, check); err != nil {
+				t.Fatal("guest service, credential file permissions or directory assertion failed")
+			}
+			t.Log("Checking workspace proxy authentication, anonymous and wrong-password cases")
+			loginProbe := macWorkspaceProbe(ports.VMSocks, `
+url=http://lee.invalid/probe
+test "$(curl -q -fsS --max-time 8 --noproxy '' "$url")" = lee-guest-ok
+for denied in "http://$endpoint" "http://fixture:wrong@$endpoint"; do
+  code=$(http_proxy="$denied" curl -q -s --max-time 8 --noproxy '' -o /dev/null -w '%{http_code}' "$url")
+  test "$code" = 407
+done`)
+			if _, err := r.RootExecContext(bootCtx, sb, loginProbe); err != nil || accepted.Load() != int32(i) || anonymous.Load() != int32(i) || invalid.Load() != int32(i) {
+				t.Fatalf("workspace proxy authentication failed at boot %d (accepted %d, anonymous %d, invalid %d)", i, accepted.Load(), anonymous.Load(), invalid.Load())
 			}
 			if data, err := os.ReadFile(filepath.Join(rw, "result")); err != nil || string(data) != "ready" {
 				t.Fatal("missing write-through")
@@ -189,6 +293,39 @@ printf "ready" >/workspace/rw/result
 			if err := os.Remove(filepath.Join(rw, "result")); err != nil {
 				t.Fatal(err)
 			}
+			if i == 2 {
+				t.Log("Disconnecting the private proxy and verifying fail-closed behaviour")
+				// Use a second, already-bound local destination. DNS failure for
+				// .invalid would not demonstrate that no direct request arrived.
+				target, err := net.Listen("tcp4", "127.0.0.1:0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				var reached atomic.Bool
+				canary := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.NotFoundHandler(), ConnState: func(_ net.Conn, state http.ConnState) {
+					if state == http.StateNew {
+						reached.Store(true)
+					}
+				}}
+				go canary.Serve(target)
+				defer canary.Close()
+				if err := server.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if err := r.checkLimaNetwork(bootCtx, sb, ports); err == nil || bootCtx.Err() != nil {
+					t.Fatal("the closed proxy should fail guest readiness")
+				}
+				// Depending on the usernet implementation, a disconnected
+				// forward may be refused, time out or reset after the TCP SYN.
+				offline := macWorkspaceProbe(ports.VMSocks, fmt.Sprintf(`
+rc=0
+curl -q -s --max-time 5 --noproxy '' -o /dev/null http://%s:%d/probe || rc=$?
+case "$rc" in 7|28|52|56) ;; *) exit 1 ;; esac`, limaGateway, target.Addr().(*net.TCPAddr).Port))
+				if _, err := r.RootExecContext(bootCtx, sb, "set -eu\nnft list chain inet lee_sandbox output | grep -q 'policy drop'\n"+offline); err != nil || reached.Load() {
+					t.Fatal("guest must retain the firewall and fail to connect after proxy shutdown")
+				}
+			}
+			cancelBoot()
 			if err := r.stopLima(sb); err != nil {
 				t.Fatal(err)
 			}

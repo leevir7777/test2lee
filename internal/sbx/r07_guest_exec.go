@@ -114,7 +114,9 @@ func runGuestCommand(ctx context.Context, cmd *exec.Cmd) (string, error) {
 	var buf, diagnostic bytes.Buffer
 	cmd.Stdout = &buf
 	cmd.Stderr = &diagnostic
-	cmd.WaitDelay = guestExecKillWait
+	if cmd.WaitDelay <= 0 || cmd.WaitDelay > guestExecKillWait {
+		cmd.WaitDelay = guestExecKillWait
+	}
 	err := cmd.Run()
 	if ctx.Err() != nil {
 		return "", ctx.Err()

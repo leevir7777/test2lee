@@ -1030,6 +1030,16 @@ func (r *Runtime) DeleteRuntimeEx(sb *Sandbox, removePersistent, keepHostDirs bo
 
 // HostKey returns the guest's public host key, as sshd presents it.
 func (r *Runtime) HostKey(sb *Sandbox) (string, error) {
+	return r.hostKeyContext(context.Background(), sb)
+}
+
+func (r *Runtime) hostKeyContext(ctx context.Context, sb *Sandbox) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if usesLima && r.limaService != nil {
+		return (limaBootstrap{r: r, sb: sb}).step(ctx, "读取 SSH 主机公钥", "cat /etc/ssh/ssh_host_ed25519_key.pub", 15)
+	}
 	out, err := wsl2.DistroCommand(sb.DistroName(), "cat", "/etc/ssh/ssh_host_ed25519_key.pub")
 	if err != nil {
 		return "", fmt.Errorf("sbx: read host key: %v: %s", err, strings.TrimSpace(out))

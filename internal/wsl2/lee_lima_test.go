@@ -1,15 +1,48 @@
 package wsl2
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/leevir7777/Lee-sandbox/shared/socketpath"
 )
+
+func TestLimaBoundedShellSelection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	name := "lee-sandbox-sbx-0123456789abcdef"
+	raw := []string{"-d", name, "-u", "root", "--", "bash", "-s"}
+	probe, err := limaGuestArgs(raw, false)
+	if err != nil || !shortLimaShell(ctx, probe) {
+		t.Fatal("probe is not bounded", err)
+	}
+	reconnect := []string{"shell", "--start=false", "--reconnect", "--workdir=/", "--tty=false", name, "--", "/usr/bin/true"}
+	if !shortLimaShell(ctx, reconnect) {
+		t.Fatal("reconnect is not bounded")
+	}
+	lifetime, stop := context.WithCancel(context.Background())
+	defer stop()
+	if shortLimaShell(lifetime, probe) || shortLimaShell(context.Background(), probe) {
+		t.Fatal("long-running command intercepted")
+	}
+	tty, err := limaGuestArgs(append(raw, "--tty=false"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{nil, {"list", "--json"}, {"start", "--tty=false", name}, tty,
+		{"shell", "--start=false", "--workdir=/", "--tty=false", "foreign", "--", "bash"},
+		append([]string{"create"}, probe...), reconnect[:6]} {
+		if shortLimaShell(ctx, args) {
+			t.Fatalf("unexpected short command %q", args)
+		}
+	}
+}
 
 func TestLimaSocketBudget(t *testing.T) {
 	// Use a synthetic, absent home to exercise the macOS byte budget even on

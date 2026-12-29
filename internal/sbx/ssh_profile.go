@@ -94,6 +94,13 @@ func ensureAccountKey(file string) (string, error) {
 }
 
 func (r *Runtime) setupLogin(sb *Sandbox, port int) error {
+	return r.setupLoginContext(context.Background(), sb, port)
+}
+
+func (r *Runtime) setupLoginContext(ctx context.Context, sb *Sandbox, port int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if !loginIdentifier.MatchString(sb.ID) || port <= 0 || port > 65535 {
 		return ErrInvalid
 	}
@@ -119,6 +126,8 @@ func (r *Runtime) setupLogin(sb *Sandbox, port int) error {
 	script := renderSSHServerSetupScript(sb, port, opt.RootLogin, opt.PasswordAuthentication, workspace, root)
 	if usesLima && r.limaService != nil {
 		script = renderLimaLogin(sb, port, workspace, root)
+		_, err := (limaBootstrap{r: r, sb: sb}).step(ctx, "配置 SSH 登录", script, 30)
+		return err
 	}
 	if out, err := r.RootExec(sb, script); err != nil {
 		return fmt.Errorf("应用本机 SSH 访问失败 %w %s", err, strings.TrimSpace(out))

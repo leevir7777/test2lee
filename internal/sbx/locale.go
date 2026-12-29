@@ -5,6 +5,7 @@ package sbx
 // the sandbox agree with the chosen country.
 
 import (
+	"context"
 	"fmt"
 	"strings"
 )
@@ -185,6 +186,13 @@ func regexpQuoteShellPattern(s string) string {
 // on every start and on every settings save. A locale generation or
 // verification failure is returned instead of being logged and ignored.
 func (r *Runtime) ApplyLocaleTimezone(sb *Sandbox) error {
+	return r.applyLocaleTimezoneContext(context.Background(), sb)
+}
+
+func (r *Runtime) applyLocaleTimezoneContext(ctx context.Context, sb *Sandbox) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if r == nil || sb == nil {
 		return nil
 	}
@@ -203,6 +211,10 @@ func (r *Runtime) ApplyLocaleTimezone(sb *Sandbox) error {
 	if loginIdentifier.MatchString(sb.ID) {
 		script += "if [ -f /etc/profile.d/lee-sandbox.sh ] && grep -Fq 'LEE_SSH_WELCOME' /etc/profile.d/lee-sandbox.sh; then\n" +
 			installSSHWelcome(sb.ID) + "fi\n"
+	}
+	if usesLima && r.limaService != nil {
+		_, err := (limaBootstrap{r: r, sb: sb}).step(ctx, "应用语言和时区", script, 90)
+		return err
 	}
 	out, err := r.RootExec(sb, script)
 	if err != nil {

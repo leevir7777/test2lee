@@ -325,10 +325,10 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	s.desktopMu.Lock()
 	session.PID, session.StartedMS = owner.pid, owner.started
 	session.cmd, session.image, session.Profile, session.relay = cmd, image, profile, tunnel
-	session.LaunchID, session.StagedPath, session.State = randomHex(16), image, DesktopStateRunning
+	session.LaunchID, session.StagedPath = randomHex(16), image
+	session.StartedAt = time.Now().UTC()
 	s.desktopMu.Unlock()
 	go func() { defer owner.releaseTemp(); s.waitDesktop(id, session, cmd, tunnel) }()
-	s.beginDesktopLaunchSample(*sb, session)
 	current := func(ctx context.Context) bool {
 		return owner.owns() && s.sameDesktopRoute(ctx, sb, ports, launch.routeKey) && s.verifyLaunchRoute(sb, ports) == nil
 	}
@@ -387,6 +387,15 @@ waitReady:
 	if !current(ctx) || tunnel.ctx.Err() != nil {
 		return startupError(s.desktopRouteError(errDesktopRouteChanged))
 	}
+	s.desktopMu.Lock()
+	if s.desktops[id] != session || session.State != DesktopStateStarting || !s.desktopProcessOwnsLocked(session) {
+		s.desktopMu.Unlock()
+		tunnel.cancel()
+		return nil, errors.New(s.restartMessage("Claude Desktop 启动已中止。", "Claude Desktop startup was interrupted."))
+	}
+	session.State = DesktopStateRunning
+	s.desktopMu.Unlock()
+	s.beginDesktopLaunchSample(*sb, session)
 	if log != nil {
 		log(launch.startMessage(s.Prefs().Language, st.Version, sb.Name, true))
 	}

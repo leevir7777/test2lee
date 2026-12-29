@@ -75,7 +75,7 @@ func (r *Runtime) startLima(ctx context.Context, sb *Sandbox, log io.Writer, a *
 	if !accessOf(sb).Enabled {
 		return nil
 	}
-	if err = r.setupLogin(sb, ports.SSH); err != nil {
+	if err = r.setupLoginContext(ctx, sb, ports.SSH); err != nil {
 		return err
 	}
 	deadline := time.Now().Add(25 * time.Second)

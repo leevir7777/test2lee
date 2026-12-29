@@ -173,6 +173,13 @@ func sourceRoot() (string, error) {
 // Sandbox records as already_present. The unit is not started here: it starts
 // once the runtime configuration exists.
 func (r *Runtime) InstallGuestAgent(sb *Sandbox) error {
+	return r.installGuestAgentContext(context.Background(), sb)
+}
+
+func (r *Runtime) installGuestAgentContext(ctx context.Context, sb *Sandbox) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	path, err := r.Paths.GuestAgent()
 	if err != nil {
 		return err
@@ -183,6 +190,10 @@ func (r *Runtime) InstallGuestAgent(sb *Sandbox) error {
 	}
 	sum := sha256.Sum256(bin)
 	script := renderGuestAgentInstall(bin, hex.EncodeToString(sum[:]))
+	if usesLima && r.limaService != nil {
+		_, err := (limaBootstrap{r: r, sb: sb}).step(ctx, "安装虚拟机服务", script, 90)
+		return err
+	}
 	if out, err := wsl2.RunAsRoot(sb.DistroName(), script); err != nil {
 		return fmt.Errorf("sbx: install guest agent: %v: %s", err, strings.TrimSpace(out))
 	}
@@ -510,17 +521,30 @@ func (r *Runtime) GuestAgentState(sb *Sandbox) (sbxguest.State, error) {
 }
 
 func (r *Runtime) guestAgentStateContext(parent context.Context, sb *Sandbox) (sbxguest.State, error) {
-	ctx, cancel := context.WithTimeout(parent, guestQueryBudget)
+	// A Lima query comprises two distinct SSH calls, both independently
+	// bounded by guestAgentRead. Give each one its own existing allowance.
+	budget := guestQueryBudget
+	if usesLima && r.limaService != nil {
+		budget *= 2
+	}
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	cfg, err := r.readGuestConfigContext(ctx, sb)
 	if err != nil {
+		if usesLima && errors.Is(err, context.DeadlineExceeded) {
+			return sbxguest.State{}, fmt.Errorf("读取虚拟机服务配置超时: %w", err)
+		}
 		return sbxguest.State{}, err
 	}
 	ports, err := r.Paths.LookupPorts(sb.ID)
 	if err != nil || ports.VMSocks != cfg.ProxyPort {
 		return sbxguest.State{}, fmt.Errorf("sbx: guest proxy port does not match current sandbox")
 	}
-	return r.liveGuestStateContext(ctx, sb, cfg)
+	state, err := r.liveGuestStateContext(ctx, sb, cfg)
+	if usesLima && errors.Is(err, context.DeadlineExceeded) {
+		return sbxguest.State{}, fmt.Errorf("读取虚拟机服务心跳超时: %w", err)
+	}
+	return state, err
 }
 
 var errGuestConfigMismatch = errors.New("sbx: guest runtime configuration does not match this sandbox or its proxy credentials")
@@ -707,7 +731,7 @@ func (r *Runtime) ensureGuestAgentContext(ctx context.Context, sb *Sandbox, peer
 	if err != nil {
 		return err
 	}
-	if err := r.InstallGuestAgent(sb); err != nil {
+	if err := r.installGuestAgentContext(ctx, sb); err != nil {
 		return err
 	}
 	if err := r.writeGuestRuntimeConfigContext(ctx, sb, NewGuestConfig(sb, ports, host, peerPorts...)); err != nil {

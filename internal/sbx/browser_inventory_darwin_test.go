@@ -104,6 +104,30 @@ func TestMacBundledBrowserLaunch(t *testing.T) {
 	if os.Getenv("LEE_TEST_BUNDLED_BROWSER") != "1" {
 		t.Skip("requires the staged macOS application")
 	}
+	t.Run("Headless", func(t *testing.T) { checkMacBundledLaunch(t, false) })
+	if os.Getenv("LEE_MAC_GUI_SMOKE") == "1" {
+		t.Run("WindowServer", func(t *testing.T) { checkMacBundledLaunch(t, true) })
+	}
+}
+
+func requireBrowserScreens(t *testing.T, req browserLocaleRequest, want int) {
+	t.Helper()
+	end := time.Now().Add(8 * time.Second)
+	for {
+		r34must(t, req.verify())
+		got := macBrowserScreens(req.PID)
+		if got == want {
+			t.Logf("WindowServer confirmed %d visible browser window(s) for the managed PID", got)
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("WindowServer reported %d managed windows, expected %d", got, want)
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+}
+
+func checkMacBundledLaunch(t *testing.T, visible bool) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	r34must(t, err)
 	p := Paths{Local: filepath.Join(root, "Lee Private")}
@@ -142,7 +166,10 @@ func TestMacBundledBrowserLaunch(t *testing.T) {
 	profile := browserProfileDir(p, sb.ID)
 	r34must(t, verifyBrowserProfileVacant(t.Context(), e.Exe, profile))
 	const url = "http://lee-check.invalid/browser"
-	flags := []string{"--headless=new", "--disable-gpu"}
+	var flags []string
+	if !visible {
+		flags = []string{"--headless=new", "--disable-gpu"}
+	}
 	for _, arg := range args {
 		if strings.HasPrefix(arg, "--") {
 			flags = append(flags, arg)
@@ -176,7 +203,13 @@ func TestMacBundledBrowserLaunch(t *testing.T) {
 			blank = blank || tab.URL == "about:blank"
 		}
 		if loaded && blank {
+			if visible {
+				requireBrowserScreens(t, req, 2)
+			}
 			checkMacBrowserWindows(t, p, sb, ports, app.control)
+			if visible {
+				requireBrowserScreens(t, req, 1)
+			}
 			t.Logf("Verified bundled Chromium %s, enforced profile, private pipe, local SOCKS navigation and two windows", e.Version)
 			return
 		}

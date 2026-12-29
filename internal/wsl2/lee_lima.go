@@ -199,7 +199,25 @@ func LimaCommand(ctx context.Context, args ...string) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
+	if shortLimaShell(ctx, args) {
+		boundLimaShell(cmd)
+	}
 	return cmd, nil
+}
+
+// Only the fixed, bounded noninteractive form used by guest probes, transfers
+// and the first-start reconnect. Never infer lifecycle from a user argument
+// after "--". A terminal, MCP relay and task runner have separate owners.
+func shortLimaShell(ctx context.Context, args []string) bool {
+	if _, ok := ctx.Deadline(); !ok || len(args) < 7 || args[0] != "shell" || args[1] != "--start=false" {
+		return false
+	}
+	opts := args[2:]
+	if opts[0] == "--reconnect" {
+		opts = opts[1:]
+	}
+	return len(opts) >= 5 && opts[0] == "--workdir=/" && opts[1] == "--tty=false" &&
+		LimaInstanceName(opts[2]) && opts[3] == "--" && opts[4] != ""
 }
 
 func limaGuestArgs(args []string, interactive bool) ([]string, error) {

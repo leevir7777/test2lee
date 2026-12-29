@@ -638,7 +638,7 @@ func (s *Service) start(ctx context.Context, sb *Sandbox, log func(string), atte
 	if err != nil {
 		return err
 	}
-	hostKey, err := s.runtime.HostKey(sb)
+	hostKey, err := s.runtime.hostKeyContext(ctx, sb)
 	if err != nil {
 		return err
 	}
@@ -649,7 +649,7 @@ func (s *Service) start(ctx context.Context, sb *Sandbox, log func(string), atte
 	// R7-P1-05：locale/timezone 必须真实生成并生效；失败时不得继续报告启动
 	// 成功（否则用户会看到 locale 已应用但实际回退 POSIX）。错误经 startLocked
 	// 的补偿与 fail 持久化到 LastError。
-	if err := s.runtime.ApplyLocaleTimezone(sb); err != nil {
+	if err := s.runtime.applyLocaleTimezoneContext(ctx, sb); err != nil {
 		log("语言/时区应用失败：" + err.Error())
 		return fmt.Errorf("语言/时区初始化失败：%w", err)
 	} else if sb.Locale != "" || sb.Timezone != "" {

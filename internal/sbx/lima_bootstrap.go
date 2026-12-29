@@ -105,6 +105,16 @@ func (b limaBootstrap) prepare(ctx context.Context, uid int) error {
 		}
 		return fmt.Errorf("Ubuntu 镜像缺少必要组件 %s，请检查镜像版本或修复虚拟机", strings.Join(failed, ", "))
 	}
+	resolution, err := b.step(ctx, "检查虚拟机本机名", limaLocalHostname, 15)
+	if err != nil {
+		return err
+	}
+	if resolution == "local" && b.log != nil {
+		fmt.Fprintln(b.log, "Ubuntu · 已补充虚拟机本机名映射")
+	}
+	if resolution != "local" && resolution != "present" {
+		return errors.New("Ubuntu 未确认本机名映射")
+	}
 	if _, err = b.step(ctx, "安装启动防火墙", limaBootGuard, 32); err != nil {
 		return err
 	}

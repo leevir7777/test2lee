@@ -33,6 +33,30 @@ done
 test -s /etc/ssl/certs/ca-certificates.crt || echo missing=ca-certificates
 `
 
+// The managed Ubuntu guest must be able to resolve its own hostname locally.
+// sudo and other login consumers must not depend on a DNS query to the
+// external proxy in order to inspect or restart the proxy itself.
+const limaLocalHostname = `set -eu
+host=$(hostname)
+case "$host" in ""|-*|*[!a-zA-Z0-9-]*|*-|localhost) exit 1;; esac
+test "${#host}" -le 63
+if getent -s files hosts "$host" >/dev/null; then
+  echo present
+  exit 0
+fi
+test "$host" = "$(cat /etc/hostname)"
+test -f /etc/hosts && test ! -L /etc/hosts
+test "$(stat -c '%u:%h' /etc/hosts)" = 0:1
+exec 9< /etc/hosts
+flock -w 2 9
+test /etc/hosts -ef /proc/self/fd/9
+if ! getent -s files hosts "$host" >/dev/null; then
+  printf '\n127.0.1.1\t%s\t# Lee Sandbox guest\n' "$host" >> /proc/self/fd/9
+fi
+getent -s files hosts "$host" >/dev/null
+echo local
+`
+
 // The SSH ControlMaster may predate conntrack. If its first tracked packet
 // travels from sshd to the host, subsequent output is marked "original" and
 // would be blocked by a reply-only policy. This counter starts tracking but
