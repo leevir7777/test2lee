@@ -34,7 +34,18 @@ func reportMacSiteFailure(t *testing.T, c *browserControl, target string) {
 		t.Log("browser ownership lost")
 		return
 	}
-	data, err := os.ReadFile(filepath.Join(filepath.Dir(c.req.Want.ProfileDir), "host-singbox.log"))
+	dir := filepath.Dir(c.req.Want.ProfileDir)
+	browser, readErr := os.ReadFile(filepath.Join(dir, "browser.log"))
+	if readErr == nil {
+		lower := strings.ToLower(string(browser))
+		t.Logf("Browser log bytes=%d", len(browser))
+		for _, marker := range []string{"network service", "network_service", "sandbox", "permission denied", "operation not permitted", "keychain", "fatal:", "crash", "proxy", "error:", "home directory"} {
+			if count := strings.Count(lower, marker); count != 0 {
+				t.Logf("Browser diagnostic %q count=%d", marker, count)
+			}
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "host-singbox.log"))
 	var inbound, outbound, dns, errors int
 	for _, line := range strings.Split(string(data), "\n") {
 		if !strings.Contains(line, "lee-check.invalid") {
@@ -54,13 +65,20 @@ func reportMacSiteFailure(t *testing.T, c *browserControl, target string) {
 		}
 	}
 	t.Logf("Document core log available=%t inbound=%d outbound=%d DNS=%d errors=%d", err == nil, inbound, outbound, dns, errors)
-	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	w := browserDocumentWatch{session: c.session}
+	const document = "http://lee-check.invalid/browser"
+	w := browserDocumentWatch{session: c.session, targets: []string{document}}
 	w.ids[0] = target
 	if target != "" && w.attachTab(ctx, 0) {
+		t.Logf("Original document marked unreachable=%t", w.failedFrame(ctx, 0))
 		var result struct{ ErrorText string }
-		ok := w.call(ctx, w.attached[0], "Page.navigate", map[string]string{"url": "http://lee-check.invalid/browser"}, &result)
+		wait, e := c.session.request(w.attached[0], "Page.navigate", map[string]string{"url": document})
+		ok := false
+		if e == nil {
+			raw, e := wait(time.Now().Add(8 * time.Second))
+			ok = e == nil && json.Unmarshal(raw, &result) == nil
+		}
 		code := regexp.MustCompile(`^net::ERR_[A-Z_0-9]{1,60}$`).FindString(result.ErrorText)
 		t.Logf("Document recheck completed=%t error=%q", ok, code)
 	}
@@ -138,6 +156,34 @@ func TestMacBundledBrowserWebOnly(t *testing.T) {
 	if os.Getenv("LEE_TEST_BUNDLED_BROWSER") != "1" || os.Getenv("LEE_MAC_GUI_SMOKE") != "1" {
 		t.Skip("requires the staged native GUI application")
 	}
+	t.Run("TemporaryHome", func(t *testing.T) { checkMacBrowserOnly(t, true) })
+	// Compare the same service, proxy, browser and isolated data roots
+	// with the stock login environment on an ephemeral hosted Mac only.
+	// Local tests must never touch the developer's Lima inventory.
+	if os.Getenv("GITHUB_ACTIONS") == "true" && os.Getenv("LEE_TEST_MAC_RUNNER") == "github-hosted" {
+		t.Run("HostedHome", func(t *testing.T) {
+			home, err := os.UserHomeDir()
+			r34must(t, err)
+			for _, name := range []string{".lee-sandbox", ".lsv"} {
+				if _, e := os.Lstat(filepath.Join(home, name)); !os.IsNotExist(e) {
+					t.Fatal("hosted account already has a VM inventory")
+				}
+			}
+			checkMacBrowserOnly(t, false)
+		})
+		if t.Failed() {
+			t.Run("BaselineWithTemporaryHome", func(t *testing.T) {
+				root, err := os.MkdirTemp("/private/tmp", "lb")
+				r34must(t, err)
+				t.Cleanup(func() { os.RemoveAll(root) })
+				t.Setenv("HOME", root)
+				checkMacBundledLaunch(t, true)
+			})
+		}
+	}
+}
+
+func checkMacBrowserOnly(t *testing.T, temporaryHome bool) {
 	ctx, cancel := context.WithTimeout(t.Context(), 110*time.Second)
 	defer cancel()
 	// Keep the same short, private HOME used by the VM lifecycle tests.
@@ -145,7 +191,9 @@ func TestMacBundledBrowserWebOnly(t *testing.T) {
 	root, err := os.MkdirTemp("/private/tmp", "lw")
 	r34must(t, err)
 	t.Cleanup(func() { os.RemoveAll(root) })
-	t.Setenv("HOME", root)
+	if temporaryHome {
+		t.Setenv("HOME", root)
+	}
 	t.Setenv("LIMA_HOME", filepath.Join(root, "no-vm"))
 	t.Setenv("LEE_SANDBOX_HOST_SSH", filepath.Join(root, ".ssh"))
 	for _, key := range []string{"LEE_SANDBOX_STATE_DB", "LEE_SANDBOX_DB_PATH", "LEE_SANDBOX_SINGBOX", "LEE_SANDBOX_CANDIDATE"} {

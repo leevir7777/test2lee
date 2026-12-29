@@ -64,11 +64,20 @@ jobs:
         env:
           LEE_MAC_GUI_SMOKE: ${{ (github.event_name == 'push' || inputs.gui_smoke) && '1' || '0' }}
           LEE_TEST_MAC_GUEST: '1'
+          LEE_TEST_MAC_RUNNER: ${{ runner.environment }}
         run: |
           set -euo pipefail
           test "macos-$(go env GOARCH)" = "${{ matrix.platform }}"
           python3 -B packaging/lee-macos/test_bundle.py
+          # A Lima driver using Hypervisor.framework and one using VZ have
+          # distinct prerequisites. Neither probe proves the guest boots.
+          hv="$(/usr/sbin/sysctl -n kern.hv_support 2>/dev/null || true)"
+          case "$hv" in
+            0|1) ;;
+            *) hv=unknown ;;
+          esac
           vz="$(xcrun swift -e 'import Virtualization; print(VZVirtualMachine.isSupported ? "1" : "0")')"
+          echo "macOS virtualization capabilities: kern.hv_support=$hv, VZ=$vz" | tee -a "$GITHUB_STEP_SUMMARY"
           case "$vz" in
             1) echo "VZ is available. The guest will be exercised." ;;
             0) echo "::notice::This runner does not support VZ. Live boot will be skipped."
