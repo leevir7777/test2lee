@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/lee-icon.png">
+<title>Lee Sandbox · 工作台</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/flags.css">
+<link rel="stylesheet" href="/detail.css">
+<link rel="stylesheet" href="/admin.css">
+<script src="/app.js" defer></script>
+<script src="/detail.js" defer></script>
+<script src="/admin.js" defer></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="sidebar-top">
+      <div class="sidebar-brand">
+        <span class="cage-mark" aria-hidden="true">
+          <img src="/lee-icon.png" alt="" width="24" height="24">
+        </span>
+        <span class="brand-name">Lee Sandbox</span>
+      </div>
+      <button class="brand-version" id="brand-version" type="button">v{{VERSION}}</button>
+    </div>
+
+    <nav class="sidebar-nav" role="tablist" aria-label="主导航">
+      <button class="sidebar-link is-active" id="tab-sandboxes" role="tab" aria-selected="true">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9.2 10 3.4l7 5.8v6.6a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 15.8Z"/><path d="M7.6 17v-5h4.8v5"/></svg>
+        工作台
+      </button>
+      <button class="sidebar-link" id="tab-egresses" role="tab" aria-selected="false">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7"/><path d="M3 10h14M10 3c2.2 2 3.4 4.4 3.4 7s-1.2 5-3.4 7c-2.2-2-3.4-4.4-3.4-7S7.8 5 10 3Z"/></svg>
+        出口
+        <span class="nav-count" id="nav-egress-count"></span>
+      </button>
+      <div class="sidebar-nav-divider"></div>
+      <button class="sidebar-link" id="tab-setup" role="tab" aria-selected="false">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h12M4 10h12M4 14h12"/><circle cx="7.5" cy="6" r="1.8" fill="#fff"/><circle cx="12.5" cy="10" r="1.8" fill="#fff"/><circle cx="8.5" cy="14" r="1.8" fill="#fff"/></svg>
+        设置
+      </button>
+    </nav>
+
+    <div class="sidebar-scroll">
+      <div class="sidebar-section-heading">
+        <span>沙箱</span>
+        <button class="icon-button" id="sidebar-new" type="button" title="新建沙箱" aria-label="新建沙箱">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M10 4v12M4 10h12"/></svg>
+        </button>
+      </div>
+      <div class="sidebar-sandboxes" id="sidebar-sandboxes"></div>
+    </div>
+
+    <div class="sidebar-footer">
+      <div class="sidebar-status">
+        <span class="status-dot" id="side-status-dot"></span>
+        <span id="side-status-text">正在检查环境…</span>
+      </div>
+      <button class="guide-link" id="quick-guide-open" type="button" aria-haspopup="dialog" aria-controls="quick-guide">
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M10 5C7 3 4 3 2 4v12c2-1 5-1 8 1 3-2 6-2 8-1V4c-2-1-5-1-8 1Zm0 0v12"/></svg>
+        教程文档
+      </button>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <span class="topbar-icon" aria-hidden="true">
+        <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6.2A1.7 1.7 0 0 1 4.7 4.5h3.1l1.7 1.8h5.8A1.7 1.7 0 0 1 17 8v5.8a1.7 1.7 0 0 1-1.7 1.7H4.7A1.7 1.7 0 0 1 3 13.8Z"/></svg>
+      </span>
+      <h1 class="page-title" id="page-title">工作台</h1>
+      <span class="page-sub" id="page-sub"></span>
+      <div class="topbar-actions">
+        <span class="live-exit-chip" id="top-exit-chip" title="实时出口 IP">
+          <span class="status-dot" id="top-exit-dot"></span>
+          <span id="top-exit-ip">出口检测中…</span>
+        </span>
+        <button class="btn btn-small diagnostic-only" id="top-exit-check" type="button" title="立即检查所有运行中沙箱的出口状态">立即检查出口</button>
+        <select id="exit-monitor-interval" class="input input-small diagnostic-only" title="自动检查出口/代理的周期" aria-label="出口自动检查周期">
+          <option value="60">每 1 分钟</option>
+          <option value="180" selected>每 3 分钟</option>
+          <option value="300">每 5 分钟</option>
+          <option value="600">每 10 分钟</option>
+        </select>
+        <span class="hint diagnostic-only" id="poll-hint" hidden>刷新中…</span>
+        <button class="icon-button" id="refresh" type="button" title="重新读取" aria-label="刷新">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M16 10a6 6 0 1 1-1.7-4.2"/><path d="M16 3.8v3.4h-3.4"/></svg>
+        </button>
+        <button class="btn btn-primary" id="new-sandbox" type="button">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M10 4.5v11M4.5 10h11"/></svg>
+          新建沙箱
+        </button>
+      </div>
+    </header>
+
+    <div class="content" id="content">
+      <!-- ============ 工作台 ============ -->
+      <section id="view-sandboxes">
+        <div class="welcome-head">
+          <span class="cage-mark cage-mark-lg" aria-hidden="true">
+            <img src="/lee-icon.png" width="48" height="48" alt="">
+          </span>
+          <h1 id="welcome-title">开始使用 Lee Sandbox</h1>
+          <p class="welcome-subtitle" id="welcome-subtitle">三个步骤，创建你的第一个沙箱。</p>
+          <ol class="onboarding-steps" id="onboarding-steps">
+            <li data-step="egress"><span>1</span>配置出口</li>
+            <li data-step="env"><span>2</span>准备环境</li>
+            <li data-step="sandbox"><span>3</span>新建沙箱</li>
+          </ol>
+          <div class="start-project-box" id="hero-status-card">
+            <div class="start-project-row">
+              <span class="environment-shield-badge" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 5.6v5.5c0 4.2 2.8 7.6 7 9.3 4.2-1.7 7-5.1 7-9.3V5.6Z"/><path d="m9 11.6 2.2 2.2 4-4.2"/></svg>
+              </span>
+              <div class="start-project-main">
+                <strong>Lee 隔离环境</strong>
+                <span class="environment-status-line"><span class="status-dot" id="hero-status-dot"></span><span id="hero-status-text">正在检查环境…</span></span>
+              </div>
+              <button class="btn btn-primary" id="hero-new" type="button" hidden>新建沙箱</button>
+              <button class="btn" id="hero-setup" type="button" hidden>打开设置</button>
+            </div>
+            <div class="hero-exit-line" id="hero-exit-line">
+              <span class="status-dot" id="hero-exit-dot"></span>
+              <span id="hero-exit-text">外网已放行 · 正在探测出口 IP…</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="section-head">
+          <h2>沙箱</h2>
+          <span class="section-count" id="sandbox-count"></span>
+        </div>
+        <div class="sandbox-grid" id="sandbox-cards"></div>
+        <div class="empty" id="sandbox-empty" hidden>
+          <p class="empty-title">还没有沙箱</p>
+          <p class="muted" id="empty-create-hint">点击右上角「新建沙箱」开始。创建会导入 rootfs 并完成初始化，可能需要几分钟。</p>
+        </div>
+        <table id="sandbox-table" hidden><tbody id="sandbox-rows"></tbody></table>
+      </section>
+
+      <!-- ============ 出口 ============ -->
+      <section id="view-egresses" hidden>
+        <div class="content-head">
+          <div>
+            <h2 class="content-title">出口</h2>
+            <p class="content-subtitle">添加线路，分配给不同的沙箱。</p>
+          </div>
+          <span class="section-count" id="egress-count"></span>
+        </div>
+        <div class="egress-list" id="egress-list"></div>
+        <div class="empty" id="egress-empty" hidden>
+          <p class="empty-title">还没有出口</p>
+          <p class="muted">在下方粘贴一条 vless:// 或 trojan:// 分享链接即可添加。</p>
+        </div>
+        <form class="form-card" id="egress-form">
+          <h3>添加出口</h3>
+          <div class="form-row">
+            <label class="field field-grow">分享链接
+              <input type="text" id="egress-link" placeholder="vless://… 或 trojan://…" required autocomplete="off" spellcheck="false">
+            </label>
+            <label class="field">名称（可选）
+              <input type="text" id="egress-name" maxlength="64" autocomplete="off" placeholder="默认取链接里的备注">
+            </label>
+            <button class="btn btn-primary" type="submit" id="egress-add">添加出口</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- ============ 设置 ============ -->
+      <section id="view-setup" hidden>
+        <div class="content-head">
+          <div>
+            <h2 class="content-title">设置</h2>
+            <p class="content-subtitle">管理运行环境和启动偏好。</p>
+          </div>
+          <span class="section-count" id="setup-summary"></span>
+        </div>
+
+        <section class="settings-section" id="close-section">
+          <div class="settings-section-head">
+            <h3><label for="close-behavior">关闭工作台时</label></h3>
+            <p class="muted">最小化保留会话，退出会停止所有沙箱和关联窗口。</p>
+          </div>
+          <select id="close-behavior">
+            <option value="ask">每次询问</option>
+            <option value="tray">最小化到托盘</option>
+            <option value="exit">退出并停止沙箱</option>
+          </select>
+        </section>
+
+
+
+        <section class="settings-section" id="storage-section" data-windows-only>
+          <div class="settings-section-head">
+            <h3>WSL 安装位置</h3>
+            <p class="muted">默认目录只用于新建沙箱。修改后不会移动已有沙箱，也不会更改 Windows 的 WSL 设置。</p>
+          </div>
+          <div id="storage-settings"></div>
+        </section>
+
+        <section class="env-wizard" id="env-wizard">
+          <div class="env-wizard-head">
+            <div>
+              <h3>环境与安装</h3>
+              <p class="muted" id="env-summary">正在检查本机环境…</p>
+            </div>
+            <button class="btn btn-small" type="button" id="env-refresh">重新检测</button>
+          </div>
+          <div class="env-restart" id="env-restart" hidden>
+            <strong>需要重启电脑</strong>
+            <p>WSL2 已安装完成，但需要重新启动 Windows 后才能生效。请保存好工作后<strong>手动重启电脑</strong>；重启后重新打开 LeeSandbox，回到这里点「重新检测」即可继续。程序不会自行重启电脑。</p>
+            <div class="env-restart-actions">
+              <button class="btn btn-small" type="button" id="env-verify">已完成重启，重新检测</button>
+            </div>
+          </div>
+          <div class="env-route" id="env-route" hidden>
+            <label for="env-route-select">下载线路</label>
+            <select id="env-route-select"></select>
+            <span class="muted">用于下载 rootfs、浏览器和 Claude 桌面版。节点失败时不会转为直连。</span>
+          </div>
+          <section class="settings-section" id="cli-service-settings" hidden></section>
+          <ol class="env-steps" id="env-steps"></ol>
+          <details class="optional-install" id="env-optional">
+            <summary>可选组件 · 浏览器和 Claude 桌面版</summary>
+            <ol class="env-steps" id="env-extra"></ol>
+          </details>
+          <pre class="env-log diagnostic-only" id="env-log" hidden></pre>
+        </section>
+
+        <section class="settings-section" id="components-section">
+          <div class="settings-section-head">
+            <h3>组件与数据</h3>
+          </div>
+          <div class="component-grid" id="component-grid"></div>
+        </section>
+
+        <section class="settings-section" data-windows-only>
+          <div class="settings-section-head">
+            <h3>运行时文件</h3>
+            <p class="muted">已有本机文件？选择路径即可导入，原文件会保留。</p>
+          </div>
+          <p class="setup-cs muted" id="setup-cs" hidden></p>
+          <div class="setup-tools">
+            <button class="btn" type="button" id="setup-use-cs" hidden>填入本机路径</button>
+            <button class="btn btn-quiet" type="button" id="setup-skip">仍然进入工作台</button>
+          </div>
+          <table class="setup-table" id="setup-table">
+            <thead>
+              <tr>
+                <th>项目</th>
+                <th>状态</th>
+                <th>位置 / 安装到</th>
+              </tr>
+            </thead>
+            <tbody id="setup-rows"></tbody>
+          </table>
+          <form class="form-card form-card-flat" id="setup-form">
+            <h4>指定文件</h4>
+            <div class="setup-fields">
+              <label class="field">rootfs（.tar / .tar.gz）<input type="text" id="setup-rootfs" autocomplete="off" spellcheck="false" placeholder="C:\…\rootfs-linux-amd64.tar"></label>
+              <label class="field">sing-box（Windows .exe）<input type="text" id="setup-sing-box" autocomplete="off" spellcheck="false" placeholder="C:\…\sing-box-windows-amd64.exe"></label>
+              <label class="field">Guest Agent（Linux amd64 可执行文件）<input type="text" id="setup-guest-agent" autocomplete="off" spellcheck="false" placeholder="C:\…\guestd-linux-amd64"></label>
+              <label class="field">指纹浏览器引擎（zip 或包含 chrome.exe 的文件夹）<input type="text" id="setup-browser-engine" autocomplete="off" spellcheck="false" placeholder="C:\…\fingerprint-chromium-148.0.7778.215.zip"></label>
+              <label class="field">引擎版本目录名（可选）<input type="text" id="setup-browser-version" autocomplete="off" spellcheck="false" placeholder="148.0.7778.215"></label>
+            </div>
+            <p class="form-error" id="setup-error" hidden></p>
+            <div class="form-actions">
+              <button class="btn btn-primary" type="submit" id="setup-apply">应用并重新检查</button>
+            </div>
+          </form>
+        </section>
+      </section>
+    </div>
+
+    <dialog id="clients-dialog" class="dialog" aria-labelledby="clients-title">
+      <form method="dialog" class="dialog-form">
+        <h2 id="clients-title"></h2>
+        <div id="clients-body"></div>
+        <div class="client-row">
+          <span id="clients-message" role="status"></span>
+          <button class="btn" type="submit">返回</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="detail-dialog" class="dialog dialog-wide" aria-labelledby="detail-title">
+      <div class="sheet">
+        <header class="sheet-head">
+          <h2 id="detail-title"></h2>
+          <span id="detail-status" role="status"></span>
+          <button class="btn btn-small" id="detail-power" type="button" disabled></button>
+          <button class="btn btn-small" id="detail-cleanup" type="button" hidden disabled></button>
+          <button class="icon-btn" type="button" id="detail-close" title="关闭" aria-label="关闭">✕</button>
+        </header>
+        <div class="detail-quick" role="group" aria-label="沙箱快捷操作">
+          <button class="btn" id="detail-browser" type="button" disabled></button>
+          <div class="detail-terminal-group">
+            <button class="btn" id="detail-terminal" type="button" disabled></button>
+            <button class="btn" id="detail-login" type="button" title="SSH 登录设置" aria-label="SSH 登录设置" disabled></button>
+          </div>
+          <button class="btn" id="detail-desktop" type="button" disabled></button>
+          <span id="detail-clients"></span>
+          <button class="btn btn-quiet" id="detail-add-feature" type="button" hidden>＋ 添加功能</button>
+        </div>
+        <nav class="sheet-tabs" id="detail-tabs" role="tablist" aria-label="沙箱功能分类"></nav>
+        <nav id="detail-subtabs" role="tablist" aria-label="当前分类"></nav>
+        <div class="detail-body" id="detail-body"></div>
+      </div>
+    </dialog>
+
+    <section class="log-panel is-collapsed diagnostic-only" id="log-panel">
+      <div class="log-head">
+        <span>操作日志</span>
+        <span class="log-tools">
+          <button class="btn btn-small btn-quiet" id="log-toggle" type="button">展开</button>
+          <button class="btn btn-small btn-quiet" id="log-clear" type="button">清空</button>
+        </span>
+      </div>
+      <pre class="log-body" id="log-body" aria-live="polite"></pre>
+    </section>
+
+    <footer class="status-bar">
+      <span class="status-item"><span class="status-dot" id="status-env-dot"></span><span id="status-env-text">正在检查</span></span>
+      <span class="status-sep"></span>
+      <span class="status-item" id="status-exit"><span class="status-dot" id="status-exit-dot"></span><span id="status-exit-text">出口 IP 检测中…</span></span>
+      <span class="status-sep"></span>
+      <span class="status-item" id="status-egress">指定出口 0 条</span>
+      <span class="status-sep"></span>
+      <span class="status-item" id="status-timezone">Asia/Shanghai · 自动</span>
+      <span class="status-sep"></span>
+      <span class="status-item" id="status-sandboxes">沙箱 0 个</span>
+      <span class="status-spacer"></span>
+      <button type="button" class="status-item status-button diagnostic-only" id="lee-diagnostics-end">退出诊断</button>
+      <button class="status-item status-button diagnostic-only" id="status-log-toggle" type="button" aria-controls="log-panel" aria-expanded="false">操作日志</button>
+    </footer>
+  </div>
+</div>
+
+<dialog id="feature-dialog" class="dialog tool-wizard" aria-labelledby="feature-title">
+  <form method="dialog" id="feature-form" class="dialog-form">
+    <h2 id="feature-title">添加功能</h2>
+    <div class="feature-grid" id="feature-choices"></div>
+    <div id="feature-progress" role="status"></div>
+    <p class="form-error" role="alert" id="feature-error" hidden></p>
+    <div class="dialog-actions">
+      <button class="btn" type="button" id="feature-cancel">取消</button>
+      <button class="btn btn-primary" type="submit" id="feature-submit">添加功能</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="create-dialog" class="dialog tool-wizard" aria-labelledby="create-title">
+  <form method="dialog" id="create-form" class="dialog-form">
+    <h2 id="create-title">新建沙箱</h2>
+    <ol id="create-steps" aria-label="创建步骤">
+      <li>选择功能</li><li>连接线路</li><li>语言与存储</li>
+    </ol>
+    <section class="create-page">
+    <label class="field">名称
+      <input type="text" id="create-name" maxlength="64" required autocomplete="off" placeholder="例如 work-a">
+    </label>
+    <p class="muted small">可多选，创建后也能添加。</p>
+    <div class="feature-grid" id="create-choices"></div>
+    </section>
+    <section class="create-page" hidden>
+    <fieldset class="choices">
+      <legend>出口</legend>
+      <label class="choice"><input type="radio" name="egress-mode" value="existing" checked> 使用已有出口</label>
+      <select id="create-egress" aria-label="已有出口"></select>
+      <label class="choice"><input type="radio" name="egress-mode" value="link"> 粘贴分享链接</label>
+      <div class="stack" id="create-link-fields" hidden>
+        <input type="text" id="create-link" placeholder="vless://…" autocomplete="off" spellcheck="false">
+        <input type="text" id="create-link-name" maxlength="64" placeholder="出口名称（可选）" autocomplete="off">
+      </div>
+    </fieldset>
+    <p class="muted small">沙箱和待安装组件将使用这条线路。</p>
+    </section>
+    <section class="create-page" hidden>
+    <div id="create-review"></div>
+    <div class="form-row">
+      <label class="field field-grow">国家/地区<select id="create-country" aria-label="国家/地区"></select></label>
+      <label class="field field-grow">时区<select id="create-timezone" aria-label="时区"></select>
+        <input type="text" id="create-timezone-custom" hidden placeholder="自定义 IANA 时区，如 Europe/Warsaw" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <div class="form-row">
+      <label class="field field-grow">语言<select id="create-locale" aria-label="语言"></select>
+        <input type="text" id="create-locale-custom" hidden placeholder="自定义 locale，如 pl_PL.UTF-8" autocomplete="off" spellcheck="false"></label>
+    </div>
+    <div id="create-storage"></div>
+    <div id="create-progress" role="status"></div>
+    </section>
+    <p class="form-error" role="alert" id="create-error" hidden></p>
+    <div class="dialog-actions">
+      <button class="btn" type="button" id="create-cancel">取消</button>
+      <button class="btn" type="button" id="create-back" hidden>上一步</button>
+      <button class="btn btn-primary" type="submit" id="create-submit">下一步</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="quick-guide" class="dialog quick-guide" aria-labelledby="quick-guide-title">
+  <form method="dialog" class="guide-bar">
+    <h2 id="quick-guide-title">教程文档</h2>
+    <button class="btn" id="quick-guide-close" type="submit" autofocus>关闭</button>
+  </form>
+  <div class="guide-content" tabindex="0" role="region" aria-label="沙箱使用说明">
+    <details open>
+      <summary>从沙箱开窗，保留书签和登录状态</summary>
+      <p>在左侧选中沙箱，确认正在运行，再点上方的「浏览器」。再次点击会打开新窗口，共用这个沙箱的指纹、书签和站点数据。需要分开登录时，请新建另一个沙箱。</p>
+      <p>找不到已打开的窗口时，在「浏览器」的「实时进程状态」里选择「显示浏览器」。更新提示中的「显示旧窗口」也能找回原窗口。需要第二个窗口时，选择「新开同指纹窗口」。</p>
+      <p>如有「关闭旧窗口并更新…」按钮，可先保存工作，再点击并确认。Lee 会核对代理和窗口，只请求本沙箱的旧浏览器正常退出。遇到页面询问时，请在浏览器中处理。退出后将使用原资料重开一个窗口。</p>
+      <p>看到「浏览器扩展待更新」时，先保存网页中的内容，再正常关闭这个沙箱的所有浏览器窗口。回到工作台点「已关闭旧窗口，重新打开」。不用删除浏览器资料或重建沙箱。</p>
+    </details>
+    <details>
+      <summary>打开失败，怎样判断是线路还是浏览器</summary>
+      <p>先在「出口」检测当前线路。若提示代理端口未监听，请检查沙箱是否运行。若多站 HTTPS 握手都超时，请换一条已测通的线路再试。开窗失败时不会自动改用宿主机直连。</p>
+      <p>进入沙箱的「浏览器」页，在「浏览器出口实测」做两站或五站核验。检测会用临时浏览器访问所列站点。部分超时表示本次核验不完整，不能用单次超时推断出口所在国家。</p>
+    </details>
+    <details>
+      <summary>核对浏览器的隔离标识</summary>
+      <p>点浏览器工具栏里的隔离标识。绿色对勾表示本次浏览器出口与沙箱实测地址相符。灰色问号表示还不能核实，请确认线路后点「重新检测」。</p>
+      <p>红色感叹号可能表示请求失败或出口不符。请先停下登录操作，查看具体提示并重新核验。切换线路后要等新结果，原先的地区和国旗只能作为参考。</p>
+    </details>
+    <details data-windows-only>
+      <summary>选择 WSL 安装盘和沙箱语言</summary>
+      <p>点「新建沙箱」，在「新沙箱的 WSL 安装目录」选择本机磁盘或目录。要让以后新建的沙箱使用同一位置，请在「设置」保存默认安装目录。已有沙箱不会随默认目录移动。</p>
+      <p>按需要选择语言和时区。更改后，保存工作并重新打开对应应用再核对。终端中黄色的中文环境名用于区分沙箱。</p>
+    </details>
+    <details>
+      <summary>进入隔离终端，或通过 SSH 连接</summary>
+      <p>点「隔离终端」直接以 workspace 身份进入当前沙箱。先核对提示符里的环境名，再运行命令。</p>
+      <p>外部终端请使用当前沙箱的「SSH 终端入口」。不同沙箱有各自的别名和端口。遇到密码提示时先核对沙箱与登录用户，区分 workspace 和 root 的凭据。不要把密码或私钥贴进操作日志。</p>
+    </details>
+    <details data-windows-only>
+      <summary>安装与打开 Claude 桌面版</summary>
+      <p>新建沙箱或添加功能时勾选「Claude 桌面版」。Lee 会复用已验证的指定版，缺少时通过沙箱线路下载，安装到 Lee 专用目录。原有客户端和登录数据会保留。</p>
+      <p>也可以在「设置」选择下载线路，展开「可选组件」，点击「安装指定版」。下载失败时请检查线路后重试。每个沙箱首次使用时需单独登录。</p>
+    </details>
+    <details data-windows-only>
+      <summary>确认 Claude 桌面版使用哪条线路</summary>
+      <p>从沙箱打开「Claude 桌面版」，在总览查看当前出口与连接状态。</p>
+      <p>仅打开登录页不能证明所用线路。未观察到连接时，先确认当前窗口属于目标沙箱，再重测。核对这一项无需输入账号或验证码。</p>
+    </details>
+  </div>
+</dialog>
+
+<dialog id="progress-dialog" class="dialog progress-dialog" aria-labelledby="progress-title" aria-describedby="progress-sub">
+  <div class="dialog-form">
+    <h2 id="progress-title">正在处理</h2>
+    <p class="muted small" id="progress-sub"></p>
+    <pre class="progress-log" id="progress-log" aria-live="polite"></pre>
+    <div class="dialog-actions">
+      <button class="btn" type="button" hidden id="progress-network">检查线路</button>
+      <button class="btn" type="button" hidden id="progress-show">显示旧窗口</button>
+      <button class="btn" type="button" hidden id="progress-upgrade">关闭旧窗口并更新…</button>
+      <button class="btn" type="button" hidden id="progress-existing"></button>
+      <button class="btn btn-primary" type="button" hidden id="progress-retry">重试</button>
+      <button class="btn" type="button" id="progress-close">后台运行，关闭窗口</button>
+    </div>
+  </div>
+</dialog>
+
+<div class="toast" id="toast" role="status" hidden></div>
+</body>
+</html>

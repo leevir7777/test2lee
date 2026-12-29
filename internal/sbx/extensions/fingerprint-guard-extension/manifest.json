@@ -1,0 +1,43 @@
+{
+  "action": {
+    "default_icon": {
+      "128": "sandbox-browser.png",
+      "16": "icon-16.png",
+      "32": "icon-32.png",
+      "48": "sandbox-browser.png"
+    },
+    "default_popup": "popup.html",
+    "default_title": "🔐 隔离环境"
+  },
+  "background": {
+    "service_worker": "isolation-indicator.js"
+  },
+  "content_scripts": [
+    {
+      "all_frames": true,
+      "js": [
+        "fingerprint-runtime.js",
+        "fingerprint-guard.js"
+      ],
+      "match_about_blank": true,
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    }
+  ],
+  "description": "Lee Sandbox 浏览器出口核验与隔离状态",
+  "host_permissions": [
+    "\u003call_urls\u003e"
+  ],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAy817Qod8/6LhPvNAqQkZ0bQGXvakgNWytuJrEFvInaa4oUH6zxRDPfPmT/NLIPNFKrStjI9Ax/kfx3fq66tSC1HWm5fd2aNkYHmKtOmMjA089l39GHJXBqMVZpI7vTVxsobvgzJd94tz65jkr0DeMBoK8zq8Kjb+1OZ+Fm2A5LJhZH47Cwz8fnxRK1kUL/Nd2+bI0x8RvfjRNacnHVVq0bd0eckjpWsWhkxnWcPjsdgGVx4JvFmLGktaxZ1q5d+n7wJ/2xaFf1I9NA25kXQaHT6zcXFV4fj3HGt2ccQruiEArmF/PEtv1NIrDG8BDXFsSd9tf3IRk1y6Zc2jCy+N8QIDAQAB",
+  "manifest_version": 3,
+  "name": "🔐 隔离环境",
+  "permissions": [
+    "alarms",
+    "storage"
+  ],
+  "version": "2.3.2"
+}

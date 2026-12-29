@@ -1,0 +1,8 @@
+flag-icons 7.10.0 (MIT), Panayiotis Lipiridis
+https://github.com/lipis/flag-icons
+https://registry.npmjs.org/flag-icons/-/flag-icons-7.10.0.tgz
+SHA-512 53f2fbf40b4f860e311ea1c94ffc1daa4fc867de3aa29716c661231f573aa8bb83c4acb9922f0c529d77691d147bdad17bfb78b2a47ec1c9f3753acf7ed26626
+
+249 unmodified SVG assets from package/flags/4x3, selected by the
+two-letter codes marked iso=true in package/country.json.
+The original package license is included as LICENSE.txt.

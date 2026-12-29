@@ -1,0 +1,5056 @@
+{
+ "version": "0.2.15",
+ "source": "Claude Code settings and sandbox security policy",
+ "categories": {
+  "common": "常用配置",
+  "permissions": "权限模式与规则",
+  "sandbox": "Claude 命令沙箱",
+  "env": "环境变量",
+  "model": "模型与推理",
+  "sessions": "会话、记忆与历史",
+  "tools": "工具、代理与 MCP",
+  "privacy": "隐私与遥测",
+  "interface": "界面与交互",
+  "updates": "更新与插件",
+  "advanced": "其他官方设置"
+ },
+ "order": [
+  "permissions",
+  "sandbox",
+  "privacy",
+  "sessions",
+  "model",
+  "tools",
+  "interface",
+  "updates",
+  "env",
+  "advanced"
+ ],
+ "common": [
+  "permissions.defaultMode",
+  "permissions.allow",
+  "permissions.deny",
+  "alwaysThinkingEnabled",
+  "autoCompactEnabled",
+  "autoMemoryEnabled",
+  "cleanupPeriodDays",
+  "env.DISABLE_TELEMETRY",
+  "env.DISABLE_ERROR_REPORTING",
+  "env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+  "env.DISABLE_AUTOUPDATER",
+  "env.API_TIMEOUT_MS",
+  "env.BASH_DEFAULT_TIMEOUT_MS",
+  "env.BASH_MAX_TIMEOUT_MS",
+  "env.MAX_THINKING_TOKENS",
+  "env.CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+  "env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+  "env.MCP_TIMEOUT",
+  "env.MCP_TOOL_TIMEOUT",
+  "env.MAX_MCP_OUTPUT_TOKENS",
+  "env.ENABLE_TOOL_SEARCH"
+ ],
+ "note": "该模式会把所有命令都发到 Claude 服务器进行命令审核，对于沙箱模式不安全，所以不支持启用该模式",
+ "counts": {
+  "model": 7,
+  "tools": 51,
+  "updates": 12,
+  "advanced": 71,
+  "privacy": 3,
+  "sessions": 10,
+  "env": 305,
+  "interface": 14,
+  "permissions": 7,
+  "sandbox": 30
+ },
+ "total": 510,
+ "protected_env": [
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_AWS_API_KEY",
+  "ANTHROPIC_AWS_BASE_URL",
+  "ANTHROPIC_BASE_URL",
+  "ANTHROPIC_BEDROCK_BASE_URL",
+  "ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
+  "ANTHROPIC_CUSTOM_HEADERS",
+  "ANTHROPIC_FOUNDRY_API_KEY",
+  "ANTHROPIC_FOUNDRY_BASE_URL",
+  "ANTHROPIC_VERTEX_BASE_URL",
+  "AWS_ACCESS_KEY_ID",
+  "AWS_BEARER_TOKEN_BEDROCK",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SESSION_TOKEN",
+  "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+  "CLAUDE_CODE_OAUTH_SCOPES",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "GOOGLE_APPLICATION_CREDENTIALS"
+ ],
+ "protected_top": [
+  "apiKeyHelper",
+  "awsAuthRefresh",
+  "awsCredentialExport",
+  "gcpAuthRefresh"
+ ],
+ "forced_env": {
+  "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+  "DISABLE_ERROR_REPORTING": "1",
+  "DO_NOT_TRACK": "1",
+  "DISABLE_GROWTHBOOK": "1",
+  "CLAUDE_CODE_ENABLE_TELEMETRY": "0",
+  "BUN_ENABLE_CRASH_REPORTING": "0",
+  "BUN_CRASH_REPORT_URL": "",
+  "DISABLE_FEEDBACK_COMMAND": "1",
+  "DISABLE_BUG_COMMAND": "1",
+  "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+  "CLAUDE_CODE_ENABLE_CFC": "false",
+  "DISABLE_AUTOUPDATER": "1",
+  "CLAUDE_CODE_DISABLE_AUTOUPDATER": "1",
+  "DISABLE_UPDATES": "1",
+  "DISABLE_INSTALLATION_CHECKS": "1"
+ },
+ "specials": [
+  {
+   "path": "model",
+   "category": "model",
+   "type": "string",
+   "label": "默认模型",
+   "description": "选择 Claude Code 默认使用的模型。命令行 --model 和会话内 /model 可以临时覆盖。",
+   "suggested": ""
+  },
+  {
+   "path": "effortLevel",
+   "category": "model",
+   "type": "string",
+   "label": "推理强度",
+   "description": "设置支持该能力的模型所使用的推理强度。更高强度通常更慢，并可能消耗更多额度。",
+   "suggested": "low",
+   "enum": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+   ]
+  }
+ ],
+ "items": [
+  {
+   "path": "advisorModel",
+   "category": "model",
+   "type": "string",
+   "label": "顾问模型",
+   "description": "用于设置“顾问模型”。原始键：advisorModel；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "agent",
+   "category": "tools",
+   "type": "string",
+   "label": "配置：AGENT",
+   "description": "用于设置“配置：AGENT”。原始键：agent；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "agentPushNotifEnabled",
+   "category": "tools",
+   "type": "boolean",
+   "label": "配置：AGENT · PUSH · NOTIF · 启用",
+   "description": "用于设置“配置：AGENT · PUSH · NOTIF · 启用”。原始键：agentPushNotifEnabled；值类型：对象。",
+   "suggested": false,
+   "default": false
+  },
+  {
+   "path": "allowAllClaudeAiMcps",
+   "category": "tools",
+   "type": "boolean",
+   "label": "配置：允许 · ALL · CLAUDE · AI · MCPS",
+   "description": "用于设置“配置：允许 · ALL · CLAUDE · AI · MCPS”。原始键：allowAllClaudeAiMcps；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "allowedChannelPlugins",
+   "category": "updates",
+   "type": "array",
+   "label": "配置：允许 · CHANNEL · PLUGINS",
+   "description": "用于设置“配置：允许 · CHANNEL · PLUGINS”。原始键：allowedChannelPlugins；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "allowedHttpHookUrls",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：允许 · HTTP · HOOK · URLS",
+   "description": "用于设置“配置：允许 · HTTP · HOOK · URLS”。原始键：allowedHttpHookUrls；值类型：对象。",
+   "suggested": [
+    "https://hooks.example.com/*",
+    "http://localhost:*"
+   ]
+  },
+  {
+   "path": "allowedMcpServers",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：允许 · MCP · SERVERS",
+   "description": "用于设置“配置：允许 · MCP · SERVERS”。原始键：allowedMcpServers；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "allowManagedHooksOnly",
+   "category": "tools",
+   "type": "boolean",
+   "label": "配置：允许 · MANAGED · HOOKS · ONLY",
+   "description": "用于设置“配置：允许 · MANAGED · HOOKS · ONLY”。原始键：allowManagedHooksOnly；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "allowManagedMcpServersOnly",
+   "category": "tools",
+   "type": "boolean",
+   "label": "配置：允许 · MANAGED · MCP · SERVERS · ONLY",
+   "description": "用于设置“配置：允许 · MANAGED · MCP · SERVERS · ONLY”。原始键：allowManagedMcpServersOnly；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "allowManagedPermissionRulesOnly",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：允许 · MANAGED · 权限 · RULES · ONLY",
+   "description": "用于设置“配置：允许 · MANAGED · 权限 · RULES · ONLY”。原始键：allowManagedPermissionRulesOnly；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "alwaysThinkingEnabled",
+   "category": "model",
+   "type": "boolean",
+   "label": "始终启用扩展思考",
+   "description": "让支持扩展思考的模型默认开启思考模式。仍可在会话中临时切换。",
+   "suggested": false
+  },
+  {
+   "path": "apiKeyHelper",
+   "category": "advanced",
+   "type": "string",
+   "label": "受保护认证配置：apiKeyHelper",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "/bin/generate_temp_api_key.sh",
+   "protected": true
+  },
+  {
+   "path": "attribution.commit",
+   "category": "privacy",
+   "type": "string",
+   "label": "配置：COMMIT",
+   "description": "用于设置“配置：COMMIT”。原始键：attribution.commit；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "attribution.pr",
+   "category": "privacy",
+   "type": "string",
+   "label": "配置：PR",
+   "description": "用于设置“配置：PR”。原始键：attribution.pr；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "autoCompactEnabled",
+   "category": "sessions",
+   "type": "boolean",
+   "label": "自动压缩长会话",
+   "description": "在上下文接近上限时自动压缩会话，减少长会话因上下文耗尽而中断。",
+   "suggested": true,
+   "default": true
+  },
+  {
+   "path": "autoMemoryDirectory",
+   "category": "sessions",
+   "type": "string",
+   "label": "配置：自动 · 记忆 · DIRECTORY",
+   "description": "用于设置“配置：自动 · 记忆 · DIRECTORY”。原始键：autoMemoryDirectory；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "autoMemoryEnabled",
+   "category": "sessions",
+   "type": "boolean",
+   "label": "自动记忆",
+   "description": "允许 Claude 把有用的项目知识保存到 .claude/memory，供后续会话使用。",
+   "suggested": false,
+   "default": true
+  },
+  {
+   "path": "autoMode.allow",
+   "category": "advanced",
+   "type": "array",
+   "label": "配置：允许",
+   "description": "用于设置“配置：允许”。原始键：autoMode.allow；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "autoMode.classifyAllShell",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：CLASSIFY · ALL · SHELL",
+   "description": "用于设置“配置：CLASSIFY · ALL · SHELL”。原始键：autoMode.classifyAllShell；值类型：对象。",
+   "suggested": false,
+   "default": false
+  },
+  {
+   "path": "autoMode.environment",
+   "category": "advanced",
+   "type": "array",
+   "label": "配置：ENVIRONMENT",
+   "description": "用于设置“配置：ENVIRONMENT”。原始键：autoMode.environment；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "autoMode.hard_deny",
+   "category": "advanced",
+   "type": "array",
+   "label": "配置：HARD · 拒绝",
+   "description": "用于设置“配置：HARD · 拒绝”。原始键：autoMode.hard_deny；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "autoMode.soft_deny",
+   "category": "advanced",
+   "type": "array",
+   "label": "配置：SOFT · 拒绝",
+   "description": "用于设置“配置：SOFT · 拒绝”。原始键：autoMode.soft_deny；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "autoScrollEnabled",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：自动 · SCROLL · 启用",
+   "description": "用于设置“配置：自动 · SCROLL · 启用”。原始键：autoScrollEnabled；值类型：对象。",
+   "suggested": true,
+   "default": true
+  },
+  {
+   "path": "autoUpdatesChannel",
+   "category": "updates",
+   "type": "string",
+   "label": "配置：自动 · 更新 · CHANNEL",
+   "description": "用于设置“配置：自动 · 更新 · CHANNEL”。原始键：autoUpdatesChannel；值类型：对象。",
+   "suggested": "latest",
+   "default": "latest",
+   "enum": [
+    "stable",
+    "latest"
+   ]
+  },
+  {
+   "path": "availableModels",
+   "category": "model",
+   "type": "array",
+   "label": "可用模型列表",
+   "description": "用于设置“可用模型列表”。原始键：availableModels；值类型：对象。",
+   "suggested": [
+    "sonnet",
+    "haiku"
+   ]
+  },
+  {
+   "path": "awaySummaryEnabled",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：AWAY · SUMMARY · 启用",
+   "description": "用于设置“配置：AWAY · SUMMARY · 启用”。原始键：awaySummaryEnabled；值类型：对象。",
+   "suggested": true,
+   "default": true
+  },
+  {
+   "path": "awsAuthRefresh",
+   "category": "advanced",
+   "type": "string",
+   "label": "受保护认证配置：awsAuthRefresh",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "aws sso login --profile myprofile",
+   "protected": true
+  },
+  {
+   "path": "awsCredentialExport",
+   "category": "advanced",
+   "type": "string",
+   "label": "受保护认证配置：awsCredentialExport",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "/bin/generate_aws_grant.sh",
+   "protected": true
+  },
+  {
+   "path": "axScreenReader",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：AX · SCREEN · READER",
+   "description": "用于设置“配置：AX · SCREEN · READER”。原始键：axScreenReader；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "blockedMarketplaces",
+   "category": "updates",
+   "type": "array",
+   "label": "配置：BLOCKED · MARKETPLACES",
+   "description": "用于设置“配置：BLOCKED · MARKETPLACES”。原始键：blockedMarketplaces；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "channelsEnabled",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：CHANNELS · 启用",
+   "description": "用于设置“配置：CHANNELS · 启用”。原始键：channelsEnabled；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "claudeMd",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：CLAUDE · MD",
+   "description": "用于设置“配置：CLAUDE · MD”。原始键：claudeMd；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "claudeMdExcludes",
+   "category": "advanced",
+   "type": "array",
+   "label": "配置：CLAUDE · MD · EXCLUDES",
+   "description": "用于设置“配置：CLAUDE · MD · EXCLUDES”。原始键：claudeMdExcludes；值类型：对象。",
+   "suggested": [
+    "**/monorepo/CLAUDE.md",
+    "/home/user/monorepo/other-team/.claude/rules/**"
+   ]
+  },
+  {
+   "path": "cleanupPeriodDays",
+   "category": "sessions",
+   "type": "integer",
+   "label": "会话与备份保留天数",
+   "description": "本机会话、任务、工作树和备份的保留天数。官方默认值为 30 天。",
+   "suggested": 30,
+   "default": 30
+  },
+  {
+   "path": "companyAnnouncements",
+   "category": "advanced",
+   "type": "array",
+   "label": "配置：COMPANY · ANNOUNCEMENTS",
+   "description": "用于设置“配置：COMPANY · ANNOUNCEMENTS”。原始键：companyAnnouncements；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "defaultShell",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：默认 · SHELL",
+   "description": "用于设置“配置：默认 · SHELL”。原始键：defaultShell；值类型：对象。",
+   "suggested": "bash",
+   "enum": [
+    "bash",
+    "powershell"
+   ]
+  },
+  {
+   "path": "deniedMcpServers",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：DENIED · MCP · SERVERS",
+   "description": "用于设置“配置：DENIED · MCP · SERVERS”。原始键：deniedMcpServers；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "disableAgentView",
+   "category": "tools",
+   "type": "boolean",
+   "label": "配置：禁用 · AGENT · VIEW",
+   "description": "用于设置“配置：禁用 · AGENT · VIEW”。原始键：disableAgentView；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "disableAllHooks",
+   "category": "tools",
+   "type": "boolean",
+   "label": "配置：禁用 · ALL · HOOKS",
+   "description": "用于设置“配置：禁用 · ALL · HOOKS”。原始键：disableAllHooks；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "disableArtifact",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：禁用 · ARTIFACT",
+   "description": "用于设置“配置：禁用 · ARTIFACT”。原始键：disableArtifact；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "disableAutoMode",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：禁用 · 自动 · 模式",
+   "description": "用于设置“配置：禁用 · 自动 · 模式”。原始键：disableAutoMode；值类型：对象。",
+   "suggested": "disable",
+   "enum": [
+    "disable"
+   ]
+  },
+  {
+   "path": "disableBundledSkills",
+   "category": "tools",
+   "type": "boolean",
+   "label": "配置：禁用 · BUNDLED · SKILLS",
+   "description": "用于设置“配置：禁用 · BUNDLED · SKILLS”。原始键：disableBundledSkills；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "disableClaudeAiConnectors",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：禁用 · CLAUDE · AI · CONNECTORS",
+   "description": "用于设置“配置：禁用 · CLAUDE · AI · CONNECTORS”。原始键：disableClaudeAiConnectors；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "disableDeepLinkRegistration",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：禁用 · DEEP · LINK · REGISTRATION",
+   "description": "用于设置“配置：禁用 · DEEP · LINK · REGISTRATION”。原始键：disableDeepLinkRegistration；值类型：对象。",
+   "suggested": "disable",
+   "enum": [
+    "disable"
+   ]
+  },
+  {
+   "path": "disabledMcpjsonServers",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：DISABLED · MCPJSON · SERVERS",
+   "description": "用于设置“配置：DISABLED · MCPJSON · SERVERS”。原始键：disabledMcpjsonServers；值类型：对象。",
+   "suggested": [
+    "filesystem"
+   ]
+  },
+  {
+   "path": "disableRemoteControl",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：禁用 · 远程 · CONTROL",
+   "description": "用于设置“配置：禁用 · 远程 · CONTROL”。原始键：disableRemoteControl；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "disableSkillShellExecution",
+   "category": "tools",
+   "type": "boolean",
+   "label": "配置：禁用 · SKILL · SHELL · EXECUTION",
+   "description": "用于设置“配置：禁用 · SKILL · SHELL · EXECUTION”。原始键：disableSkillShellExecution；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "disableWorkflows",
+   "category": "tools",
+   "type": "boolean",
+   "label": "配置：禁用 · WORKFLOWS",
+   "description": "用于设置“配置：禁用 · WORKFLOWS”。原始键：disableWorkflows；值类型：对象。",
+   "suggested": false,
+   "default": false
+  },
+  {
+   "path": "editorMode",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：EDITOR · 模式",
+   "description": "用于设置“配置：EDITOR · 模式”。原始键：editorMode；值类型：对象。",
+   "suggested": "normal",
+   "default": "normal",
+   "enum": [
+    "normal",
+    "vim"
+   ]
+  },
+  {
+   "path": "enableAllProjectMcpServers",
+   "category": "tools",
+   "type": "boolean",
+   "label": "配置：ENABLE · ALL · PROJECT · MCP · SERVERS",
+   "description": "用于设置“配置：ENABLE · ALL · PROJECT · MCP · SERVERS”。原始键：enableAllProjectMcpServers；值类型：对象。",
+   "suggested": true
+  },
+  {
+   "path": "enabledMcpjsonServers",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：启用 · MCPJSON · SERVERS",
+   "description": "用于设置“配置：启用 · MCPJSON · SERVERS”。原始键：enabledMcpjsonServers；值类型：对象。",
+   "suggested": [
+    "memory",
+    "github"
+   ]
+  },
+  {
+   "path": "enabledPlugins",
+   "category": "updates",
+   "type": "object",
+   "label": "配置：启用 · PLUGINS",
+   "description": "用于设置“配置：启用 · PLUGINS”。原始键：enabledPlugins；值类型：对象。",
+   "suggested": {}
+  },
+  {
+   "path": "enforceAvailableModels",
+   "category": "model",
+   "type": "boolean",
+   "label": "强制限制可用模型",
+   "description": "用于设置“强制限制可用模型”。原始键：enforceAvailableModels；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "env.ANTHROPIC_API_KEY",
+   "category": "env",
+   "type": "string",
+   "label": "Anthropic API Key（禁止）",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "",
+   "protected": true
+  },
+  {
+   "path": "env.ANTHROPIC_AUTH_TOKEN",
+   "category": "env",
+   "type": "string",
+   "label": "Anthropic Auth Token（禁止）",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "",
+   "protected": true
+  },
+  {
+   "path": "env.ANTHROPIC_AWS_API_KEY",
+   "category": "env",
+   "type": "string",
+   "label": "受保护认证配置：ANTHROPIC_AWS_API_KEY",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "",
+   "protected": true
+  },
+  {
+   "path": "env.ANTHROPIC_AWS_BASE_URL",
+   "category": "env",
+   "type": "string",
+   "label": "受保护认证配置：ANTHROPIC_AWS_BASE_URL",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "",
+   "protected": true
+  },
+  {
+   "path": "env.ANTHROPIC_AWS_WORKSPACE_ID",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · AWS · 工作区 · ID",
+   "description": "用于设置“配置：ANTHROPIC · AWS · 工作区 · ID”。原始键：env.ANTHROPIC_AWS_WORKSPACE_ID；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_BASE_URL",
+   "category": "env",
+   "type": "string",
+   "label": "Anthropic API 地址覆盖（禁止）",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "",
+   "protected": true
+  },
+  {
+   "path": "env.ANTHROPIC_BEDROCK_BASE_URL",
+   "category": "env",
+   "type": "string",
+   "label": "受保护认证配置：ANTHROPIC_BEDROCK_BASE_URL",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "",
+   "protected": true
+  },
+  {
+   "path": "env.ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
+   "category": "env",
+   "type": "string",
+   "label": "受保护认证配置：ANTHROPIC_BEDROCK_MANTLE_BASE_URL",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "",
+   "protected": true
+  },
+  {
+   "path": "env.ANTHROPIC_BEDROCK_SERVICE_TIER",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · BEDROCK · SERVICE · TIER",
+   "description": "用于设置“配置：ANTHROPIC · BEDROCK · SERVICE · TIER”。原始键：env.ANTHROPIC_BEDROCK_SERVICE_TIER；值类型：对象。",
+   "suggested": "default",
+   "enum": [
+    "default",
+    "flex",
+    "priority"
+   ]
+  },
+  {
+   "path": "env.ANTHROPIC_BETAS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · BETAS",
+   "description": "用于设置“配置：ANTHROPIC · BETAS”。原始键：env.ANTHROPIC_BETAS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_CUSTOM_HEADERS",
+   "category": "env",
+   "type": "string",
+   "label": "受保护认证配置：ANTHROPIC_CUSTOM_HEADERS",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "",
+   "protected": true
+  },
+  {
+   "path": "env.ANTHROPIC_CUSTOM_MODEL_OPTION",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · CUSTOM · 模型 · OPTION",
+   "description": "用于设置“配置：ANTHROPIC · CUSTOM · 模型 · OPTION”。原始键：env.ANTHROPIC_CUSTOM_MODEL_OPTION；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · CUSTOM · 模型 · OPTION · DESCRIPTION",
+   "description": "用于设置“配置：ANTHROPIC · CUSTOM · 模型 · OPTION · DESCRIPTION”。原始键：env.ANTHROPIC_CUSTOM_MODEL_OPTION_DESCRIPTION；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_CUSTOM_MODEL_OPTION_NAME",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · CUSTOM · 模型 · OPTION · NAME",
+   "description": "用于设置“配置：ANTHROPIC · CUSTOM · 模型 · OPTION · NAME”。原始键：env.ANTHROPIC_CUSTOM_MODEL_OPTION_NAME；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · CUSTOM · 模型 · OPTION · SUPPORTED · CAPABILITIES",
+   "description": "用于设置“配置：ANTHROPIC · CUSTOM · 模型 · OPTION · SUPPORTED · CAPABILITIES”。原始键：env.ANTHROPIC_CUSTOM_MODEL_OPTION_SUPPORTED_CAPABILITIES；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_DEFAULT_FABLE_MODEL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · 默认 · FABLE · 模型",
+   "description": "用于设置“配置：ANTHROPIC · 默认 · FABLE · 模型”。原始键：env.ANTHROPIC_DEFAULT_FABLE_MODEL；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · 默认 · FABLE · 模型 · DESCRIPTION",
+   "description": "用于设置“配置：ANTHROPIC · 默认 · FABLE · 模型 · DESCRIPTION”。原始键：env.ANTHROPIC_DEFAULT_FABLE_MODEL_DESCRIPTION；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_DEFAULT_FABLE_MODEL_NAME",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · 默认 · FABLE · 模型 · NAME",
+   "description": "用于设置“配置：ANTHROPIC · 默认 · FABLE · 模型 · NAME”。原始键：env.ANTHROPIC_DEFAULT_FABLE_MODEL_NAME；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_DEFAULT_FABLE_MODEL_SUPPORTED_CAPABILITIES",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · 默认 · FABLE · 模型 · SUPPORTED · CAPABILITIES",
+   "description": "用于设置“配置：ANTHROPIC · 默认 · FABLE · 模型 · SUPPORTED · CAPABILITIES”。原始键：env.ANTHROPIC_DEFAULT_FABLE_MODEL_SUPPORTED_CAPABILITIES；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_DEFAULT_HAIKU_MODEL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · 默认 · HAIKU · 模型",
+   "description": "用于设置“配置：ANTHROPIC · 默认 · HAIKU · 模型”。原始键：env.ANTHROPIC_DEFAULT_HAIKU_MODEL；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · 默认 · HAIKU · 模型 · DESCRIPTION",
+   "description": "用于设置“配置：ANTHROPIC · 默认 · HAIKU · 模型 · DESCRIPTION”。原始键：env.ANTHROPIC_DEFAULT_HAIKU_MODEL_DESCRIPTION；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · 默认 · HAIKU · 模型 · NAME",
+   "description": "用于设置“配置：ANTHROPIC · 默认 · HAIKU · 模型 · NAME”。原始键：env.ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · 默认 · HAIKU · 模型 · SUPPORTED · CAPABILITIES",
+   "description": "用于设置“配置：ANTHROPIC · 默认 · HAIKU · 模型 · SUPPORTED · CAPABILITIES”。原始键：env.ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_DEFAULT_OPUS_MODEL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · 默认 · OPUS · 模型",
+   "description": "用于设置“配置：ANTHROPIC · 默认 · OPUS · 模型”。原始键：env.ANTHROPIC_DEFAULT_OPUS_MODEL；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · 默认 · OPUS · 模型 · DESCRIPTION",
+   "description": "用于设置“配置：ANTHROPIC · 默认 · OPUS · 模型 · DESCRIPTION”。原始键：env.ANTHROPIC_DEFAULT_OPUS_MODEL_DESCRIPTION；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_DEFAULT_OPUS_MODEL_NAME",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · 默认 · OPUS · 模型 · NAME",
+   "description": "用于设置“配置：ANTHROPIC · 默认 · OPUS · 模型 · NAME”。原始键：env.ANTHROPIC_DEFAULT_OPUS_MODEL_NAME；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · 默认 · OPUS · 模型 · SUPPORTED · CAPABILITIES",
+   "description": "用于设置“配置：ANTHROPIC · 默认 · OPUS · 模型 · SUPPORTED · CAPABILITIES”。原始键：env.ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_DEFAULT_SONNET_MODEL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · 默认 · SONNET · 模型",
+   "description": "用于设置“配置：ANTHROPIC · 默认 · SONNET · 模型”。原始键：env.ANTHROPIC_DEFAULT_SONNET_MODEL；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · 默认 · SONNET · 模型 · DESCRIPTION",
+   "description": "用于设置“配置：ANTHROPIC · 默认 · SONNET · 模型 · DESCRIPTION”。原始键：env.ANTHROPIC_DEFAULT_SONNET_MODEL_DESCRIPTION；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_DEFAULT_SONNET_MODEL_NAME",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · 默认 · SONNET · 模型 · NAME",
+   "description": "用于设置“配置：ANTHROPIC · 默认 · SONNET · 模型 · NAME”。原始键：env.ANTHROPIC_DEFAULT_SONNET_MODEL_NAME；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · 默认 · SONNET · 模型 · SUPPORTED · CAPABILITIES",
+   "description": "用于设置“配置：ANTHROPIC · 默认 · SONNET · 模型 · SUPPORTED · CAPABILITIES”。原始键：env.ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_FOUNDRY_API_KEY",
+   "category": "env",
+   "type": "string",
+   "label": "受保护认证配置：ANTHROPIC_FOUNDRY_API_KEY",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "",
+   "protected": true
+  },
+  {
+   "path": "env.ANTHROPIC_FOUNDRY_BASE_URL",
+   "category": "env",
+   "type": "string",
+   "label": "受保护认证配置：ANTHROPIC_FOUNDRY_BASE_URL",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "",
+   "protected": true
+  },
+  {
+   "path": "env.ANTHROPIC_FOUNDRY_RESOURCE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · FOUNDRY · RESOURCE",
+   "description": "用于设置“配置：ANTHROPIC · FOUNDRY · RESOURCE”。原始键：env.ANTHROPIC_FOUNDRY_RESOURCE；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_MODEL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · 模型",
+   "description": "用于设置“配置：ANTHROPIC · 模型”。原始键：env.ANTHROPIC_MODEL；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_SMALL_FAST_MODEL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · SMALL · FAST · 模型",
+   "description": "用于设置“配置：ANTHROPIC · SMALL · FAST · 模型”。原始键：env.ANTHROPIC_SMALL_FAST_MODEL；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · SMALL · FAST · 模型 · AWS · REGION",
+   "description": "用于设置“配置：ANTHROPIC · SMALL · FAST · 模型 · AWS · REGION”。原始键：env.ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_VERTEX_BASE_URL",
+   "category": "env",
+   "type": "string",
+   "label": "受保护认证配置：ANTHROPIC_VERTEX_BASE_URL",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "",
+   "protected": true
+  },
+  {
+   "path": "env.ANTHROPIC_VERTEX_PROJECT_ID",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · VERTEX · PROJECT · ID",
+   "description": "用于设置“配置：ANTHROPIC · VERTEX · PROJECT · ID”。原始键：env.ANTHROPIC_VERTEX_PROJECT_ID；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.ANTHROPIC_WORKSPACE_ID",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ANTHROPIC · 工作区 · ID",
+   "description": "用于设置“配置：ANTHROPIC · 工作区 · ID”。原始键：env.ANTHROPIC_WORKSPACE_ID；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.API_FORCE_IDLE_TIMEOUT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：API · FORCE · IDLE · TIMEOUT",
+   "description": "用于设置“配置：API · FORCE · IDLE · TIMEOUT”。原始键：env.API_FORCE_IDLE_TIMEOUT；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.API_TIMEOUT_MS",
+   "category": "env",
+   "type": "string",
+   "label": "API 请求超时",
+   "description": "API 请求超时时间，单位为毫秒。官方默认约 10 分钟；代理较慢时可适当提高。",
+   "suggested": "1200000"
+  },
+  {
+   "path": "env.AWS_BEARER_TOKEN_BEDROCK",
+   "category": "env",
+   "type": "string",
+   "label": "受保护认证配置：AWS_BEARER_TOKEN_BEDROCK",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "",
+   "protected": true
+  },
+  {
+   "path": "env.AWS_REGION",
+   "category": "env",
+   "type": "string",
+   "label": "配置：AWS · REGION",
+   "description": "用于设置“配置：AWS · REGION”。原始键：env.AWS_REGION；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.BASH_DEFAULT_TIMEOUT_MS",
+   "category": "env",
+   "type": "string",
+   "label": "Bash 默认超时",
+   "description": "Bash 长任务的默认超时时间，单位为毫秒。常用于构建、测试和安装命令。",
+   "suggested": "300000"
+  },
+  {
+   "path": "env.BASH_MAX_OUTPUT_LENGTH",
+   "category": "env",
+   "type": "string",
+   "label": "配置：BASH · MAX · OUTPUT · LENGTH",
+   "description": "用于设置“配置：BASH · MAX · OUTPUT · LENGTH”。原始键：env.BASH_MAX_OUTPUT_LENGTH；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.BASH_MAX_TIMEOUT_MS",
+   "category": "env",
+   "type": "string",
+   "label": "Bash 最大超时",
+   "description": "Claude 能为单次 Bash 命令指定的最大超时时间，单位为毫秒。",
+   "suggested": "600000"
+  },
+  {
+   "path": "env.BETA_TRACING_ENDPOINT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：BETA · TRACING · ENDPOINT",
+   "description": "用于设置“配置：BETA · TRACING · ENDPOINT”。原始键：env.BETA_TRACING_ENDPOINT；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CCR_FORCE_BUNDLE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CCR · FORCE · BUNDLE",
+   "description": "用于设置“配置：CCR · FORCE · BUNDLE”。原始键：env.CCR_FORCE_BUNDLE；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · AGENT · SDK · 禁用 · BUILTIN · AGENTS",
+   "description": "用于设置“配置：CLAUDE · AGENT · SDK · 禁用 · BUILTIN · AGENTS”。原始键：env.CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_AGENT_SDK_MCP_NO_PREFIX",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · AGENT · SDK · MCP · NO · PREFIX",
+   "description": "用于设置“配置：CLAUDE · AGENT · SDK · MCP · NO · PREFIX”。原始键：env.CLAUDE_AGENT_SDK_MCP_NO_PREFIX；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · ASYNC · AGENT · STALL · TIMEOUT · MS",
+   "description": "用于设置“配置：CLAUDE · ASYNC · AGENT · STALL · TIMEOUT · MS”。原始键：env.CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_AUTO_BACKGROUND_TASKS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 自动 · 后台 · TASKS",
+   "description": "用于设置“配置：CLAUDE · 自动 · 后台 · TASKS”。原始键：env.CLAUDE_AUTO_BACKGROUND_TASKS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
+   "category": "env",
+   "type": "string",
+   "label": "自动压缩触发比例",
+   "description": "控制自动压缩较早触发的百分比，仅能把触发点提前，不能超过模型原本上限。",
+   "suggested": "80"
+  },
+  {
+   "path": "env.CLAUDE_AX_SCREEN_READER",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · AX · SCREEN · READER",
+   "description": "用于设置“配置：CLAUDE · AX · SCREEN · READER”。原始键：env.CLAUDE_AX_SCREEN_READER；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · BASH · MAINTAIN · PROJECT · WORKING · DIR",
+   "description": "用于设置“配置：CLAUDE · BASH · MAINTAIN · PROJECT · WORKING · DIR”。原始键：env.CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CLIENT_PRESENCE_FILE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · CLIENT · PRESENCE · 文件",
+   "description": "用于设置“配置：CLAUDE · CLIENT · PRESENCE · 文件”。原始键：env.CLAUDE_CLIENT_PRESENCE_FILE；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_ACCESSIBILITY",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · ACCESSIBILITY",
+   "description": "用于设置“配置：CLAUDE · 代码 · ACCESSIBILITY”。原始键：env.CLAUDE_CODE_ACCESSIBILITY；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · ADDITIONAL · DIRECTORIES · CLAUDE · MD",
+   "description": "用于设置“配置：CLAUDE · 代码 · ADDITIONAL · DIRECTORIES · CLAUDE · MD”。原始键：env.CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_ALT_SCREEN_FULL_REPAINT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · ALT · SCREEN · FULL · REPAINT",
+   "description": "用于设置“配置：CLAUDE · 代码 · ALT · SCREEN · FULL · REPAINT”。原始键：env.CLAUDE_CODE_ALT_SCREEN_FULL_REPAINT；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_ALWAYS_ENABLE_EFFORT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · ALWAYS · ENABLE · EFFORT",
+   "description": "用于设置“配置：CLAUDE · 代码 · ALWAYS · ENABLE · EFFORT”。原始键：env.CLAUDE_CODE_ALWAYS_ENABLE_EFFORT；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · API · KEY · HELPER · TTL · MS",
+   "description": "用于设置“配置：CLAUDE · 代码 · API · KEY · HELPER · TTL · MS”。原始键：env.CLAUDE_CODE_API_KEY_HELPER_TTL_MS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_ARTIFACT_AUTO_OPEN",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · ARTIFACT · 自动 · OPEN",
+   "description": "用于设置“配置：CLAUDE · 代码 · ARTIFACT · 自动 · OPEN”。原始键：env.CLAUDE_CODE_ARTIFACT_AUTO_OPEN；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_ATTRIBUTION_HEADER",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · ATTRIBUTION · HEADER",
+   "description": "用于设置“配置：CLAUDE · 代码 · ATTRIBUTION · HEADER”。原始键：env.CLAUDE_CODE_ATTRIBUTION_HEADER；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 自动 · COMPACT · WINDOW",
+   "description": "用于设置“配置：CLAUDE · 代码 · 自动 · COMPACT · WINDOW”。原始键：env.CLAUDE_CODE_AUTO_COMPACT_WINDOW；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_AUTO_CONNECT_IDE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 自动 · CONNECT · IDE",
+   "description": "用于设置“配置：CLAUDE · 代码 · 自动 · CONNECT · IDE”。原始键：env.CLAUDE_CODE_AUTO_CONNECT_IDE；值类型：对象。",
+   "suggested": "true",
+   "enum": [
+    "true",
+    "false"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_CERT_STORE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · CERT · STORE",
+   "description": "用于设置“配置：CLAUDE · 代码 · CERT · STORE”。原始键：env.CLAUDE_CODE_CERT_STORE；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_CHILD_SESSION",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · CHILD · 会话",
+   "description": "用于设置“配置：CLAUDE · 代码 · CHILD · 会话”。原始键：env.CLAUDE_CODE_CHILD_SESSION；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_CLIENT_CERT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · CLIENT · CERT",
+   "description": "用于设置“配置：CLAUDE · 代码 · CLIENT · CERT”。原始键：env.CLAUDE_CODE_CLIENT_CERT；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_CLIENT_KEY",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · CLIENT · KEY",
+   "description": "用于设置“配置：CLAUDE · 代码 · CLIENT · KEY”。原始键：env.CLAUDE_CODE_CLIENT_KEY；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_CLIENT_KEY_PASSPHRASE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · CLIENT · KEY · PASSPHRASE",
+   "description": "用于设置“配置：CLAUDE · 代码 · CLIENT · KEY · PASSPHRASE”。原始键：env.CLAUDE_CODE_CLIENT_KEY_PASSPHRASE；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_DEBUG_LOG_LEVEL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · DEBUG · LOG · LEVEL",
+   "description": "用于设置“配置：CLAUDE · 代码 · DEBUG · LOG · LEVEL”。原始键：env.CLAUDE_CODE_DEBUG_LOG_LEVEL；值类型：对象。",
+   "suggested": "verbose",
+   "enum": [
+    "verbose",
+    "debug",
+    "info",
+    "warn",
+    "error"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DEBUG_LOGS_DIR",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · DEBUG · LOGS · DIR",
+   "description": "用于设置“配置：CLAUDE · 代码 · DEBUG · LOGS · DIR”。原始键：env.CLAUDE_CODE_DEBUG_LOGS_DIR；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_1M_CONTEXT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · 1 · M · CONTEXT",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · 1 · M · CONTEXT”。原始键：env.CLAUDE_CODE_DISABLE_1M_CONTEXT；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · ADAPTIVE · THINKING",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · ADAPTIVE · THINKING”。原始键：env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · ADVISOR · 工具",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · ADVISOR · 工具”。原始键：env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_AGENT_VIEW",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · AGENT · VIEW",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · AGENT · VIEW”。原始键：env.CLAUDE_CODE_DISABLE_AGENT_VIEW；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · ALTERNATE · SCREEN",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · ALTERNATE · SCREEN”。原始键：env.CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_ARTIFACT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · ARTIFACT",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · ARTIFACT”。原始键：env.CLAUDE_CODE_DISABLE_ARTIFACT；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_ATTACHMENTS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · ATTACHMENTS",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · ATTACHMENTS”。原始键：env.CLAUDE_CODE_DISABLE_ATTACHMENTS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · 自动 · 记忆",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · 自动 · 记忆”。原始键：env.CLAUDE_CODE_DISABLE_AUTO_MEMORY；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · 后台 · TASKS",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · 后台 · TASKS”。原始键：env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · BG · SHELL · PRESSURE · REAP",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · BG · SHELL · PRESSURE · REAP”。原始键：env.CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_BUNDLED_SKILLS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · BUNDLED · SKILLS",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · BUNDLED · SKILLS”。原始键：env.CLAUDE_CODE_DISABLE_BUNDLED_SKILLS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_CLAUDE_MDS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · CLAUDE · MDS",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · CLAUDE · MDS”。原始键：env.CLAUDE_CODE_DISABLE_CLAUDE_MDS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_CRON",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · CRON",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · CRON”。原始键：env.CLAUDE_CODE_DISABLE_CRON；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · EXPERIMENTAL · BETAS",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · EXPERIMENTAL · BETAS”。原始键：env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_FAST_MODE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · FAST · 模式",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · FAST · 模式”。原始键：env.CLAUDE_CODE_DISABLE_FAST_MODE；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · FEEDBACK · SURVEY",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · FEEDBACK · SURVEY”。原始键：env.CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · 文件 · CHECKPOINTING",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · 文件 · CHECKPOINTING”。原始键：env.CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · Git · INSTRUCTIONS",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · Git · INSTRUCTIONS”。原始键：env.CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_LEGACY_MODEL_REMAP",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · LEGACY · 模型 · REMAP",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · LEGACY · 模型 · REMAP”。原始键：env.CLAUDE_CODE_DISABLE_LEGACY_MODEL_REMAP；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_MOUSE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · MOUSE",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · MOUSE”。原始键：env.CLAUDE_CODE_DISABLE_MOUSE；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_MOUSE_CLICKS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · MOUSE · CLICKS",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · MOUSE · CLICKS”。原始键：env.CLAUDE_CODE_DISABLE_MOUSE_CLICKS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+   "category": "env",
+   "type": "string",
+   "label": "关闭非必要网络流量",
+   "description": "设为 1 后关闭遥测、错误报告、功能开关和发布说明等非必要网络请求。",
+   "suggested": "1",
+   "enum": [
+    "0",
+    "1"
+   ],
+   "forced": true,
+   "forced_value": "1"
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · NONSTREAMING · FALLBACK",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · NONSTREAMING · FALLBACK”。原始键：env.CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · OFFICIAL · MARKETPLACE · AUTOINSTALL",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · OFFICIAL · MARKETPLACE · AUTOINSTALL”。原始键：env.CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_POLICY_SKILLS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · POLICY · SKILLS",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · POLICY · SKILLS”。原始键：env.CLAUDE_CODE_DISABLE_POLICY_SKILLS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_TERMINAL_TITLE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · TERMINAL · TITLE",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · TERMINAL · TITLE”。原始键：env.CLAUDE_CODE_DISABLE_TERMINAL_TITLE；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_THINKING",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · THINKING",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · THINKING”。原始键：env.CLAUDE_CODE_DISABLE_THINKING；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_VIRTUAL_SCROLL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · VIRTUAL · SCROLL",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · VIRTUAL · SCROLL”。原始键：env.CLAUDE_CODE_DISABLE_VIRTUAL_SCROLL；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_DISABLE_WORKFLOWS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 禁用 · WORKFLOWS",
+   "description": "用于设置“配置：CLAUDE · 代码 · 禁用 · WORKFLOWS”。原始键：env.CLAUDE_CODE_DISABLE_WORKFLOWS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_EFFORT_LEVEL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · EFFORT · LEVEL",
+   "description": "用于设置“配置：CLAUDE · 代码 · EFFORT · LEVEL”。原始键：env.CLAUDE_CODE_EFFORT_LEVEL；值类型：对象。",
+   "suggested": "low",
+   "enum": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+    "auto"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_ENABLE_AUTO_MODE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · ENABLE · 自动 · 模式",
+   "description": "用于设置“配置：CLAUDE · 代码 · ENABLE · 自动 · 模式”。原始键：env.CLAUDE_CODE_ENABLE_AUTO_MODE；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_ENABLE_AWAY_SUMMARY",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · ENABLE · AWAY · SUMMARY",
+   "description": "用于设置“配置：CLAUDE · 代码 · ENABLE · AWAY · SUMMARY”。原始键：env.CLAUDE_CODE_ENABLE_AWAY_SUMMARY；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_ENABLE_BACKGROUND_PLUGIN_REFRESH",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · ENABLE · 后台 · 插件 · REFRESH",
+   "description": "用于设置“配置：CLAUDE · 代码 · ENABLE · 后台 · 插件 · REFRESH”。原始键：env.CLAUDE_CODE_ENABLE_BACKGROUND_PLUGIN_REFRESH；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_ENABLE_FEEDBACK_SURVEY_FOR_OTEL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · ENABLE · FEEDBACK · SURVEY · FOR · OTEL",
+   "description": "用于设置“配置：CLAUDE · 代码 · ENABLE · FEEDBACK · SURVEY · FOR · OTEL”。原始键：env.CLAUDE_CODE_ENABLE_FEEDBACK_SURVEY_FOR_OTEL；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · ENABLE · FINE · GRAINED · 工具 · STREAMING",
+   "description": "用于设置“配置：CLAUDE · 代码 · ENABLE · FINE · GRAINED · 工具 · STREAMING”。原始键：env.CLAUDE_CODE_ENABLE_FINE_GRAINED_TOOL_STREAMING；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · ENABLE · GATEWAY · 模型 · DISCOVERY",
+   "description": "用于设置“配置：CLAUDE · 代码 · ENABLE · GATEWAY · 模型 · DISCOVERY”。原始键：env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · ENABLE · 提示词 · SUGGESTION",
+   "description": "用于设置“配置：CLAUDE · 代码 · ENABLE · 提示词 · SUGGESTION”。原始键：env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION；值类型：对象。",
+   "suggested": "true",
+   "enum": [
+    "true",
+    "false"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_ENABLE_TASKS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · ENABLE · TASKS",
+   "description": "用于设置“配置：CLAUDE · 代码 · ENABLE · TASKS”。原始键：env.CLAUDE_CODE_ENABLE_TASKS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_ENABLE_TELEMETRY",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · ENABLE · 遥测",
+   "description": "用于设置“配置：CLAUDE · 代码 · ENABLE · 遥测”。原始键：env.CLAUDE_CODE_ENABLE_TELEMETRY；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ],
+   "forced": true,
+   "forced_value": "0"
+  },
+  {
+   "path": "env.CLAUDE_CODE_ENHANCED_TELEMETRY_BETA",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · ENHANCED · 遥测 · BETA",
+   "description": "用于设置“配置：CLAUDE · 代码 · ENHANCED · 遥测 · BETA”。原始键：env.CLAUDE_CODE_ENHANCED_TELEMETRY_BETA；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_EXIT_AFTER_STOP_DELAY",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · EXIT · AFTER · STOP · DELAY",
+   "description": "用于设置“配置：CLAUDE · 代码 · EXIT · AFTER · STOP · DELAY”。原始键：env.CLAUDE_CODE_EXIT_AFTER_STOP_DELAY；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS",
+   "category": "env",
+   "type": "string",
+   "label": "启用实验性代理团队",
+   "description": "用于设置“启用实验性代理团队”。原始键：env.CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_EXTRA_BODY",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · EXTRA · BODY",
+   "description": "用于设置“配置：CLAUDE · 代码 · EXTRA · BODY”。原始键：env.CLAUDE_CODE_EXTRA_BODY；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 文件 · READ · MAX · OUTPUT · TOKENS",
+   "description": "用于设置“配置：CLAUDE · 代码 · 文件 · READ · MAX · OUTPUT · TOKENS”。原始键：env.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_FORCE_SESSION_PERSISTENCE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · FORCE · 会话 · PERSISTENCE",
+   "description": "用于设置“配置：CLAUDE · 代码 · FORCE · 会话 · PERSISTENCE”。原始键：env.CLAUDE_CODE_FORCE_SESSION_PERSISTENCE；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_FORCE_STRIKETHROUGH",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · FORCE · STRIKETHROUGH",
+   "description": "用于设置“配置：CLAUDE · 代码 · FORCE · STRIKETHROUGH”。原始键：env.CLAUDE_CODE_FORCE_STRIKETHROUGH；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_FORCE_SYNC_OUTPUT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · FORCE · SYNC · OUTPUT",
+   "description": "用于设置“配置：CLAUDE · 代码 · FORCE · SYNC · OUTPUT”。原始键：env.CLAUDE_CODE_FORCE_SYNC_OUTPUT；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_FORK_SUBAGENT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · FORK · SUBAGENT",
+   "description": "用于设置“配置：CLAUDE · 代码 · FORK · SUBAGENT”。原始键：env.CLAUDE_CODE_FORK_SUBAGENT；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_GIT_BASH_PATH",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · Git · BASH · PATH",
+   "description": "用于设置“配置：CLAUDE · 代码 · Git · BASH · PATH”。原始键：env.CLAUDE_CODE_GIT_BASH_PATH；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_GLOB_HIDDEN",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · GLOB · HIDDEN",
+   "description": "用于设置“配置：CLAUDE · 代码 · GLOB · HIDDEN”。原始键：env.CLAUDE_CODE_GLOB_HIDDEN；值类型：对象。",
+   "suggested": "true",
+   "enum": [
+    "true",
+    "false"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_GLOB_NO_IGNORE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · GLOB · NO · IGNORE",
+   "description": "用于设置“配置：CLAUDE · 代码 · GLOB · NO · IGNORE”。原始键：env.CLAUDE_CODE_GLOB_NO_IGNORE；值类型：对象。",
+   "suggested": "true",
+   "enum": [
+    "true",
+    "false"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_GLOB_TIMEOUT_SECONDS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · GLOB · TIMEOUT · SECONDS",
+   "description": "用于设置“配置：CLAUDE · 代码 · GLOB · TIMEOUT · SECONDS”。原始键：env.CLAUDE_CODE_GLOB_TIMEOUT_SECONDS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_HIDE_CWD",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · HIDE · CWD",
+   "description": "用于设置“配置：CLAUDE · 代码 · HIDE · CWD”。原始键：env.CLAUDE_CODE_HIDE_CWD；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_IDE_HOST_OVERRIDE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · IDE · HOST · OVERRIDE",
+   "description": "用于设置“配置：CLAUDE · 代码 · IDE · HOST · OVERRIDE”。原始键：env.CLAUDE_CODE_IDE_HOST_OVERRIDE；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · IDE · SKIP · 自动 · INSTALL",
+   "description": "用于设置“配置：CLAUDE · 代码 · IDE · SKIP · 自动 · INSTALL”。原始键：env.CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_IDE_SKIP_VALID_CHECK",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · IDE · SKIP · VALID · CHECK",
+   "description": "用于设置“配置：CLAUDE · 代码 · IDE · SKIP · VALID · CHECK”。原始键：env.CLAUDE_CODE_IDE_SKIP_VALID_CHECK；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · MAX · CONTEXT · TOKENS",
+   "description": "用于设置“配置：CLAUDE · 代码 · MAX · CONTEXT · TOKENS”。原始键：env.CLAUDE_CODE_MAX_CONTEXT_TOKENS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_MAX_OUTPUT_TOKENS",
+   "category": "env",
+   "type": "string",
+   "label": "最大输出 Token",
+   "description": "限制单次模型回复可生成的最大 Token 数；过高会增加延迟和上下文占用。",
+   "suggested": "32000"
+  },
+  {
+   "path": "env.CLAUDE_CODE_MAX_RETRIES",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · MAX · RETRIES",
+   "description": "用于设置“配置：CLAUDE · 代码 · MAX · RETRIES”。原始键：env.CLAUDE_CODE_MAX_RETRIES；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · MAX · 工具 · USE · CONCURRENCY",
+   "description": "用于设置“配置：CLAUDE · 代码 · MAX · 工具 · USE · CONCURRENCY”。原始键：env.CLAUDE_CODE_MAX_TOOL_USE_CONCURRENCY；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_MAX_TURNS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · MAX · TURNS",
+   "description": "用于设置“配置：CLAUDE · 代码 · MAX · TURNS”。原始键：env.CLAUDE_CODE_MAX_TURNS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_MCP_ALLOWLIST_ENV",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · MCP · ALLOWLIST · ENV",
+   "description": "用于设置“配置：CLAUDE · 代码 · MCP · ALLOWLIST · ENV”。原始键：env.CLAUDE_CODE_MCP_ALLOWLIST_ENV；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · MCP · 工具 · IDLE · TIMEOUT",
+   "description": "用于设置“配置：CLAUDE · 代码 · MCP · 工具 · IDLE · TIMEOUT”。原始键：env.CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_NATIVE_CURSOR",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · NATIVE · CURSOR",
+   "description": "用于设置“配置：CLAUDE · 代码 · NATIVE · CURSOR”。原始键：env.CLAUDE_CODE_NATIVE_CURSOR；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_NEW_INIT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · NEW · INIT",
+   "description": "用于设置“配置：CLAUDE · 代码 · NEW · INIT”。原始键：env.CLAUDE_CODE_NEW_INIT；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_NO_FLICKER",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · NO · FLICKER",
+   "description": "用于设置“配置：CLAUDE · 代码 · NO · FLICKER”。原始键：env.CLAUDE_CODE_NO_FLICKER；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+   "category": "env",
+   "type": "string",
+   "label": "受保护认证配置：CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "",
+   "protected": true
+  },
+  {
+   "path": "env.CLAUDE_CODE_OAUTH_SCOPES",
+   "category": "env",
+   "type": "string",
+   "label": "受保护认证配置：CLAUDE_CODE_OAUTH_SCOPES",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "",
+   "protected": true
+  },
+  {
+   "path": "env.CLAUDE_CODE_OAUTH_TOKEN",
+   "category": "env",
+   "type": "string",
+   "label": "受保护认证配置：CLAUDE_CODE_OAUTH_TOKEN",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "",
+   "protected": true
+  },
+  {
+   "path": "env.CLAUDE_CODE_OPUS_4_6_FAST_MODE_OVERRIDE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · OPUS · 4 · 6 · FAST · 模式 · OVERRIDE",
+   "description": "用于设置“配置：CLAUDE · 代码 · OPUS · 4 · 6 · FAST · 模式 · OVERRIDE”。原始键：env.CLAUDE_CODE_OPUS_4_6_FAST_MODE_OVERRIDE；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_OTEL_DIAG_STDERR",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · OTEL · DIAG · STDERR",
+   "description": "用于设置“配置：CLAUDE · 代码 · OTEL · DIAG · STDERR”。原始键：env.CLAUDE_CODE_OTEL_DIAG_STDERR；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_OTEL_FLUSH_TIMEOUT_MS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · OTEL · FLUSH · TIMEOUT · MS",
+   "description": "用于设置“配置：CLAUDE · 代码 · OTEL · FLUSH · TIMEOUT · MS”。原始键：env.CLAUDE_CODE_OTEL_FLUSH_TIMEOUT_MS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_OTEL_HEADERS_HELPER_DEBOUNCE_MS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · OTEL · HEADERS · HELPER · DEBOUNCE · MS",
+   "description": "用于设置“配置：CLAUDE · 代码 · OTEL · HEADERS · HELPER · DEBOUNCE · MS”。原始键：env.CLAUDE_CODE_OTEL_HEADERS_HELPER_DEBOUNCE_MS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_OTEL_SHUTDOWN_TIMEOUT_MS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · OTEL · SHUTDOWN · TIMEOUT · MS",
+   "description": "用于设置“配置：CLAUDE · 代码 · OTEL · SHUTDOWN · TIMEOUT · MS”。原始键：env.CLAUDE_CODE_OTEL_SHUTDOWN_TIMEOUT_MS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_PACKAGE_MANAGER_AUTO_UPDATE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · PACKAGE · MANAGER · 自动 · 更新",
+   "description": "用于设置“配置：CLAUDE · 代码 · PACKAGE · MANAGER · 自动 · 更新”。原始键：env.CLAUDE_CODE_PACKAGE_MANAGER_AUTO_UPDATE；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_PERFORCE_MODE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · PERFORCE · 模式",
+   "description": "用于设置“配置：CLAUDE · 代码 · PERFORCE · 模式”。原始键：env.CLAUDE_CODE_PERFORCE_MODE；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_PLUGIN_CACHE_DIR",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 插件 · CACHE · DIR",
+   "description": "用于设置“配置：CLAUDE · 代码 · 插件 · CACHE · DIR”。原始键：env.CLAUDE_CODE_PLUGIN_CACHE_DIR；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 插件 · Git · TIMEOUT · MS",
+   "description": "用于设置“配置：CLAUDE · 代码 · 插件 · Git · TIMEOUT · MS”。原始键：env.CLAUDE_CODE_PLUGIN_GIT_TIMEOUT_MS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_PLUGIN_KEEP_MARKETPLACE_ON_FAILURE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 插件 · KEEP · MARKETPLACE · ON · FAILURE",
+   "description": "用于设置“配置：CLAUDE · 代码 · 插件 · KEEP · MARKETPLACE · ON · FAILURE”。原始键：env.CLAUDE_CODE_PLUGIN_KEEP_MARKETPLACE_ON_FAILURE；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_PLUGIN_PREFER_HTTPS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 插件 · PREFER · HTTPS",
+   "description": "用于设置“配置：CLAUDE · 代码 · 插件 · PREFER · HTTPS”。原始键：env.CLAUDE_CODE_PLUGIN_PREFER_HTTPS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_PLUGIN_SEED_DIR",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 插件 · SEED · DIR",
+   "description": "用于设置“配置：CLAUDE · 代码 · 插件 · SEED · DIR”。原始键：env.CLAUDE_CODE_PLUGIN_SEED_DIR；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_POWERSHELL_RESPECT_EXECUTION_POLICY",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · POWERSHELL · RESPECT · EXECUTION · POLICY",
+   "description": "用于设置“配置：CLAUDE · 代码 · POWERSHELL · RESPECT · EXECUTION · POLICY”。原始键：env.CLAUDE_CODE_POWERSHELL_RESPECT_EXECUTION_POLICY；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · PRINT · BG · WAIT · CEILING · MS",
+   "description": "用于设置“配置：CLAUDE · 代码 · PRINT · BG · WAIT · CEILING · MS”。原始键：env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_PROPAGATE_TRACEPARENT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · PROPAGATE · TRACEPARENT",
+   "description": "用于设置“配置：CLAUDE · 代码 · PROPAGATE · TRACEPARENT”。原始键：env.CLAUDE_CODE_PROPAGATE_TRACEPARENT；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · PROVIDER · MANAGED · BY · HOST",
+   "description": "用于设置“配置：CLAUDE · 代码 · PROVIDER · MANAGED · BY · HOST”。原始键：env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_PROXY_RESOLVES_HOSTS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · PROXY · RESOLVES · HOSTS",
+   "description": "用于设置“配置：CLAUDE · 代码 · PROXY · RESOLVES · HOSTS”。原始键：env.CLAUDE_CODE_PROXY_RESOLVES_HOSTS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_REMOTE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 远程",
+   "description": "用于设置“配置：CLAUDE · 代码 · 远程”。原始键：env.CLAUDE_CODE_REMOTE；值类型：对象。",
+   "suggested": "true",
+   "enum": [
+    "true",
+    "false"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_REMOTE_SESSION_ID",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 远程 · 会话 · ID",
+   "description": "用于设置“配置：CLAUDE · 代码 · 远程 · 会话 · ID”。原始键：env.CLAUDE_CODE_REMOTE_SESSION_ID；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_RESUME_INTERRUPTED_TURN",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · RESUME · INTERRUPTED · TURN",
+   "description": "用于设置“配置：CLAUDE · 代码 · RESUME · INTERRUPTED · TURN”。原始键：env.CLAUDE_CODE_RESUME_INTERRUPTED_TURN；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_RESUME_PROMPT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · RESUME · 提示词",
+   "description": "用于设置“配置：CLAUDE · 代码 · RESUME · 提示词”。原始键：env.CLAUDE_CODE_RESUME_PROMPT；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_RETRY_WATCHDOG",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · RETRY · WATCHDOG",
+   "description": "用于设置“配置：CLAUDE · 代码 · RETRY · WATCHDOG”。原始键：env.CLAUDE_CODE_RETRY_WATCHDOG；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_SAFE_MODE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SAFE · 模式",
+   "description": "用于设置“配置：CLAUDE · 代码 · SAFE · 模式”。原始键：env.CLAUDE_CODE_SAFE_MODE；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_SCRIPT_CAPS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SCRIPT · CAPS",
+   "description": "用于设置“配置：CLAUDE · 代码 · SCRIPT · CAPS”。原始键：env.CLAUDE_CODE_SCRIPT_CAPS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_SCROLL_SPEED",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SCROLL · SPEED",
+   "description": "用于设置“配置：CLAUDE · 代码 · SCROLL · SPEED”。原始键：env.CLAUDE_CODE_SCROLL_SPEED；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_SESSION_ID",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · 会话 · ID",
+   "description": "用于设置“配置：CLAUDE · 代码 · 会话 · ID”。原始键：env.CLAUDE_CODE_SESSION_ID；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SESSIONEND · HOOKS · TIMEOUT · MS",
+   "description": "用于设置“配置：CLAUDE · 代码 · SESSIONEND · HOOKS · TIMEOUT · MS”。原始键：env.CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_SHELL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SHELL",
+   "description": "用于设置“配置：CLAUDE · 代码 · SHELL”。原始键：env.CLAUDE_CODE_SHELL；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_SHELL_PREFIX",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SHELL · PREFIX",
+   "description": "用于设置“配置：CLAUDE · 代码 · SHELL · PREFIX”。原始键：env.CLAUDE_CODE_SHELL_PREFIX；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_SIMPLE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SIMPLE",
+   "description": "用于设置“配置：CLAUDE · 代码 · SIMPLE”。原始键：env.CLAUDE_CODE_SIMPLE；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SIMPLE · SYSTEM · 提示词",
+   "description": "用于设置“配置：CLAUDE · 代码 · SIMPLE · SYSTEM · 提示词”。原始键：env.CLAUDE_CODE_SIMPLE_SYSTEM_PROMPT；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SKIP · ANTHROPIC · AWS · AUTH",
+   "description": "用于设置“配置：CLAUDE · 代码 · SKIP · ANTHROPIC · AWS · AUTH”。原始键：env.CLAUDE_CODE_SKIP_ANTHROPIC_AWS_AUTH；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_SKIP_BEDROCK_AUTH",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SKIP · BEDROCK · AUTH",
+   "description": "用于设置“配置：CLAUDE · 代码 · SKIP · BEDROCK · AUTH”。原始键：env.CLAUDE_CODE_SKIP_BEDROCK_AUTH；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_SKIP_FOUNDRY_AUTH",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SKIP · FOUNDRY · AUTH",
+   "description": "用于设置“配置：CLAUDE · 代码 · SKIP · FOUNDRY · AUTH”。原始键：env.CLAUDE_CODE_SKIP_FOUNDRY_AUTH；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_SKIP_MANTLE_AUTH",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SKIP · MANTLE · AUTH",
+   "description": "用于设置“配置：CLAUDE · 代码 · SKIP · MANTLE · AUTH”。原始键：env.CLAUDE_CODE_SKIP_MANTLE_AUTH；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_SKIP_PROMPT_HISTORY",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SKIP · 提示词 · 历史",
+   "description": "用于设置“配置：CLAUDE · 代码 · SKIP · 提示词 · 历史”。原始键：env.CLAUDE_CODE_SKIP_PROMPT_HISTORY；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_SKIP_VERTEX_AUTH",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SKIP · VERTEX · AUTH",
+   "description": "用于设置“配置：CLAUDE · 代码 · SKIP · VERTEX · AUTH”。原始键：env.CLAUDE_CODE_SKIP_VERTEX_AUTH；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_STOP_HOOK_BLOCK_CAP",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · STOP · HOOK · BLOCK · CAP",
+   "description": "用于设置“配置：CLAUDE · 代码 · STOP · HOOK · BLOCK · CAP”。原始键：env.CLAUDE_CODE_STOP_HOOK_BLOCK_CAP；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_SUBAGENT_MODEL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SUBAGENT · 模型",
+   "description": "用于设置“配置：CLAUDE · 代码 · SUBAGENT · 模型”。原始键：env.CLAUDE_CODE_SUBAGENT_MODEL；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SUBPROCESS · ENV · SCRUB",
+   "description": "用于设置“配置：CLAUDE · 代码 · SUBPROCESS · ENV · SCRUB”。原始键：env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_SYNC_PLUGIN_INSTALL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SYNC · 插件 · INSTALL",
+   "description": "用于设置“配置：CLAUDE · 代码 · SYNC · 插件 · INSTALL”。原始键：env.CLAUDE_CODE_SYNC_PLUGIN_INSTALL；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_SYNC_PLUGIN_INSTALL_TIMEOUT_MS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SYNC · 插件 · INSTALL · TIMEOUT · MS",
+   "description": "用于设置“配置：CLAUDE · 代码 · SYNC · 插件 · INSTALL · TIMEOUT · MS”。原始键：env.CLAUDE_CODE_SYNC_PLUGIN_INSTALL_TIMEOUT_MS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_SYNC_SKILLS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SYNC · SKILLS",
+   "description": "用于设置“配置：CLAUDE · 代码 · SYNC · SKILLS”。原始键：env.CLAUDE_CODE_SYNC_SKILLS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_SYNC_SKILLS_INSTALL_TIMEOUT_MS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SYNC · SKILLS · INSTALL · TIMEOUT · MS",
+   "description": "用于设置“配置：CLAUDE · 代码 · SYNC · SKILLS · INSTALL · TIMEOUT · MS”。原始键：env.CLAUDE_CODE_SYNC_SKILLS_INSTALL_TIMEOUT_MS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_SYNC_SKILLS_WAIT_TIMEOUT_MS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SYNC · SKILLS · WAIT · TIMEOUT · MS",
+   "description": "用于设置“配置：CLAUDE · 代码 · SYNC · SKILLS · WAIT · TIMEOUT · MS”。原始键：env.CLAUDE_CODE_SYNC_SKILLS_WAIT_TIMEOUT_MS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_SYNTAX_HIGHLIGHT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · SYNTAX · HIGHLIGHT",
+   "description": "用于设置“配置：CLAUDE · 代码 · SYNTAX · HIGHLIGHT”。原始键：env.CLAUDE_CODE_SYNTAX_HIGHLIGHT；值类型：对象。",
+   "suggested": "true",
+   "enum": [
+    "true",
+    "false"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_TASK_LIST_ID",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · TASK · LIST · ID",
+   "description": "用于设置“配置：CLAUDE · 代码 · TASK · LIST · ID”。原始键：env.CLAUDE_CODE_TASK_LIST_ID；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_TEAM_NAME",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · TEAM · NAME",
+   "description": "用于设置“配置：CLAUDE · 代码 · TEAM · NAME”。原始键：env.CLAUDE_CODE_TEAM_NAME；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_TMPDIR",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · TMPDIR",
+   "description": "用于设置“配置：CLAUDE · 代码 · TMPDIR”。原始键：env.CLAUDE_CODE_TMPDIR；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_CODE_TMUX_TRUECOLOR",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · TMUX · TRUECOLOR",
+   "description": "用于设置“配置：CLAUDE · 代码 · TMUX · TRUECOLOR”。原始键：env.CLAUDE_CODE_TMUX_TRUECOLOR；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_USE_ANTHROPIC_AWS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · USE · ANTHROPIC · AWS",
+   "description": "用于设置“配置：CLAUDE · 代码 · USE · ANTHROPIC · AWS”。原始键：env.CLAUDE_CODE_USE_ANTHROPIC_AWS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_USE_BEDROCK",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · USE · BEDROCK",
+   "description": "用于设置“配置：CLAUDE · 代码 · USE · BEDROCK”。原始键：env.CLAUDE_CODE_USE_BEDROCK；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_USE_FOUNDRY",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · USE · FOUNDRY",
+   "description": "用于设置“配置：CLAUDE · 代码 · USE · FOUNDRY”。原始键：env.CLAUDE_CODE_USE_FOUNDRY；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_USE_MANTLE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · USE · MANTLE",
+   "description": "用于设置“配置：CLAUDE · 代码 · USE · MANTLE”。原始键：env.CLAUDE_CODE_USE_MANTLE；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_USE_NATIVE_FILE_SEARCH",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · USE · NATIVE · 文件 · SEARCH",
+   "description": "用于设置“配置：CLAUDE · 代码 · USE · NATIVE · 文件 · SEARCH”。原始键：env.CLAUDE_CODE_USE_NATIVE_FILE_SEARCH；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_USE_POWERSHELL_TOOL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · USE · POWERSHELL · 工具",
+   "description": "用于设置“配置：CLAUDE · 代码 · USE · POWERSHELL · 工具”。原始键：env.CLAUDE_CODE_USE_POWERSHELL_TOOL；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CODE_USE_VERTEX",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 代码 · USE · VERTEX",
+   "description": "用于设置“配置：CLAUDE · 代码 · USE · VERTEX”。原始键：env.CLAUDE_CODE_USE_VERTEX；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_CONFIG_DIR",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 配置 · DIR",
+   "description": "用于设置“配置：CLAUDE · 配置 · DIR”。原始键：env.CLAUDE_CONFIG_DIR；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_EFFORT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · EFFORT",
+   "description": "用于设置“配置：CLAUDE · EFFORT”。原始键：env.CLAUDE_EFFORT；值类型：对象。",
+   "suggested": "low",
+   "enum": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_ENABLE_BYTE_WATCHDOG",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · ENABLE · BYTE · WATCHDOG",
+   "description": "用于设置“配置：CLAUDE · ENABLE · BYTE · WATCHDOG”。原始键：env.CLAUDE_ENABLE_BYTE_WATCHDOG；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_ENABLE_BYTE_WATCHDOG_BEDROCK",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · ENABLE · BYTE · WATCHDOG · BEDROCK",
+   "description": "用于设置“配置：CLAUDE · ENABLE · BYTE · WATCHDOG · BEDROCK”。原始键：env.CLAUDE_ENABLE_BYTE_WATCHDOG_BEDROCK；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_ENABLE_STREAM_WATCHDOG",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · ENABLE · STREAM · WATCHDOG",
+   "description": "用于设置“配置：CLAUDE · ENABLE · STREAM · WATCHDOG”。原始键：env.CLAUDE_ENABLE_STREAM_WATCHDOG；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLAUDE_ENV_FILE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · ENV · 文件",
+   "description": "用于设置“配置：CLAUDE · ENV · 文件”。原始键：env.CLAUDE_ENV_FILE；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_PROJECT_DIR",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · PROJECT · DIR",
+   "description": "用于设置“配置：CLAUDE · PROJECT · DIR”。原始键：env.CLAUDE_PROJECT_DIR；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · 远程 · CONTROL · 会话 · NAME · PREFIX",
+   "description": "用于设置“配置：CLAUDE · 远程 · CONTROL · 会话 · NAME · PREFIX”。原始键：env.CLAUDE_REMOTE_CONTROL_SESSION_NAME_PREFIX；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDE_STREAM_IDLE_TIMEOUT_MS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDE · STREAM · IDLE · TIMEOUT · MS",
+   "description": "用于设置“配置：CLAUDE · STREAM · IDLE · TIMEOUT · MS”。原始键：env.CLAUDE_STREAM_IDLE_TIMEOUT_MS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.CLAUDECODE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLAUDECODE",
+   "description": "用于设置“配置：CLAUDECODE”。原始键：env.CLAUDECODE；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.CLOUD_ML_REGION",
+   "category": "env",
+   "type": "string",
+   "label": "配置：CLOUD · ML · REGION",
+   "description": "用于设置“配置：CLOUD · ML · REGION”。原始键：env.CLOUD_ML_REGION；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.DEBUG",
+   "category": "env",
+   "type": "string",
+   "label": "配置：DEBUG",
+   "description": "用于设置“配置：DEBUG”。原始键：env.DEBUG；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.DISABLE_AUTO_COMPACT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：禁用 · 自动 · COMPACT",
+   "description": "用于设置“配置：禁用 · 自动 · COMPACT”。原始键：env.DISABLE_AUTO_COMPACT；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.DISABLE_AUTOUPDATER",
+   "category": "env",
+   "type": "string",
+   "label": "关闭后台自动更新",
+   "description": "设为 1 后停止后台自动更新，但仍允许手动执行更新。",
+   "suggested": "1",
+   "enum": [
+    "0",
+    "1"
+   ],
+   "forced": true,
+   "forced_value": "1"
+  },
+  {
+   "path": "env.DISABLE_COMPACT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：禁用 · COMPACT",
+   "description": "用于设置“配置：禁用 · COMPACT”。原始键：env.DISABLE_COMPACT；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.DISABLE_COST_WARNINGS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：禁用 · COST · WARNINGS",
+   "description": "用于设置“配置：禁用 · COST · WARNINGS”。原始键：env.DISABLE_COST_WARNINGS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.DISABLE_DOCTOR_COMMAND",
+   "category": "env",
+   "type": "string",
+   "label": "配置：禁用 · DOCTOR · COMMAND",
+   "description": "用于设置“配置：禁用 · DOCTOR · COMMAND”。原始键：env.DISABLE_DOCTOR_COMMAND；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.DISABLE_ERROR_REPORTING",
+   "category": "env",
+   "type": "string",
+   "label": "关闭错误上报",
+   "description": "设为 1 后关闭错误报告上传。出现问题时仍可在本机查看日志。",
+   "suggested": "1",
+   "enum": [
+    "0",
+    "1"
+   ],
+   "forced": true,
+   "forced_value": "1"
+  },
+  {
+   "path": "env.DISABLE_EXTRA_USAGE_COMMAND",
+   "category": "env",
+   "type": "string",
+   "label": "配置：禁用 · EXTRA · USAGE · COMMAND",
+   "description": "用于设置“配置：禁用 · EXTRA · USAGE · COMMAND”。原始键：env.DISABLE_EXTRA_USAGE_COMMAND；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.DISABLE_FEEDBACK_COMMAND",
+   "category": "env",
+   "type": "string",
+   "label": "配置：禁用 · FEEDBACK · COMMAND",
+   "description": "用于设置“配置：禁用 · FEEDBACK · COMMAND”。原始键：env.DISABLE_FEEDBACK_COMMAND；值类型：对象。",
+   "suggested": "1",
+   "enum": [
+    "0",
+    "1"
+   ],
+   "forced": true,
+   "forced_value": "1"
+  },
+  {
+   "path": "env.DISABLE_GROWTHBOOK",
+   "category": "env",
+   "type": "string",
+   "label": "配置：禁用 · GROWTHBOOK",
+   "description": "用于设置“配置：禁用 · GROWTHBOOK”。原始键：env.DISABLE_GROWTHBOOK；值类型：对象。",
+   "suggested": "1",
+   "enum": [
+    "0",
+    "1"
+   ],
+   "forced": true,
+   "forced_value": "1"
+  },
+  {
+   "path": "env.DISABLE_INSTALL_GITHUB_APP_COMMAND",
+   "category": "env",
+   "type": "string",
+   "label": "配置：禁用 · INSTALL · GITHUB · APP · COMMAND",
+   "description": "用于设置“配置：禁用 · INSTALL · GITHUB · APP · COMMAND”。原始键：env.DISABLE_INSTALL_GITHUB_APP_COMMAND；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.DISABLE_INSTALLATION_CHECKS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：禁用 · INSTALLATION · CHECKS",
+   "description": "用于设置“配置：禁用 · INSTALLATION · CHECKS”。原始键：env.DISABLE_INSTALLATION_CHECKS；值类型：对象。",
+   "suggested": "1",
+   "enum": [
+    "0",
+    "1"
+   ],
+   "forced": true,
+   "forced_value": "1"
+  },
+  {
+   "path": "env.DISABLE_INTERLEAVED_THINKING",
+   "category": "env",
+   "type": "string",
+   "label": "配置：禁用 · INTERLEAVED · THINKING",
+   "description": "用于设置“配置：禁用 · INTERLEAVED · THINKING”。原始键：env.DISABLE_INTERLEAVED_THINKING；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.DISABLE_LOGIN_COMMAND",
+   "category": "env",
+   "type": "string",
+   "label": "配置：禁用 · LOGIN · COMMAND",
+   "description": "用于设置“配置：禁用 · LOGIN · COMMAND”。原始键：env.DISABLE_LOGIN_COMMAND；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.DISABLE_LOGOUT_COMMAND",
+   "category": "env",
+   "type": "string",
+   "label": "配置：禁用 · LOGOUT · COMMAND",
+   "description": "用于设置“配置：禁用 · LOGOUT · COMMAND”。原始键：env.DISABLE_LOGOUT_COMMAND；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.DISABLE_PROMPT_CACHING",
+   "category": "env",
+   "type": "string",
+   "label": "配置：禁用 · 提示词 · CACHING",
+   "description": "用于设置“配置：禁用 · 提示词 · CACHING”。原始键：env.DISABLE_PROMPT_CACHING；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.DISABLE_PROMPT_CACHING_FABLE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：禁用 · 提示词 · CACHING · FABLE",
+   "description": "用于设置“配置：禁用 · 提示词 · CACHING · FABLE”。原始键：env.DISABLE_PROMPT_CACHING_FABLE；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.DISABLE_PROMPT_CACHING_HAIKU",
+   "category": "env",
+   "type": "string",
+   "label": "配置：禁用 · 提示词 · CACHING · HAIKU",
+   "description": "用于设置“配置：禁用 · 提示词 · CACHING · HAIKU”。原始键：env.DISABLE_PROMPT_CACHING_HAIKU；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.DISABLE_PROMPT_CACHING_OPUS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：禁用 · 提示词 · CACHING · OPUS",
+   "description": "用于设置“配置：禁用 · 提示词 · CACHING · OPUS”。原始键：env.DISABLE_PROMPT_CACHING_OPUS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.DISABLE_PROMPT_CACHING_SONNET",
+   "category": "env",
+   "type": "string",
+   "label": "配置：禁用 · 提示词 · CACHING · SONNET",
+   "description": "用于设置“配置：禁用 · 提示词 · CACHING · SONNET”。原始键：env.DISABLE_PROMPT_CACHING_SONNET；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.DISABLE_TELEMETRY",
+   "category": "env",
+   "type": "string",
+   "label": "关闭遥测",
+   "description": "设为 1 后关闭 Claude Code 的使用统计遥测。不会关闭完成任务所必需的 API 请求。",
+   "suggested": "1",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.DISABLE_UPDATES",
+   "category": "env",
+   "type": "string",
+   "label": "关闭所有更新入口",
+   "description": "设为 1 后关闭后台和手动更新入口。",
+   "suggested": "1",
+   "enum": [
+    "0",
+    "1"
+   ],
+   "forced": true,
+   "forced_value": "1"
+  },
+  {
+   "path": "env.DISABLE_UPGRADE_COMMAND",
+   "category": "env",
+   "type": "string",
+   "label": "配置：禁用 · UPGRADE · COMMAND",
+   "description": "用于设置“配置：禁用 · UPGRADE · COMMAND”。原始键：env.DISABLE_UPGRADE_COMMAND；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.DO_NOT_TRACK",
+   "category": "env",
+   "type": "string",
+   "label": "禁止跟踪",
+   "description": "用于设置“禁止跟踪”。原始键：env.DO_NOT_TRACK；值类型：对象。",
+   "suggested": "1",
+   "enum": [
+    "0",
+    "1"
+   ],
+   "forced": true,
+   "forced_value": "1"
+  },
+  {
+   "path": "env.ENABLE_BETA_TRACING_DETAILED",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ENABLE · BETA · TRACING · DETAILED",
+   "description": "用于设置“配置：ENABLE · BETA · TRACING · DETAILED”。原始键：env.ENABLE_BETA_TRACING_DETAILED；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.ENABLE_CLAUDEAI_MCP_SERVERS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ENABLE · CLAUDEAI · MCP · SERVERS",
+   "description": "用于设置“配置：ENABLE · CLAUDEAI · MCP · SERVERS”。原始键：env.ENABLE_CLAUDEAI_MCP_SERVERS；值类型：对象。",
+   "suggested": "false",
+   "enum": [
+    "true",
+    "false"
+   ],
+   "forced": true,
+   "forced_value": "false"
+  },
+  {
+   "path": "env.ENABLE_PROMPT_CACHING_1H",
+   "category": "env",
+   "type": "string",
+   "label": "配置：ENABLE · 提示词 · CACHING · 1 · H",
+   "description": "用于设置“配置：ENABLE · 提示词 · CACHING · 1 · H”。原始键：env.ENABLE_PROMPT_CACHING_1H；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.ENABLE_TOOL_SEARCH",
+   "category": "env",
+   "type": "string",
+   "label": "启用 MCP 工具搜索",
+   "description": "启用 MCP 工具按需搜索，工具很多时可减少启动上下文占用。",
+   "suggested": "true"
+  },
+  {
+   "path": "env.FALLBACK_FOR_ALL_PRIMARY_MODELS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：FALLBACK · FOR · ALL · PRIMARY · MODELS",
+   "description": "用于设置“配置：FALLBACK · FOR · ALL · PRIMARY · MODELS”。原始键：env.FALLBACK_FOR_ALL_PRIMARY_MODELS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.FORCE_AUTOUPDATE_PLUGINS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：FORCE · AUTOUPDATE · PLUGINS",
+   "description": "用于设置“配置：FORCE · AUTOUPDATE · PLUGINS”。原始键：env.FORCE_AUTOUPDATE_PLUGINS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.FORCE_PROMPT_CACHING_5M",
+   "category": "env",
+   "type": "string",
+   "label": "配置：FORCE · 提示词 · CACHING · 5 · M",
+   "description": "用于设置“配置：FORCE · 提示词 · CACHING · 5 · M”。原始键：env.FORCE_PROMPT_CACHING_5M；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.GOOGLE_APPLICATION_CREDENTIALS",
+   "category": "env",
+   "type": "string",
+   "label": "受保护认证配置：GOOGLE_APPLICATION_CREDENTIALS",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "",
+   "protected": true
+  },
+  {
+   "path": "env.HTTP_PROXY",
+   "category": "env",
+   "type": "string",
+   "label": "配置：HTTP · PROXY",
+   "description": "用于设置“配置：HTTP · PROXY”。原始键：env.HTTP_PROXY；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.HTTPS_PROXY",
+   "category": "env",
+   "type": "string",
+   "label": "配置：HTTPS · PROXY",
+   "description": "用于设置“配置：HTTPS · PROXY”。原始键：env.HTTPS_PROXY；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.IS_DEMO",
+   "category": "env",
+   "type": "string",
+   "label": "配置：IS · DEMO",
+   "description": "用于设置“配置：IS · DEMO”。原始键：env.IS_DEMO；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.MAX_MCP_OUTPUT_TOKENS",
+   "category": "env",
+   "type": "string",
+   "label": "MCP 输出 Token 上限",
+   "description": "限制 MCP 工具结果进入上下文的 Token 数，避免大结果快速占满上下文。",
+   "suggested": "25000"
+  },
+  {
+   "path": "env.MAX_STRUCTURED_OUTPUT_RETRIES",
+   "category": "env",
+   "type": "string",
+   "label": "配置：MAX · STRUCTURED · OUTPUT · RETRIES",
+   "description": "用于设置“配置：MAX · STRUCTURED · OUTPUT · RETRIES”。原始键：env.MAX_STRUCTURED_OUTPUT_RETRIES；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.MAX_THINKING_TOKENS",
+   "category": "env",
+   "type": "string",
+   "label": "最大思考 Token",
+   "description": "限制扩展思考最多使用的 Token 数。设为 0 可关闭默认思考。",
+   "suggested": "10000"
+  },
+  {
+   "path": "env.MCP_CLIENT_SECRET",
+   "category": "env",
+   "type": "string",
+   "label": "配置：MCP · CLIENT · SECRET",
+   "description": "用于设置“配置：MCP · CLIENT · SECRET”。原始键：env.MCP_CLIENT_SECRET；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.MCP_CONNECT_TIMEOUT_MS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：MCP · CONNECT · TIMEOUT · MS",
+   "description": "用于设置“配置：MCP · CONNECT · TIMEOUT · MS”。原始键：env.MCP_CONNECT_TIMEOUT_MS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.MCP_CONNECTION_NONBLOCKING",
+   "category": "env",
+   "type": "string",
+   "label": "配置：MCP · CONNECTION · NONBLOCKING",
+   "description": "用于设置“配置：MCP · CONNECTION · NONBLOCKING”。原始键：env.MCP_CONNECTION_NONBLOCKING；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.MCP_OAUTH_CALLBACK_PORT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：MCP · OAUTH · CALLBACK · PORT",
+   "description": "用于设置“配置：MCP · OAUTH · CALLBACK · PORT”。原始键：env.MCP_OAUTH_CALLBACK_PORT；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.MCP_REMOTE_SERVER_CONNECTION_BATCH_SIZE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：MCP · 远程 · SERVER · CONNECTION · BATCH · SIZE",
+   "description": "用于设置“配置：MCP · 远程 · SERVER · CONNECTION · BATCH · SIZE”。原始键：env.MCP_REMOTE_SERVER_CONNECTION_BATCH_SIZE；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.MCP_SERVER_CONNECTION_BATCH_SIZE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：MCP · SERVER · CONNECTION · BATCH · SIZE",
+   "description": "用于设置“配置：MCP · SERVER · CONNECTION · BATCH · SIZE”。原始键：env.MCP_SERVER_CONNECTION_BATCH_SIZE；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.MCP_TIMEOUT",
+   "category": "env",
+   "type": "string",
+   "label": "MCP 服务启动超时",
+   "description": "等待 MCP 服务完成启动的超时时间，单位为毫秒。服务较多或启动较慢时可提高。",
+   "suggested": "30000"
+  },
+  {
+   "path": "env.MCP_TOOL_TIMEOUT",
+   "category": "env",
+   "type": "string",
+   "label": "MCP 工具调用超时",
+   "description": "单次 MCP 工具调用的超时时间，单位为毫秒。",
+   "suggested": "120000"
+  },
+  {
+   "path": "env.NO_PROXY",
+   "category": "env",
+   "type": "string",
+   "label": "配置：NO · PROXY",
+   "description": "用于设置“配置：NO · PROXY”。原始键：env.NO_PROXY；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.NODE_EXTRA_CA_CERTS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：NODE · EXTRA · CA · CERTS",
+   "description": "用于设置“配置：NODE · EXTRA · CA · CERTS”。原始键：env.NODE_EXTRA_CA_CERTS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.OTEL_EXPORTER_OTLP_CERTIFICATE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · EXPORTER · OTLP · CERTIFICATE",
+   "description": "用于设置“配置：OTEL · EXPORTER · OTLP · CERTIFICATE”。原始键：env.OTEL_EXPORTER_OTLP_CERTIFICATE；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · EXPORTER · OTLP · CLIENT · CERTIFICATE",
+   "description": "用于设置“配置：OTEL · EXPORTER · OTLP · CLIENT · CERTIFICATE”。原始键：env.OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.OTEL_EXPORTER_OTLP_CLIENT_KEY",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · EXPORTER · OTLP · CLIENT · KEY",
+   "description": "用于设置“配置：OTEL · EXPORTER · OTLP · CLIENT · KEY”。原始键：env.OTEL_EXPORTER_OTLP_CLIENT_KEY；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.OTEL_EXPORTER_OTLP_ENDPOINT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · EXPORTER · OTLP · ENDPOINT",
+   "description": "用于设置“配置：OTEL · EXPORTER · OTLP · ENDPOINT”。原始键：env.OTEL_EXPORTER_OTLP_ENDPOINT；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.OTEL_EXPORTER_OTLP_HEADERS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · EXPORTER · OTLP · HEADERS",
+   "description": "用于设置“配置：OTEL · EXPORTER · OTLP · HEADERS”。原始键：env.OTEL_EXPORTER_OTLP_HEADERS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · EXPORTER · OTLP · LOGS · ENDPOINT",
+   "description": "用于设置“配置：OTEL · EXPORTER · OTLP · LOGS · ENDPOINT”。原始键：env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.OTEL_EXPORTER_OTLP_LOGS_PROTOCOL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · EXPORTER · OTLP · LOGS · PROTOCOL",
+   "description": "用于设置“配置：OTEL · EXPORTER · OTLP · LOGS · PROTOCOL”。原始键：env.OTEL_EXPORTER_OTLP_LOGS_PROTOCOL；值类型：对象。",
+   "suggested": "grpc",
+   "enum": [
+    "grpc",
+    "http/json",
+    "http/protobuf"
+   ]
+  },
+  {
+   "path": "env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · EXPORTER · OTLP · METRICS · ENDPOINT",
+   "description": "用于设置“配置：OTEL · EXPORTER · OTLP · METRICS · ENDPOINT”。原始键：env.OTEL_EXPORTER_OTLP_METRICS_ENDPOINT；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.OTEL_EXPORTER_OTLP_METRICS_PROTOCOL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · EXPORTER · OTLP · METRICS · PROTOCOL",
+   "description": "用于设置“配置：OTEL · EXPORTER · OTLP · METRICS · PROTOCOL”。原始键：env.OTEL_EXPORTER_OTLP_METRICS_PROTOCOL；值类型：对象。",
+   "suggested": "grpc",
+   "enum": [
+    "grpc",
+    "http/json",
+    "http/protobuf"
+   ]
+  },
+  {
+   "path": "env.OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · EXPORTER · OTLP · METRICS · TEMPORALITY · PREFERENCE",
+   "description": "用于设置“配置：OTEL · EXPORTER · OTLP · METRICS · TEMPORALITY · PREFERENCE”。原始键：env.OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE；值类型：对象。",
+   "suggested": "delta",
+   "enum": [
+    "delta",
+    "cumulative"
+   ]
+  },
+  {
+   "path": "env.OTEL_EXPORTER_OTLP_PROTOCOL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · EXPORTER · OTLP · PROTOCOL",
+   "description": "用于设置“配置：OTEL · EXPORTER · OTLP · PROTOCOL”。原始键：env.OTEL_EXPORTER_OTLP_PROTOCOL；值类型：对象。",
+   "suggested": "grpc",
+   "enum": [
+    "grpc",
+    "http/json",
+    "http/protobuf"
+   ]
+  },
+  {
+   "path": "env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · EXPORTER · OTLP · TRACES · ENDPOINT",
+   "description": "用于设置“配置：OTEL · EXPORTER · OTLP · TRACES · ENDPOINT”。原始键：env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · EXPORTER · OTLP · TRACES · PROTOCOL",
+   "description": "用于设置“配置：OTEL · EXPORTER · OTLP · TRACES · PROTOCOL”。原始键：env.OTEL_EXPORTER_OTLP_TRACES_PROTOCOL；值类型：对象。",
+   "suggested": "grpc",
+   "enum": [
+    "grpc",
+    "http/json",
+    "http/protobuf"
+   ]
+  },
+  {
+   "path": "env.OTEL_LOG_ASSISTANT_RESPONSES",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · LOG · ASSISTANT · RESPONSES",
+   "description": "用于设置“配置：OTEL · LOG · ASSISTANT · RESPONSES”。原始键：env.OTEL_LOG_ASSISTANT_RESPONSES；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.OTEL_LOG_RAW_API_BODIES",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · LOG · RAW · API · BODIES",
+   "description": "用于设置“配置：OTEL · LOG · RAW · API · BODIES”。原始键：env.OTEL_LOG_RAW_API_BODIES；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.OTEL_LOG_TOOL_CONTENT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · LOG · 工具 · CONTENT",
+   "description": "用于设置“配置：OTEL · LOG · 工具 · CONTENT”。原始键：env.OTEL_LOG_TOOL_CONTENT；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.OTEL_LOG_TOOL_DETAILS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · LOG · 工具 · DETAILS",
+   "description": "用于设置“配置：OTEL · LOG · 工具 · DETAILS”。原始键：env.OTEL_LOG_TOOL_DETAILS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.OTEL_LOG_USER_PROMPTS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · LOG · 用户 · PROMPTS",
+   "description": "用于设置“配置：OTEL · LOG · 用户 · PROMPTS”。原始键：env.OTEL_LOG_USER_PROMPTS；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.OTEL_LOGS_EXPORT_INTERVAL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · LOGS · EXPORT · INTERVAL",
+   "description": "用于设置“配置：OTEL · LOGS · EXPORT · INTERVAL”。原始键：env.OTEL_LOGS_EXPORT_INTERVAL；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.OTEL_LOGS_EXPORTER",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · LOGS · EXPORTER",
+   "description": "用于设置“配置：OTEL · LOGS · EXPORTER”。原始键：env.OTEL_LOGS_EXPORTER；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.OTEL_METRIC_EXPORT_INTERVAL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · METRIC · EXPORT · INTERVAL",
+   "description": "用于设置“配置：OTEL · METRIC · EXPORT · INTERVAL”。原始键：env.OTEL_METRIC_EXPORT_INTERVAL；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.OTEL_METRICS_EXPORTER",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · METRICS · EXPORTER",
+   "description": "用于设置“配置：OTEL · METRICS · EXPORTER”。原始键：env.OTEL_METRICS_EXPORTER；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.OTEL_METRICS_INCLUDE_ACCOUNT_UUID",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · METRICS · 包含 · ACCOUNT · UUID",
+   "description": "用于设置“配置：OTEL · METRICS · 包含 · ACCOUNT · UUID”。原始键：env.OTEL_METRICS_INCLUDE_ACCOUNT_UUID；值类型：对象。",
+   "suggested": "true",
+   "enum": [
+    "true",
+    "false"
+   ]
+  },
+  {
+   "path": "env.OTEL_METRICS_INCLUDE_ENTRYPOINT",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · METRICS · 包含 · ENTRYPOINT",
+   "description": "用于设置“配置：OTEL · METRICS · 包含 · ENTRYPOINT”。原始键：env.OTEL_METRICS_INCLUDE_ENTRYPOINT；值类型：对象。",
+   "suggested": "true",
+   "enum": [
+    "true",
+    "false"
+   ]
+  },
+  {
+   "path": "env.OTEL_METRICS_INCLUDE_RESOURCE_ATTRIBUTES",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · METRICS · 包含 · RESOURCE · ATTRIBUTES",
+   "description": "用于设置“配置：OTEL · METRICS · 包含 · RESOURCE · ATTRIBUTES”。原始键：env.OTEL_METRICS_INCLUDE_RESOURCE_ATTRIBUTES；值类型：对象。",
+   "suggested": "true",
+   "enum": [
+    "true",
+    "false"
+   ]
+  },
+  {
+   "path": "env.OTEL_METRICS_INCLUDE_SESSION_ID",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · METRICS · 包含 · 会话 · ID",
+   "description": "用于设置“配置：OTEL · METRICS · 包含 · 会话 · ID”。原始键：env.OTEL_METRICS_INCLUDE_SESSION_ID；值类型：对象。",
+   "suggested": "true",
+   "enum": [
+    "true",
+    "false"
+   ]
+  },
+  {
+   "path": "env.OTEL_METRICS_INCLUDE_VERSION",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · METRICS · 包含 · VERSION",
+   "description": "用于设置“配置：OTEL · METRICS · 包含 · VERSION”。原始键：env.OTEL_METRICS_INCLUDE_VERSION；值类型：对象。",
+   "suggested": "true",
+   "enum": [
+    "true",
+    "false"
+   ]
+  },
+  {
+   "path": "env.OTEL_RESOURCE_ATTRIBUTES",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · RESOURCE · ATTRIBUTES",
+   "description": "用于设置“配置：OTEL · RESOURCE · ATTRIBUTES”。原始键：env.OTEL_RESOURCE_ATTRIBUTES；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.OTEL_TRACES_EXPORT_INTERVAL",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · TRACES · EXPORT · INTERVAL",
+   "description": "用于设置“配置：OTEL · TRACES · EXPORT · INTERVAL”。原始键：env.OTEL_TRACES_EXPORT_INTERVAL；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.OTEL_TRACES_EXPORTER",
+   "category": "env",
+   "type": "string",
+   "label": "配置：OTEL · TRACES · EXPORTER",
+   "description": "用于设置“配置：OTEL · TRACES · EXPORTER”。原始键：env.OTEL_TRACES_EXPORTER；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.SLASH_COMMAND_TOOL_CHAR_BUDGET",
+   "category": "env",
+   "type": "string",
+   "label": "配置：SLASH · COMMAND · 工具 · CHAR · BUDGET",
+   "description": "用于设置“配置：SLASH · COMMAND · 工具 · CHAR · BUDGET”。原始键：env.SLASH_COMMAND_TOOL_CHAR_BUDGET；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.TASK_MAX_OUTPUT_LENGTH",
+   "category": "env",
+   "type": "string",
+   "label": "配置：TASK · MAX · OUTPUT · LENGTH",
+   "description": "用于设置“配置：TASK · MAX · OUTPUT · LENGTH”。原始键：env.TASK_MAX_OUTPUT_LENGTH；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.USE_BUILTIN_RIPGREP",
+   "category": "env",
+   "type": "string",
+   "label": "配置：USE · BUILTIN · RIPGREP",
+   "description": "用于设置“配置：USE · BUILTIN · RIPGREP”。原始键：env.USE_BUILTIN_RIPGREP；值类型：对象。",
+   "suggested": "0",
+   "enum": [
+    "0",
+    "1"
+   ]
+  },
+  {
+   "path": "env.VERTEX_REGION_CLAUDE_3_5_HAIKU",
+   "category": "env",
+   "type": "string",
+   "label": "配置：VERTEX · REGION · CLAUDE · 3 · 5 · HAIKU",
+   "description": "用于设置“配置：VERTEX · REGION · CLAUDE · 3 · 5 · HAIKU”。原始键：env.VERTEX_REGION_CLAUDE_3_5_HAIKU；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.VERTEX_REGION_CLAUDE_3_5_SONNET",
+   "category": "env",
+   "type": "string",
+   "label": "配置：VERTEX · REGION · CLAUDE · 3 · 5 · SONNET",
+   "description": "用于设置“配置：VERTEX · REGION · CLAUDE · 3 · 5 · SONNET”。原始键：env.VERTEX_REGION_CLAUDE_3_5_SONNET；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.VERTEX_REGION_CLAUDE_3_7_SONNET",
+   "category": "env",
+   "type": "string",
+   "label": "配置：VERTEX · REGION · CLAUDE · 3 · 7 · SONNET",
+   "description": "用于设置“配置：VERTEX · REGION · CLAUDE · 3 · 7 · SONNET”。原始键：env.VERTEX_REGION_CLAUDE_3_7_SONNET；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.VERTEX_REGION_CLAUDE_4_0_OPUS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：VERTEX · REGION · CLAUDE · 4 · 0 · OPUS",
+   "description": "用于设置“配置：VERTEX · REGION · CLAUDE · 4 · 0 · OPUS”。原始键：env.VERTEX_REGION_CLAUDE_4_0_OPUS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.VERTEX_REGION_CLAUDE_4_0_SONNET",
+   "category": "env",
+   "type": "string",
+   "label": "配置：VERTEX · REGION · CLAUDE · 4 · 0 · SONNET",
+   "description": "用于设置“配置：VERTEX · REGION · CLAUDE · 4 · 0 · SONNET”。原始键：env.VERTEX_REGION_CLAUDE_4_0_SONNET；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.VERTEX_REGION_CLAUDE_4_1_OPUS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：VERTEX · REGION · CLAUDE · 4 · 1 · OPUS",
+   "description": "用于设置“配置：VERTEX · REGION · CLAUDE · 4 · 1 · OPUS”。原始键：env.VERTEX_REGION_CLAUDE_4_1_OPUS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.VERTEX_REGION_CLAUDE_4_5_OPUS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：VERTEX · REGION · CLAUDE · 4 · 5 · OPUS",
+   "description": "用于设置“配置：VERTEX · REGION · CLAUDE · 4 · 5 · OPUS”。原始键：env.VERTEX_REGION_CLAUDE_4_5_OPUS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.VERTEX_REGION_CLAUDE_4_5_SONNET",
+   "category": "env",
+   "type": "string",
+   "label": "配置：VERTEX · REGION · CLAUDE · 4 · 5 · SONNET",
+   "description": "用于设置“配置：VERTEX · REGION · CLAUDE · 4 · 5 · SONNET”。原始键：env.VERTEX_REGION_CLAUDE_4_5_SONNET；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.VERTEX_REGION_CLAUDE_4_6_OPUS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：VERTEX · REGION · CLAUDE · 4 · 6 · OPUS",
+   "description": "用于设置“配置：VERTEX · REGION · CLAUDE · 4 · 6 · OPUS”。原始键：env.VERTEX_REGION_CLAUDE_4_6_OPUS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.VERTEX_REGION_CLAUDE_4_6_SONNET",
+   "category": "env",
+   "type": "string",
+   "label": "配置：VERTEX · REGION · CLAUDE · 4 · 6 · SONNET",
+   "description": "用于设置“配置：VERTEX · REGION · CLAUDE · 4 · 6 · SONNET”。原始键：env.VERTEX_REGION_CLAUDE_4_6_SONNET；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.VERTEX_REGION_CLAUDE_4_7_OPUS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：VERTEX · REGION · CLAUDE · 4 · 7 · OPUS",
+   "description": "用于设置“配置：VERTEX · REGION · CLAUDE · 4 · 7 · OPUS”。原始键：env.VERTEX_REGION_CLAUDE_4_7_OPUS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.VERTEX_REGION_CLAUDE_4_8_OPUS",
+   "category": "env",
+   "type": "string",
+   "label": "配置：VERTEX · REGION · CLAUDE · 4 · 8 · OPUS",
+   "description": "用于设置“配置：VERTEX · REGION · CLAUDE · 4 · 8 · OPUS”。原始键：env.VERTEX_REGION_CLAUDE_4_8_OPUS；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.VERTEX_REGION_CLAUDE_FABLE_5",
+   "category": "env",
+   "type": "string",
+   "label": "配置：VERTEX · REGION · CLAUDE · FABLE · 5",
+   "description": "用于设置“配置：VERTEX · REGION · CLAUDE · FABLE · 5”。原始键：env.VERTEX_REGION_CLAUDE_FABLE_5；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "env.VERTEX_REGION_CLAUDE_HAIKU_4_5",
+   "category": "env",
+   "type": "string",
+   "label": "配置：VERTEX · REGION · CLAUDE · HAIKU · 4 · 5",
+   "description": "用于设置“配置：VERTEX · REGION · CLAUDE · HAIKU · 4 · 5”。原始键：env.VERTEX_REGION_CLAUDE_HAIKU_4_5；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "extraKnownMarketplaces",
+   "category": "updates",
+   "type": "object",
+   "label": "配置：EXTRA · KNOWN · MARKETPLACES",
+   "description": "用于设置“配置：EXTRA · KNOWN · MARKETPLACES”。原始键：extraKnownMarketplaces；值类型：对象。",
+   "suggested": {}
+  },
+  {
+   "path": "fallbackModel",
+   "category": "model",
+   "type": "array",
+   "label": "备用模型",
+   "description": "用于设置“备用模型”。原始键：fallbackModel；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "fastMode",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：FAST · 模式",
+   "description": "用于设置“配置：FAST · 模式”。原始键：fastMode；值类型：对象。",
+   "suggested": false,
+   "default": false
+  },
+  {
+   "path": "fastModePerSessionOptIn",
+   "category": "sessions",
+   "type": "boolean",
+   "label": "配置：FAST · 模式 · PER · 会话 · OPT · IN",
+   "description": "用于设置“配置：FAST · 模式 · PER · 会话 · OPT · IN”。原始键：fastModePerSessionOptIn；值类型：对象。",
+   "suggested": false,
+   "default": false
+  },
+  {
+   "path": "feedbackSurveyRate",
+   "category": "privacy",
+   "type": "number",
+   "label": "配置：FEEDBACK · SURVEY · RATE",
+   "description": "用于设置“配置：FEEDBACK · SURVEY · RATE”。原始键：feedbackSurveyRate；值类型：对象。",
+   "suggested": 0.05
+  },
+  {
+   "path": "fileCheckpointingEnabled",
+   "category": "sessions",
+   "type": "boolean",
+   "label": "配置：文件 · CHECKPOINTING · 启用",
+   "description": "用于设置“配置：文件 · CHECKPOINTING · 启用”。原始键：fileCheckpointingEnabled；值类型：对象。",
+   "suggested": true,
+   "default": true
+  },
+  {
+   "path": "fileSuggestion.command",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：COMMAND",
+   "description": "用于设置“配置：COMMAND”。原始键：fileSuggestion.command；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "fileSuggestion.type",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：TYPE",
+   "description": "用于设置“配置：TYPE”。原始键：fileSuggestion.type；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "footerLinksRegexes",
+   "category": "advanced",
+   "type": "array",
+   "label": "配置：FOOTER · LINKS · REGEXES",
+   "description": "用于设置“配置：FOOTER · LINKS · REGEXES”。原始键：footerLinksRegexes；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "forceLoginMethod",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：FORCE · LOGIN · METHOD",
+   "description": "用于设置“配置：FORCE · LOGIN · METHOD”。原始键：forceLoginMethod；值类型：对象。",
+   "suggested": "claudeai",
+   "enum": [
+    "claudeai",
+    "console"
+   ]
+  },
+  {
+   "path": "forceLoginOrgUUID",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：FORCE · LOGIN · ORG · UUID",
+   "description": "用于设置“配置：FORCE · LOGIN · ORG · UUID”。原始键：forceLoginOrgUUID；值类型：对象。",
+   "suggested": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+  },
+  {
+   "path": "forceRemoteSettingsRefresh",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：FORCE · 远程 · 设置 · REFRESH",
+   "description": "用于设置“配置：FORCE · 远程 · 设置 · REFRESH”。原始键：forceRemoteSettingsRefresh；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "gcpAuthRefresh",
+   "category": "advanced",
+   "type": "string",
+   "label": "受保护认证配置：gcpAuthRefresh",
+   "description": "此项会更改认证或请求地址。为避免误用其他账号或泄露凭据，启用后将阻止启动。",
+   "suggested": "gcloud auth application-default login",
+   "protected": true
+  },
+  {
+   "path": "hooks.ConfigChange",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：配置 · CHANGE",
+   "description": "用于设置“配置：配置 · CHANGE”。原始键：hooks.ConfigChange；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.CwdChanged",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：CWD · CHANGED",
+   "description": "用于设置“配置：CWD · CHANGED”。原始键：hooks.CwdChanged；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.Elicitation",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：ELICITATION",
+   "description": "用于设置“配置：ELICITATION”。原始键：hooks.Elicitation；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.ElicitationResult",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：ELICITATION · RESULT",
+   "description": "用于设置“配置：ELICITATION · RESULT”。原始键：hooks.ElicitationResult；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.FileChanged",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：文件 · CHANGED",
+   "description": "用于设置“配置：文件 · CHANGED”。原始键：hooks.FileChanged；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.InstructionsLoaded",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：INSTRUCTIONS · LOADED",
+   "description": "用于设置“配置：INSTRUCTIONS · LOADED”。原始键：hooks.InstructionsLoaded；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.MessageDisplay",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：MESSAGE · DISPLAY",
+   "description": "用于设置“配置：MESSAGE · DISPLAY”。原始键：hooks.MessageDisplay；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.Notification",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：NOTIFICATION",
+   "description": "用于设置“配置：NOTIFICATION”。原始键：hooks.Notification；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.PermissionDenied",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：权限 · DENIED",
+   "description": "用于设置“配置：权限 · DENIED”。原始键：hooks.PermissionDenied；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.PermissionRequest",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：权限 · REQUEST",
+   "description": "用于设置“配置：权限 · REQUEST”。原始键：hooks.PermissionRequest；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.PostCompact",
+   "category": "sessions",
+   "type": "array",
+   "label": "配置：POST · COMPACT",
+   "description": "用于设置“配置：POST · COMPACT”。原始键：hooks.PostCompact；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.PostToolBatch",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：POST · 工具 · BATCH",
+   "description": "用于设置“配置：POST · 工具 · BATCH”。原始键：hooks.PostToolBatch；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.PostToolUse",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：POST · 工具 · USE",
+   "description": "用于设置“配置：POST · 工具 · USE”。原始键：hooks.PostToolUse；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.PostToolUseFailure",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：POST · 工具 · USE · FAILURE",
+   "description": "用于设置“配置：POST · 工具 · USE · FAILURE”。原始键：hooks.PostToolUseFailure；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.PreCompact",
+   "category": "sessions",
+   "type": "array",
+   "label": "配置：PRE · COMPACT",
+   "description": "用于设置“配置：PRE · COMPACT”。原始键：hooks.PreCompact；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.PreToolUse",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：PRE · 工具 · USE",
+   "description": "用于设置“配置：PRE · 工具 · USE”。原始键：hooks.PreToolUse；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.SessionEnd",
+   "category": "sessions",
+   "type": "array",
+   "label": "配置：会话 · END",
+   "description": "用于设置“配置：会话 · END”。原始键：hooks.SessionEnd；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.SessionStart",
+   "category": "sessions",
+   "type": "array",
+   "label": "配置：会话 · START",
+   "description": "用于设置“配置：会话 · START”。原始键：hooks.SessionStart；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.Setup",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：SETUP",
+   "description": "用于设置“配置：SETUP”。原始键：hooks.Setup；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.Stop",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：STOP",
+   "description": "用于设置“配置：STOP”。原始键：hooks.Stop；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.StopFailure",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：STOP · FAILURE",
+   "description": "用于设置“配置：STOP · FAILURE”。原始键：hooks.StopFailure；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.SubagentStart",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：SUBAGENT · START",
+   "description": "用于设置“配置：SUBAGENT · START”。原始键：hooks.SubagentStart；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.SubagentStop",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：SUBAGENT · STOP",
+   "description": "用于设置“配置：SUBAGENT · STOP”。原始键：hooks.SubagentStop；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.TaskCompleted",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：TASK · COMPLETED",
+   "description": "用于设置“配置：TASK · COMPLETED”。原始键：hooks.TaskCompleted；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.TaskCreated",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：TASK · CREATED",
+   "description": "用于设置“配置：TASK · CREATED”。原始键：hooks.TaskCreated；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.TeammateIdle",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：TEAMMATE · IDLE",
+   "description": "用于设置“配置：TEAMMATE · IDLE”。原始键：hooks.TeammateIdle；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.UserPromptExpansion",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：用户 · 提示词 · EXPANSION",
+   "description": "用于设置“配置：用户 · 提示词 · EXPANSION”。原始键：hooks.UserPromptExpansion；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.UserPromptSubmit",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：用户 · 提示词 · SUBMIT",
+   "description": "用于设置“配置：用户 · 提示词 · SUBMIT”。原始键：hooks.UserPromptSubmit；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.WorktreeCreate",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：工作树 · CREATE",
+   "description": "用于设置“配置：工作树 · CREATE”。原始键：hooks.WorktreeCreate；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "hooks.WorktreeRemove",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：工作树 · REMOVE",
+   "description": "用于设置“配置：工作树 · REMOVE”。原始键：hooks.WorktreeRemove；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "httpHookAllowedEnvVars",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：HTTP · HOOK · 允许 · ENV · VARS",
+   "description": "用于设置“配置：HTTP · HOOK · 允许 · ENV · VARS”。原始键：httpHookAllowedEnvVars；值类型：对象。",
+   "suggested": [
+    "MY_TOKEN",
+    "HOOK_SECRET"
+   ]
+  },
+  {
+   "path": "includeCoAuthoredBy",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "提交信息添加共同作者",
+   "description": "用于设置“提交信息添加共同作者”。原始键：includeCoAuthoredBy；值类型：对象。",
+   "suggested": true,
+   "default": true
+  },
+  {
+   "path": "includeGitInstructions",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "加载内置 Git 工作流指引",
+   "description": "用于设置“加载内置 Git 工作流指引”。原始键：includeGitInstructions；值类型：对象。",
+   "suggested": true,
+   "default": true
+  },
+  {
+   "path": "inputNeededNotifEnabled",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：INPUT · NEEDED · NOTIF · 启用",
+   "description": "用于设置“配置：INPUT · NEEDED · NOTIF · 启用”。原始键：inputNeededNotifEnabled；值类型：对象。",
+   "suggested": false,
+   "default": false
+  },
+  {
+   "path": "language",
+   "category": "interface",
+   "type": "string",
+   "label": "配置：LANGUAGE",
+   "description": "用于设置“配置：LANGUAGE”。原始键：language；值类型：对象。",
+   "suggested": "japanese"
+  },
+  {
+   "path": "leftArrowOpensAgents",
+   "category": "tools",
+   "type": "boolean",
+   "label": "配置：LEFT · ARROW · OPENS · AGENTS",
+   "description": "用于设置“配置：LEFT · ARROW · OPENS · AGENTS”。原始键：leftArrowOpensAgents；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "managedMcpServers",
+   "category": "tools",
+   "type": "array",
+   "label": "配置：MANAGED · MCP · SERVERS",
+   "description": "用于设置“配置：MANAGED · MCP · SERVERS”。原始键：managedMcpServers；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "maxSkillDescriptionChars",
+   "category": "tools",
+   "type": "integer",
+   "label": "配置：MAX · SKILL · DESCRIPTION · CHARS",
+   "description": "用于设置“配置：MAX · SKILL · DESCRIPTION · CHARS”。原始键：maxSkillDescriptionChars；值类型：对象。",
+   "suggested": 1536,
+   "default": 1536
+  },
+  {
+   "path": "minimumVersion",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：MINIMUM · VERSION",
+   "description": "用于设置“配置：MINIMUM · VERSION”。原始键：minimumVersion；值类型：对象。",
+   "suggested": "2.1.0"
+  },
+  {
+   "path": "modelOverrides",
+   "category": "model",
+   "type": "object",
+   "label": "模型名称覆盖",
+   "description": "用于设置“模型名称覆盖”。原始键：modelOverrides；值类型：对象。",
+   "suggested": {
+    "claude-opus-4-6": "arn:aws:bedrock:us-east-2:123456789012:application-inference-profile/opus-prod"
+   }
+  },
+  {
+   "path": "otelHeadersHelper",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：OTEL · HEADERS · HELPER",
+   "description": "用于设置“配置：OTEL · HEADERS · HELPER”。原始键：otelHeadersHelper；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "outputStyle",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：OUTPUT · STYLE",
+   "description": "用于设置“配置：OUTPUT · STYLE”。原始键：outputStyle；值类型：对象。",
+   "suggested": "default"
+  },
+  {
+   "path": "parentSettingsBehavior",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：PARENT · 设置 · BEHAVIOR",
+   "description": "用于设置“配置：PARENT · 设置 · BEHAVIOR”。原始键：parentSettingsBehavior；值类型：对象。",
+   "suggested": "first-wins",
+   "default": "first-wins",
+   "enum": [
+    "first-wins",
+    "merge"
+   ]
+  },
+  {
+   "path": "permissions.additionalDirectories",
+   "category": "permissions",
+   "type": "array",
+   "label": "额外授权目录",
+   "description": "用于设置“额外授权目录”。原始键：permissions.additionalDirectories；值类型：对象。",
+   "suggested": [
+    "//Users/alice/Documents",
+    "~/projects"
+   ]
+  },
+  {
+   "path": "permissions.allow",
+   "category": "permissions",
+   "type": "array",
+   "label": "始终允许的工具规则",
+   "description": "配置无需询问即可执行的工具规则，例如 Bash(npm run *) 或 Read(./src/**)。",
+   "suggested": []
+  },
+  {
+   "path": "permissions.ask",
+   "category": "permissions",
+   "type": "array",
+   "label": "始终询问的工具规则",
+   "description": "用于设置“始终询问的工具规则”。原始键：permissions.ask；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "permissions.defaultMode",
+   "category": "permissions",
+   "type": "string",
+   "label": "默认权限模式",
+   "description": "设置 Claude Code 的默认权限模式。建议使用“自动接受编辑”；“绕过所有权限”会跳过工具确认，只应在完全隔离的环境中使用。",
+   "suggested": "acceptEdits",
+   "enum": [
+    "acceptEdits",
+    "bypassPermissions",
+    "default",
+    "delegate",
+    "dontAsk",
+    "plan",
+    "auto"
+   ]
+  },
+  {
+   "path": "permissions.deny",
+   "category": "permissions",
+   "type": "array",
+   "label": "始终拒绝的工具规则",
+   "description": "配置始终拒绝执行的工具规则。拒绝规则的优先级高于允许和询问规则。",
+   "suggested": []
+  },
+  {
+   "path": "permissions.disableAutoMode",
+   "category": "permissions",
+   "type": "string",
+   "label": "禁用 Auto 模式",
+   "description": "用于设置“禁用 Auto 模式”。原始键：permissions.disableAutoMode；值类型：对象。",
+   "suggested": "disable",
+   "enum": [
+    "disable"
+   ]
+  },
+  {
+   "path": "permissions.disableBypassPermissionsMode",
+   "category": "permissions",
+   "type": "string",
+   "label": "禁用绕过权限模式",
+   "description": "用于设置“禁用绕过权限模式”。原始键：permissions.disableBypassPermissionsMode；值类型：对象。",
+   "suggested": "disable",
+   "enum": [
+    "disable"
+   ]
+  },
+  {
+   "path": "plansDirectory",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：PLANS · DIRECTORY",
+   "description": "用于设置“配置：PLANS · DIRECTORY”。原始键：plansDirectory；值类型：对象。",
+   "suggested": "~/.claude/plans",
+   "default": "~/.claude/plans"
+  },
+  {
+   "path": "pluginConfigs",
+   "category": "updates",
+   "type": "object",
+   "label": "配置：插件 · CONFIGS",
+   "description": "用于设置“配置：插件 · CONFIGS”。原始键：pluginConfigs；值类型：对象。",
+   "suggested": {}
+  },
+  {
+   "path": "pluginSuggestionMarketplaces",
+   "category": "updates",
+   "type": "array",
+   "label": "配置：插件 · SUGGESTION · MARKETPLACES",
+   "description": "用于设置“配置：插件 · SUGGESTION · MARKETPLACES”。原始键：pluginSuggestionMarketplaces；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "pluginTrustMessage",
+   "category": "updates",
+   "type": "string",
+   "label": "配置：插件 · TRUST · MESSAGE",
+   "description": "用于设置“配置：插件 · TRUST · MESSAGE”。原始键：pluginTrustMessage；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "policyHelper.path",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：PATH",
+   "description": "用于设置“配置：PATH”。原始键：policyHelper.path；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "policyHelper.refreshIntervalMs",
+   "category": "advanced",
+   "type": "integer",
+   "label": "配置：REFRESH · INTERVAL · MS",
+   "description": "用于设置“配置：REFRESH · INTERVAL · MS”。原始键：policyHelper.refreshIntervalMs；值类型：对象。",
+   "suggested": 0
+  },
+  {
+   "path": "policyHelper.timeoutMs",
+   "category": "advanced",
+   "type": "integer",
+   "label": "配置：TIMEOUT · MS",
+   "description": "用于设置“配置：TIMEOUT · MS”。原始键：policyHelper.timeoutMs；值类型：对象。",
+   "suggested": 0
+  },
+  {
+   "path": "preferredNotifChannel",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：PREFERRED · NOTIF · CHANNEL",
+   "description": "用于设置“配置：PREFERRED · NOTIF · CHANNEL”。原始键：preferredNotifChannel；值类型：对象。",
+   "suggested": "auto",
+   "default": "auto",
+   "enum": [
+    "auto",
+    "terminal_bell",
+    "iterm2",
+    "iterm2_with_bell",
+    "kitty",
+    "ghostty",
+    "notifications_disabled"
+   ]
+  },
+  {
+   "path": "prefersReducedMotion",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：PREFERS · REDUCED · MOTION",
+   "description": "用于设置“配置：PREFERS · REDUCED · MOTION”。原始键：prefersReducedMotion；值类型：对象。",
+   "suggested": false,
+   "default": false
+  },
+  {
+   "path": "prUrlTemplate",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：PR · URL · TEMPLATE",
+   "description": "用于设置“配置：PR · URL · TEMPLATE”。原始键：prUrlTemplate；值类型：对象。",
+   "suggested": "https://reviews.example.com/{owner}/{repo}/pull/{number}"
+  },
+  {
+   "path": "remoteControlAtStartup",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：远程 · CONTROL · AT · STARTUP",
+   "description": "用于设置“配置：远程 · CONTROL · AT · STARTUP”。原始键：remoteControlAtStartup；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "requiredMaximumVersion",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：REQUIRED · MAXIMUM · VERSION",
+   "description": "用于设置“配置：REQUIRED · MAXIMUM · VERSION”。原始键：requiredMaximumVersion；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "requiredMinimumVersion",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：REQUIRED · MINIMUM · VERSION",
+   "description": "用于设置“配置：REQUIRED · MINIMUM · VERSION”。原始键：requiredMinimumVersion；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "respectGitignore",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：RESPECT · GITIGNORE",
+   "description": "用于设置“配置：RESPECT · GITIGNORE”。原始键：respectGitignore；值类型：对象。",
+   "suggested": true,
+   "default": true
+  },
+  {
+   "path": "respondToBashCommands",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：RESPOND · TO · BASH · COMMANDS",
+   "description": "用于设置“配置：RESPOND · TO · BASH · COMMANDS”。原始键：respondToBashCommands；值类型：对象。",
+   "suggested": true,
+   "default": true
+  },
+  {
+   "path": "sandbox.allowAppleEvents",
+   "category": "sandbox",
+   "type": "boolean",
+   "label": "配置：允许 · APPLE · EVENTS",
+   "description": "用于设置“配置：允许 · APPLE · EVENTS”。原始键：sandbox.allowAppleEvents；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "sandbox.allowUnsandboxedCommands",
+   "category": "sandbox",
+   "type": "boolean",
+   "label": "配置：允许 · UNSANDBOXED · COMMANDS",
+   "description": "用于设置“配置：允许 · UNSANDBOXED · COMMANDS”。原始键：sandbox.allowUnsandboxedCommands；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "sandbox.autoAllowBashIfSandboxed",
+   "category": "sandbox",
+   "type": "boolean",
+   "label": "沙箱内 Bash 自动允许",
+   "description": "用于设置“沙箱内 Bash 自动允许”。原始键：sandbox.autoAllowBashIfSandboxed；值类型：对象。",
+   "suggested": true,
+   "default": true
+  },
+  {
+   "path": "sandbox.bwrapPath",
+   "category": "sandbox",
+   "type": "string",
+   "label": "配置：BWRAP · PATH",
+   "description": "用于设置“配置：BWRAP · PATH”。原始键：sandbox.bwrapPath；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "sandbox.credentials.envVars",
+   "category": "sandbox",
+   "type": "array",
+   "label": "配置：ENV · VARS",
+   "description": "用于设置“配置：ENV · VARS”。原始键：sandbox.credentials.envVars；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "sandbox.credentials.files",
+   "category": "sandbox",
+   "type": "array",
+   "label": "配置：文件",
+   "description": "用于设置“配置：文件”。原始键：sandbox.credentials.files；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "sandbox.enabled",
+   "category": "sandbox",
+   "type": "boolean",
+   "label": "启用 Claude 自带 Bash 沙箱",
+   "description": "用于设置“启用 Claude 自带 Bash 沙箱”。原始键：sandbox.enabled；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "sandbox.enabledPlatforms",
+   "category": "sandbox",
+   "type": "array",
+   "label": "配置：启用 · PLATFORMS",
+   "description": "用于设置“配置：启用 · PLATFORMS”。原始键：sandbox.enabledPlatforms；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "sandbox.enableWeakerNestedSandbox",
+   "category": "sandbox",
+   "type": "boolean",
+   "label": "配置：ENABLE · WEAKER · NESTED · 沙箱",
+   "description": "用于设置“配置：ENABLE · WEAKER · NESTED · 沙箱”。原始键：sandbox.enableWeakerNestedSandbox；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "sandbox.enableWeakerNetworkIsolation",
+   "category": "sandbox",
+   "type": "boolean",
+   "label": "配置：ENABLE · WEAKER · 网络 · ISOLATION",
+   "description": "用于设置“配置：ENABLE · WEAKER · 网络 · ISOLATION”。原始键：sandbox.enableWeakerNetworkIsolation；值类型：对象。",
+   "suggested": false,
+   "default": false
+  },
+  {
+   "path": "sandbox.excludedCommands",
+   "category": "sandbox",
+   "type": "array",
+   "label": "配置：EXCLUDED · COMMANDS",
+   "description": "用于设置“配置：EXCLUDED · COMMANDS”。原始键：sandbox.excludedCommands；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "sandbox.failIfUnavailable",
+   "category": "sandbox",
+   "type": "boolean",
+   "label": "沙箱不可用时拒绝启动",
+   "description": "用于设置“沙箱不可用时拒绝启动”。原始键：sandbox.failIfUnavailable；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "sandbox.filesystem.allowManagedReadPathsOnly",
+   "category": "sandbox",
+   "type": "boolean",
+   "label": "配置：允许 · MANAGED · READ · PATHS · ONLY",
+   "description": "用于设置“配置：允许 · MANAGED · READ · PATHS · ONLY”。原始键：sandbox.filesystem.allowManagedReadPathsOnly；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "sandbox.filesystem.allowRead",
+   "category": "sandbox",
+   "type": "array",
+   "label": "配置：允许 · READ",
+   "description": "用于设置“配置：允许 · READ”。原始键：sandbox.filesystem.allowRead；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "sandbox.filesystem.allowWrite",
+   "category": "sandbox",
+   "type": "array",
+   "label": "配置：允许 · WRITE",
+   "description": "用于设置“配置：允许 · WRITE”。原始键：sandbox.filesystem.allowWrite；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "sandbox.filesystem.denyRead",
+   "category": "sandbox",
+   "type": "array",
+   "label": "配置：拒绝 · READ",
+   "description": "用于设置“配置：拒绝 · READ”。原始键：sandbox.filesystem.denyRead；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "sandbox.filesystem.denyWrite",
+   "category": "sandbox",
+   "type": "array",
+   "label": "配置：拒绝 · WRITE",
+   "description": "用于设置“配置：拒绝 · WRITE”。原始键：sandbox.filesystem.denyWrite；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "sandbox.ignoreViolations",
+   "category": "sandbox",
+   "type": "object",
+   "label": "配置：IGNORE · VIOLATIONS",
+   "description": "用于设置“配置：IGNORE · VIOLATIONS”。原始键：sandbox.ignoreViolations；值类型：对象。",
+   "suggested": {}
+  },
+  {
+   "path": "sandbox.network.allowAllUnixSockets",
+   "category": "sandbox",
+   "type": "boolean",
+   "label": "配置：允许 · ALL · UNIX · SOCKETS",
+   "description": "用于设置“配置：允许 · ALL · UNIX · SOCKETS”。原始键：sandbox.network.allowAllUnixSockets；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "sandbox.network.allowedDomains",
+   "category": "sandbox",
+   "type": "array",
+   "label": "配置：允许 · DOMAINS",
+   "description": "用于设置“配置：允许 · DOMAINS”。原始键：sandbox.network.allowedDomains；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "sandbox.network.allowLocalBinding",
+   "category": "sandbox",
+   "type": "boolean",
+   "label": "配置：允许 · LOCAL · BINDING",
+   "description": "用于设置“配置：允许 · LOCAL · BINDING”。原始键：sandbox.network.allowLocalBinding；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "sandbox.network.allowMachLookup",
+   "category": "sandbox",
+   "type": "array",
+   "label": "配置：允许 · MACH · LOOKUP",
+   "description": "用于设置“配置：允许 · MACH · LOOKUP”。原始键：sandbox.network.allowMachLookup；值类型：对象。",
+   "suggested": [
+    "com.apple.coresimulator.*"
+   ]
+  },
+  {
+   "path": "sandbox.network.allowManagedDomainsOnly",
+   "category": "sandbox",
+   "type": "boolean",
+   "label": "配置：允许 · MANAGED · DOMAINS · ONLY",
+   "description": "用于设置“配置：允许 · MANAGED · DOMAINS · ONLY”。原始键：sandbox.network.allowManagedDomainsOnly；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "sandbox.network.allowUnixSockets",
+   "category": "sandbox",
+   "type": "array",
+   "label": "配置：允许 · UNIX · SOCKETS",
+   "description": "用于设置“配置：允许 · UNIX · SOCKETS”。原始键：sandbox.network.allowUnixSockets；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "sandbox.network.deniedDomains",
+   "category": "sandbox",
+   "type": "array",
+   "label": "配置：DENIED · DOMAINS",
+   "description": "用于设置“配置：DENIED · DOMAINS”。原始键：sandbox.network.deniedDomains；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "sandbox.network.httpProxyPort",
+   "category": "sandbox",
+   "type": "integer",
+   "label": "配置：HTTP · PROXY · PORT",
+   "description": "用于设置“配置：HTTP · PROXY · PORT”。原始键：sandbox.network.httpProxyPort；值类型：对象。",
+   "suggested": 0
+  },
+  {
+   "path": "sandbox.network.socksProxyPort",
+   "category": "sandbox",
+   "type": "integer",
+   "label": "配置：SOCKS · PROXY · PORT",
+   "description": "用于设置“配置：SOCKS · PROXY · PORT”。原始键：sandbox.network.socksProxyPort；值类型：对象。",
+   "suggested": 0
+  },
+  {
+   "path": "sandbox.ripgrep.args",
+   "category": "sandbox",
+   "type": "array",
+   "label": "配置：ARGS",
+   "description": "用于设置“配置：ARGS”。原始键：sandbox.ripgrep.args；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "sandbox.ripgrep.command",
+   "category": "sandbox",
+   "type": "string",
+   "label": "配置：COMMAND",
+   "description": "用于设置“配置：COMMAND”。原始键：sandbox.ripgrep.command；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "sandbox.socatPath",
+   "category": "sandbox",
+   "type": "string",
+   "label": "配置：SOCAT · PATH",
+   "description": "用于设置“配置：SOCAT · PATH”。原始键：sandbox.socatPath；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "showClearContextOnPlanAccept",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：SHOW · CLEAR · CONTEXT · ON · PLAN · ACCEPT",
+   "description": "用于设置“配置：SHOW · CLEAR · CONTEXT · ON · PLAN · ACCEPT”。原始键：showClearContextOnPlanAccept；值类型：对象。",
+   "suggested": false,
+   "default": false
+  },
+  {
+   "path": "showThinkingSummaries",
+   "category": "model",
+   "type": "boolean",
+   "label": "显示思考摘要",
+   "description": "用于设置“显示思考摘要”。原始键：showThinkingSummaries；值类型：对象。",
+   "suggested": false,
+   "default": false
+  },
+  {
+   "path": "showTurnDuration",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：SHOW · TURN · DURATION",
+   "description": "用于设置“配置：SHOW · TURN · DURATION”。原始键：showTurnDuration；值类型：对象。",
+   "suggested": true,
+   "default": true
+  },
+  {
+   "path": "skillListingBudgetFraction",
+   "category": "tools",
+   "type": "number",
+   "label": "配置：SKILL · LISTING · BUDGET · FRACTION",
+   "description": "用于设置“配置：SKILL · LISTING · BUDGET · FRACTION”。原始键：skillListingBudgetFraction；值类型：对象。",
+   "suggested": 0.01,
+   "default": 0.01
+  },
+  {
+   "path": "skillOverrides",
+   "category": "tools",
+   "type": "object",
+   "label": "配置：SKILL · OVERRIDES",
+   "description": "用于设置“配置：SKILL · OVERRIDES”。原始键：skillOverrides；值类型：对象。",
+   "suggested": {
+    "legacy-context": "name-only",
+    "deploy": "off"
+   }
+  },
+  {
+   "path": "skipDangerousModePermissionPrompt",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：SKIP · DANGEROUS · 模式 · 权限 · 提示词",
+   "description": "用于设置“配置：SKIP · DANGEROUS · 模式 · 权限 · 提示词”。原始键：skipDangerousModePermissionPrompt；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "skippedMarketplaces",
+   "category": "updates",
+   "type": "array",
+   "label": "配置：SKIPPED · MARKETPLACES",
+   "description": "用于设置“配置：SKIPPED · MARKETPLACES”。原始键：skippedMarketplaces；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "skippedPlugins",
+   "category": "updates",
+   "type": "array",
+   "label": "配置：SKIPPED · PLUGINS",
+   "description": "用于设置“配置：SKIPPED · PLUGINS”。原始键：skippedPlugins；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "skipWebFetchPreflight",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：SKIP · WEB · FETCH · PREFLIGHT",
+   "description": "用于设置“配置：SKIP · WEB · FETCH · PREFLIGHT”。原始键：skipWebFetchPreflight；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "spinnerTipsEnabled",
+   "category": "interface",
+   "type": "boolean",
+   "label": "配置：SPINNER · TIPS · 启用",
+   "description": "用于设置“配置：SPINNER · TIPS · 启用”。原始键：spinnerTipsEnabled；值类型：对象。",
+   "suggested": true,
+   "default": true
+  },
+  {
+   "path": "spinnerTipsOverride.excludeDefault",
+   "category": "interface",
+   "type": "boolean",
+   "label": "配置：EXCLUDE · 默认",
+   "description": "用于设置“配置：EXCLUDE · 默认”。原始键：spinnerTipsOverride.excludeDefault；值类型：对象。",
+   "suggested": false,
+   "default": false
+  },
+  {
+   "path": "spinnerTipsOverride.tips",
+   "category": "interface",
+   "type": "array",
+   "label": "配置：TIPS",
+   "description": "用于设置“配置：TIPS”。原始键：spinnerTipsOverride.tips；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "spinnerVerbs.mode",
+   "category": "interface",
+   "type": "string",
+   "label": "配置：模式",
+   "description": "用于设置“配置：模式”。原始键：spinnerVerbs.mode；值类型：对象。",
+   "suggested": "append",
+   "enum": [
+    "append",
+    "replace"
+   ]
+  },
+  {
+   "path": "spinnerVerbs.verbs",
+   "category": "interface",
+   "type": "array",
+   "label": "配置：VERBS",
+   "description": "用于设置“配置：VERBS”。原始键：spinnerVerbs.verbs；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "sshConfigs",
+   "category": "advanced",
+   "type": "array",
+   "label": "配置：SSH · CONFIGS",
+   "description": "用于设置“配置：SSH · CONFIGS”。原始键：sshConfigs；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "sshHostAllowlist",
+   "category": "advanced",
+   "type": "array",
+   "label": "配置：SSH · HOST · ALLOWLIST",
+   "description": "用于设置“配置：SSH · HOST · ALLOWLIST”。原始键：sshHostAllowlist；值类型：对象。",
+   "suggested": []
+  },
+  {
+   "path": "statusLine.command",
+   "category": "interface",
+   "type": "string",
+   "label": "配置：COMMAND",
+   "description": "用于设置“配置：COMMAND”。原始键：statusLine.command；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "statusLine.hideVimModeIndicator",
+   "category": "interface",
+   "type": "boolean",
+   "label": "配置：HIDE · VIM · 模式 · INDICATOR",
+   "description": "用于设置“配置：HIDE · VIM · 模式 · INDICATOR”。原始键：statusLine.hideVimModeIndicator；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "statusLine.padding",
+   "category": "interface",
+   "type": "number",
+   "label": "配置：PADDING",
+   "description": "用于设置“配置：PADDING”。原始键：statusLine.padding；值类型：对象。",
+   "suggested": 0
+  },
+  {
+   "path": "statusLine.refreshInterval",
+   "category": "interface",
+   "type": "integer",
+   "label": "配置：REFRESH · INTERVAL",
+   "description": "用于设置“配置：REFRESH · INTERVAL”。原始键：statusLine.refreshInterval；值类型：对象。",
+   "suggested": 0
+  },
+  {
+   "path": "statusLine.type",
+   "category": "interface",
+   "type": "string",
+   "label": "配置：TYPE",
+   "description": "用于设置“配置：TYPE”。原始键：statusLine.type；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "strictKnownMarketplaces",
+   "category": "updates",
+   "type": "array",
+   "label": "配置：STRICT · KNOWN · MARKETPLACES",
+   "description": "用于设置“配置：STRICT · KNOWN · MARKETPLACES”。原始键：strictKnownMarketplaces；值类型：对象。",
+   "suggested": [
+    {
+     "source": "github",
+     "repo": "acme-corp/approved-plugins"
+    },
+    {
+     "source": "npm",
+     "package": "@acme-corp/compliance-plugins"
+    }
+   ]
+  },
+  {
+   "path": "strictPluginOnlyCustomization",
+   "category": "updates",
+   "type": "boolean",
+   "label": "配置：STRICT · 插件 · ONLY · CUSTOMIZATION",
+   "description": "用于设置“配置：STRICT · 插件 · ONLY · CUSTOMIZATION”。原始键：strictPluginOnlyCustomization；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "subagentStatusLine.command",
+   "category": "tools",
+   "type": "string",
+   "label": "配置：COMMAND",
+   "description": "用于设置“配置：COMMAND”。原始键：subagentStatusLine.command；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "subagentStatusLine.type",
+   "category": "tools",
+   "type": "string",
+   "label": "配置：TYPE",
+   "description": "用于设置“配置：TYPE”。原始键：subagentStatusLine.type；值类型：对象。",
+   "suggested": ""
+  },
+  {
+   "path": "syntaxHighlightingDisabled",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：SYNTAX · HIGHLIGHTING · DISABLED",
+   "description": "用于设置“配置：SYNTAX · HIGHLIGHTING · DISABLED”。原始键：syntaxHighlightingDisabled；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "teammateMode",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：TEAMMATE · 模式",
+   "description": "用于设置“配置：TEAMMATE · 模式”。原始键：teammateMode；值类型：对象。",
+   "suggested": "in-process",
+   "default": "in-process",
+   "enum": [
+    "auto",
+    "in-process",
+    "tmux",
+    "iterm2"
+   ]
+  },
+  {
+   "path": "terminalProgressBarEnabled",
+   "category": "interface",
+   "type": "boolean",
+   "label": "配置：TERMINAL · PROGRESS · BAR · 启用",
+   "description": "用于设置“配置：TERMINAL · PROGRESS · BAR · 启用”。原始键：terminalProgressBarEnabled；值类型：对象。",
+   "suggested": true,
+   "default": true
+  },
+  {
+   "path": "theme",
+   "category": "interface",
+   "type": "string",
+   "label": "配置：THEME",
+   "description": "用于设置“配置：THEME”。原始键：theme；值类型：对象。",
+   "suggested": "auto",
+   "enum": [
+    "auto",
+    "dark",
+    "light",
+    "dark-daltonized",
+    "light-daltonized",
+    "dark-ansi",
+    "light-ansi"
+   ]
+  },
+  {
+   "path": "tui",
+   "category": "interface",
+   "type": "string",
+   "label": "配置：TUI",
+   "description": "用于设置“配置：TUI”。原始键：tui；值类型：对象。",
+   "suggested": "fullscreen",
+   "enum": [
+    "fullscreen",
+    "default"
+   ]
+  },
+  {
+   "path": "useAutoModeDuringPlan",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：USE · 自动 · 模式 · DURING · PLAN",
+   "description": "用于设置“配置：USE · 自动 · 模式 · DURING · PLAN”。原始键：useAutoModeDuringPlan；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "verbose",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：VERBOSE",
+   "description": "用于设置“配置：VERBOSE”。原始键：verbose；值类型：对象。",
+   "suggested": false,
+   "default": false
+  },
+  {
+   "path": "viewMode",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：VIEW · 模式",
+   "description": "用于设置“配置：VIEW · 模式”。原始键：viewMode；值类型：对象。",
+   "suggested": "default",
+   "enum": [
+    "default",
+    "verbose",
+    "focus"
+   ]
+  },
+  {
+   "path": "voice.autoSubmit",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：自动 · SUBMIT",
+   "description": "用于设置“配置：自动 · SUBMIT”。原始键：voice.autoSubmit；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "voice.enabled",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：启用",
+   "description": "用于设置“配置：启用”。原始键：voice.enabled；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "voice.mode",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：模式",
+   "description": "用于设置“配置：模式”。原始键：voice.mode；值类型：对象。",
+   "suggested": "hold",
+   "enum": [
+    "hold",
+    "tap"
+   ]
+  },
+  {
+   "path": "voiceEnabled",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：VOICE · 启用",
+   "description": "用于设置“配置：VOICE · 启用”。原始键：voiceEnabled；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "wheelScrollAccelerationEnabled",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：WHEEL · SCROLL · ACCELERATION · 启用",
+   "description": "用于设置“配置：WHEEL · SCROLL · ACCELERATION · 启用”。原始键：wheelScrollAccelerationEnabled；值类型：对象。",
+   "suggested": false
+  },
+  {
+   "path": "workflowKeywordTriggerEnabled",
+   "category": "tools",
+   "type": "boolean",
+   "label": "配置：WORKFLOW · KEYWORD · TRIGGER · 启用",
+   "description": "用于设置“配置：WORKFLOW · KEYWORD · TRIGGER · 启用”。原始键：workflowKeywordTriggerEnabled；值类型：对象。",
+   "suggested": true,
+   "default": true
+  },
+  {
+   "path": "worktree.baseRef",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：BASE · REF",
+   "description": "用于设置“配置：BASE · REF”。原始键：worktree.baseRef；值类型：对象。",
+   "suggested": "fresh",
+   "default": "fresh",
+   "enum": [
+    "fresh",
+    "head"
+   ]
+  },
+  {
+   "path": "worktree.bgIsolation",
+   "category": "advanced",
+   "type": "string",
+   "label": "配置：BG · ISOLATION",
+   "description": "用于设置“配置：BG · ISOLATION”。原始键：worktree.bgIsolation；值类型：对象。",
+   "suggested": "worktree",
+   "default": "worktree",
+   "enum": [
+    "worktree",
+    "none"
+   ]
+  },
+  {
+   "path": "worktree.sparsePaths",
+   "category": "advanced",
+   "type": "array",
+   "label": "配置：SPARSE · PATHS",
+   "description": "用于设置“配置：SPARSE · PATHS”。原始键：worktree.sparsePaths；值类型：对象。",
+   "suggested": [
+    "packages/my-app",
+    "shared/utils"
+   ]
+  },
+  {
+   "path": "worktree.symlinkDirectories",
+   "category": "advanced",
+   "type": "array",
+   "label": "配置：SYMLINK · DIRECTORIES",
+   "description": "用于设置“配置：SYMLINK · DIRECTORIES”。原始键：worktree.symlinkDirectories；值类型：对象。",
+   "suggested": [
+    "node_modules",
+    ".cache"
+   ]
+  },
+  {
+   "path": "wslInheritsWindowsSettings",
+   "category": "advanced",
+   "type": "boolean",
+   "label": "配置：WSL · INHERITS · WINDOWS · 设置",
+   "description": "用于设置“配置：WSL · INHERITS · WINDOWS · 设置”。原始键：wslInheritsWindowsSettings；值类型：对象。",
+   "suggested": false
+  }
+ ]
+}

@@ -1,0 +1,80 @@
+"""Offline packaging checks. Run with python3 -B packaging/lee-macos/test_bundle.py."""
+import gzip
+import io
+from pathlib import Path
+import tarfile
+import tempfile
+import unittest
+from unittest import mock
+import zipfile
+
+import bundle
+from smoke import verify_resources
+
+
+class PackagingTest(unittest.TestCase):
+    def test_installer_icon(self):
+        icons = bundle.icon_images((bundle.ROOT / "packaging/windows/LeeSandbox.ico").read_bytes())
+        self.assertEqual(icons[128], (bundle.ROOT / "internal/sbx/web/lee-icon.png").read_bytes())
+        self.assertEqual(max(icons), 256)
+        with self.assertRaises(ValueError):
+            bundle.icon_images((bundle.ROOT / "packaging/windows/LeeSandbox.ico").read_bytes()[:-2])
+
+    def test_wrong_digest(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("subprocess.run"):
+            path = Path(tmp) / "wrong"
+            path.write_bytes(b"invalid")
+            with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                bundle.fetch("https://invalid.example/fixture", "0" * 64, path)
+
+    def test_slices(self):
+        for arch in ("arm64", "amd64"):
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as tmp:
+                self.exercise(Path(tmp), arch)
+
+    def exercise(self, tmp, arch):
+        def download(url, digest, path):
+            self.assertRegex(digest, "^[0-9a-f]{64}$")
+            self.assertTrue(url.startswith("https://"))
+            if path.name == "LICENSE":
+                path.write_text("test license")
+            elif path.name.endswith(".tar.gz"):
+                with tarfile.open(path, "w:gz") as tar:
+                    member = tarfile.TarInfo("fixture/sing-box")
+                    member.size = 5
+                    tar.addfile(member, io.BytesIO(b"valid"))
+                    tar.addfile(tarfile.TarInfo("../unexpected"))
+            elif path.name.endswith(".zip"):
+                with zipfile.ZipFile(path, "w") as z:
+                    z.writestr("xray", b"valid")
+                    z.writestr("../unexpected", b"not an app file")
+            else:
+                path.write_bytes(gzip.compress(b"valid"))
+
+        version, commit = "0.5.0", "e" * 40
+        app = tmp / "image/LeeSandbox.app"
+        res = app / "Contents/Resources"
+        runtime = res / "runtime-assets"
+        runtime.mkdir(parents=True)
+        prepare_proxies = bundle.proxies
+        with mock.patch.object(bundle, "make_icon"), mock.patch.object(
+                bundle, "proxies", side_effect=lambda *args: prepare_proxies(*args, download=download)):
+            bundle.prepare(app, arch, version, commit)
+        self.assertFalse((res / "unexpected").exists())
+        (res / "LeeSandbox.icns").write_bytes(b"icns")
+        for name in ("sing-box", "xray", "mihomo"):
+            self.assertEqual((runtime / f"{name}-darwin-{arch}").read_bytes(), b"valid")
+        machine, name = {"amd64": (62, "x86_64"), "arm64": (183, "aarch64")}[arch]
+        payload = b"\x7fELF\x02\x01" + b"\x00" * 12 + machine.to_bytes(2, "little")
+        (runtime / f"share/lima/lima-guestagent.Linux-{name}").write_bytes(payload)
+        (runtime / f"guestd-linux-{arch}").write_bytes(payload)
+        (runtime / "sbx-guestd.service").write_bytes(b"service")
+        bundle.record(app, arch, version, commit)
+        verify_resources(app, arch, version, commit)
+        (runtime / "sbx-guestd.service").write_bytes(b"tampered")
+        with self.assertRaisesRegex(RuntimeError, "Runtime mismatch"):
+            verify_resources(app, arch, version, commit)
+
+
+if __name__ == "__main__":
+    unittest.main()

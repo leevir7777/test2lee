@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Build the same sbx workbench as Windows on a native macOS runner.
+# The default signature is ad hoc. No credentials, publication or notarization.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+root="$(pwd -P)"
+[[ "$(uname -s)" == Darwin ]] || { echo 'Run on macOS with Xcode Command Line Tools.' >&2; exit 1; }
+case "$(uname -m)" in
+  arm64)  arch=arm64; linux_arch=aarch64 ;;
+  x86_64) arch=amd64; linux_arch=x86_64 ;;
+  *) echo 'Unsupported macOS architecture' >&2; exit 1 ;;
+esac
+export GOOS=darwin GOARCH="$arch" CGO_ENABLED=1 MACOSX_DEPLOYMENT_TARGET=13.0
+CC="$(xcrun --find clang)"
+export CC
+version=$(tr -d '\r\n' < VERSION)
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || { echo 'Invalid VERSION' >&2; exit 1; }
+commit=$(git rev-parse HEAD)
+lima=$(tr -d '\r\n' < internal/limaembed/lima-version)
+if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+  echo 'Build the committed source from a clean checkout.' >&2
+  exit 1
+fi
+prefix="LeeSandbox-$version-macos-$arch"
+mkdir -p dist
+[[ ! -L dist ]] || { echo 'Refusing a linked dist directory' >&2; exit 1; }
+stage=$(mktemp -d "$root/dist/.lee-macos.XXXXXXXX")
+cleanup() {
+  if [[ "$stage" == "$root/dist/.lee-macos."* && -d "$stage" && ! -L "$stage" ]]; then
+    rm -rf -- "$stage"
+  fi
+}
+trap cleanup EXIT
+app="$stage/image/LeeSandbox.app"
+bin="$app/Contents/MacOS"
+res="$app/Contents/Resources"
+runtime="$res/runtime-assets"
+tools="$root/packaging/lee-macos"
+mkdir -p "$bin" "$runtime/bin" "$runtime/share/lima"
+python3 "$tools/bundle.py" prepare "$app" "$arch" "$version" "$commit"
+plutil -lint "$app/Contents/Info.plist"
+iconutil -c icns "$stage/LeeSandbox.iconset" -o "$res/LeeSandbox.icns"
+
+echo "Building Lee Sandbox $version ($arch) from $commit"
+module=$(go list -m -f '{{.Path}}')
+flags="-s -w -X $module/internal/sbx.BuildVersion=$version -X $module/internal/sbx.BuildCommit=$commit"
+go build -trimpath -mod=readonly -ldflags "$flags" -o "$bin/LeeSandbox" ./cmd/leesandbox
+go build -trimpath -mod=readonly -ldflags "$flags" -o "$bin/sandbox" ./cmd/sbx
+lima_module=github.com/lima-vm/lima/v2
+lima_flags="-s -w -X $lima_module/pkg/version.Version=$lima"
+go build -trimpath -mod=readonly -ldflags "$lima_flags" -o "$runtime/bin/limactl" "$lima_module/cmd/limactl"
+GOOS=linux CGO_ENABLED=0 go build -trimpath -mod=readonly -ldflags "$lima_flags" \
+  -o "$runtime/share/lima/lima-guestagent.Linux-$linux_arch" "$lima_module/cmd/lima-guestagent"
+GOOS=linux CGO_ENABLED=0 go build -trimpath -mod=readonly -ldflags '-s -w' \
+  -o "$runtime/guestd-linux-$arch" ./cmd/sbx-guestd
+cp scripts/sbx-guestd.service "$runtime/sbx-guestd.service"
+
+# Sign nested native executables before hashing. Only the VM manager gets VZ.
+sign=(codesign --force --sign "${LEE_MAC_SIGN_IDENTITY:--}")
+if [[ "${LEE_MAC_SIGN_IDENTITY:--}" != '-' ]]; then
+  sign+=(--timestamp --options runtime)
+fi
+for exe in "$bin/LeeSandbox" "$bin/sandbox" "$runtime/bin/limactl" \
+    "$runtime/sing-box-darwin-$arch" "$runtime/mihomo-darwin-$arch" "$runtime/xray-darwin-$arch"; do
+  lipo "$exe" -verify_arch "$(uname -m)"
+  [[ "$exe" != "$bin/LeeSandbox" ]] || continue
+  if [[ "$exe" == "$runtime/bin/limactl" ]]; then
+    "${sign[@]}" --entitlements third_party/lima/vz.entitlements "$exe"
+  else
+    "${sign[@]}" "$exe"
+  fi
+  codesign --verify --strict "$exe"
+done
+python3 "$tools/bundle.py" record "$app" "$arch" "$version" "$commit"
+"${sign[@]}" "$app"
+codesign --verify --deep --strict --verbose=2 "$app"
+python3 "$tools/smoke.py" "$app" "$arch" "$version" "$commit"
+
+# Verify the archives before publishing either output to dist.
+ditto -c -k --keepParent "$app" "$stage/$prefix.zip"
+ditto -x -k "$stage/$prefix.zip" "$stage/recheck"
+codesign --verify --deep --strict "$stage/recheck/LeeSandbox.app"
+ln -s /Applications "$stage/image/Applications"
+hdiutil create -quiet -fs HFS+ -format UDZO -volname 'Lee Sandbox' -srcfolder "$stage/image" "$stage/$prefix.dmg"
+hdiutil verify -quiet "$stage/$prefix.dmg"
+(
+  cd "$stage"
+  shasum -a 256 "$prefix.dmg" "$prefix.zip" > "$prefix-SHA256SUMS.txt"
+  shasum -a 256 -c "$prefix-SHA256SUMS.txt"
+)
+mv "$stage/$prefix.dmg" "$stage/$prefix.zip" "$stage/$prefix-SHA256SUMS.txt" dist/
+echo "Verified dist/$prefix.dmg and dist/$prefix.zip"

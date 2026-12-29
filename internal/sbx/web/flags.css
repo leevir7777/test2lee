@@ -1,0 +1,14 @@
+/* Country artwork: flag-icons 7.10.0, MIT. See /flags/LICENSE.txt. */
+.exit-country-flag {
+  display: inline-block;
+  width: 16px;
+  height: 12px;
+  vertical-align: -1px;
+  margin-inline-end: 5px;
+  border-radius: 2px;
+  outline: 1px solid rgb(95 109 131 / 23%);
+  outline-offset: -1px;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+}

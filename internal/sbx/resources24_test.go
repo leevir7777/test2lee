@@ -1,0 +1,182 @@
+package sbx
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func resourceFixture24(t *testing.T, status Status) (*Service, *Sandbox) {
+	t.Helper()
+	s := newV030Service(t)
+	sb := NewSandbox("resource-test")
+	sb.Status = status
+	if err := s.Store.CreateSandbox(sb); err != nil {
+		t.Fatal(err)
+	}
+	s.runtime = &Runtime{Paths: s.Paths}
+	s.runtime.runningFn = func(string) (bool, error) { return true, nil }
+	s.runtime.scriptFn = func(*Sandbox, string) (string, error) {
+		t.Fatal("unexpected guest command")
+		return "", errors.New("unexpected guest command")
+	}
+	return s, sb
+}
+
+func TestWSLResources24Regression(t *testing.T) {
+	t.Run("localized-free-without-memory-row", func(t *testing.T) {
+		s, sb := resourceFixture24(t, StatusRunning)
+		s.runtime.scriptFn = func(*Sandbox, string) (string, error) {
+			// nproc and df succeeded but free printed a localized row label.
+			return "8\n512000 12420 499580\n", nil
+		}
+		res, err := s.Resources(context.Background(), sb.ID)
+		if err != nil || res.ActualAvailable || res.MemoryMB != 0 {
+			t.Fatal("disk size was accepted as guest RAM after the memory row was omitted")
+		}
+	})
+	t.Run("lima-defaults", func(t *testing.T) {
+		s, sb := resourceFixture24(t, StatusStopped)
+		s.runtime.runningFn = func(string) (bool, error) { return false, nil }
+		res, err := s.Resources(context.Background(), sb.ID)
+		if err != nil || strings.Contains(res.Configured, "cpus") || strings.Contains(res.Configured, "memory_gib") {
+			t.Fatal("WSL resources advertised Lima defaults")
+		}
+	})
+	t.Run("access-error", func(t *testing.T) {
+		s, sb := resourceFixture24(t, StatusRunning)
+		s.runtime.runningFn = func(string) (bool, error) { return false, errors.New("private-fixture") }
+		res, err := s.Resources(context.Background(), sb.ID)
+		if err != nil || res.ActualAvailable || strings.Contains(res.Note, "未运行") || strings.Contains(res.Note, "private-fixture") {
+			t.Fatal("an access error was treated as a stopped guest or disclosed diagnostics")
+		}
+	})
+}
+
+const validResources24 = "LEE_RESOURCES cpu 12 mem_kib 8388608 0 disk_kib 16777216 123904 0"
+
+func TestWSLResources24Samples(t *testing.T) {
+	for _, tc := range []struct {
+		name, record string
+	}{
+		{"empty", ""},
+		{"partial", "LEE_RESOURCES cpu 12 mem_kib 8388608 5"},
+		{"duplicate", validResources24 + "\n" + validResources24},
+		{"no-cpu", strings.Replace(validResources24, "cpu 12", "cpu 0", 1)},
+		{"overflow", strings.Replace(validResources24, "cpu 12", "cpu 18446744073709551616", 1)},
+		{"extra-field", validResources24 + " 1"},
+		{"negative", strings.Replace(validResources24, "123904", "-2", 1)},
+		{"impossible-memory", strings.Replace(validResources24, "8388608 0", "16384 16385", 1)},
+		{"impossible-disk", strings.Replace(validResources24, "123904 0", "123904 16777216", 1)},
+		{"wrong-label", strings.Replace(validResources24, "disk_kib", "mem_kib", 1)},
+		{"bad-token", strings.Replace(validResources24, "8388608", "8388608kB", 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var res SandboxResources
+			if res.acceptProbe(tc.record) || res != (SandboxResources{}) {
+				t.Fatal("invalid input leaked partial resource totals")
+			}
+		})
+	}
+}
+
+func TestWSLResources24Recovery(t *testing.T) {
+	s, sb := resourceFixture24(t, StatusStopped)
+	probe := func(ctx context.Context, want string) SandboxResources {
+		t.Helper()
+		res, err := s.Resources(ctx, sb.ID)
+		if err != nil || res.ProbeStatus != want || res.ActualAvailable != (want == "available") ||
+			strings.Contains(res.Note, "private-fixture") || !strings.Contains(res.ConfiguredNote, "WSL2") {
+			t.Fatalf("resource status %q, want %q", res.ProbeStatus, want)
+		}
+		return res
+	}
+	ctx := context.Background()
+	s.runtime.runningFn = func(string) (bool, error) { return false, errors.New("private-fixture") }
+	probe(ctx, "unknown")
+	s.runtime.runningFn = func(string) (bool, error) { return false, nil }
+	probe(ctx, "stopped")
+	s.runtime.runningFn = func(string) (bool, error) { return true, nil }
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	probe(cancelled, "unknown")
+	s.runtime.scriptFn = func(*Sandbox, string) (string, error) {
+		return validResources24, errors.New("private-fixture")
+	}
+	probe(ctx, "failed")
+	s.runtime.scriptFn = func(*Sandbox, string) (string, error) { return "12\n", nil }
+	probe(ctx, "incomplete")
+	s.runtime.scriptFn = func(_ *Sandbox, script string) (string, error) {
+		if !strings.Contains(script, "/proc/meminfo") || !strings.Contains(script, "-- /workspace") {
+			t.Fatal("resource probe lost its stable memory or workspace source")
+		}
+		return "WSL: fixture diagnostic\r\n" + validResources24 + "\r\n", nil
+	}
+	res := probe(ctx, "available")
+	if res.CPUs != 12 || res.MemoryMB != 8192 || res.DiskTotalMB != 16384 || res.DiskUsedMB != 121 {
+		t.Fatal("wrong resource units or fields")
+	}
+	b, err := json.Marshal(res)
+	if err != nil || !strings.Contains(string(b), `"memory_available_mb":0`) || !strings.Contains(string(b), `"disk_free_mb":0`) {
+		t.Fatal("zero values omitted from measured resource response")
+	}
+	stored, err := s.Store.GetSandbox(sb.ID)
+	if err != nil || stored.Status != StatusStopped || stored.LimaResourcesJSON != sb.LimaResourcesJSON {
+		t.Fatal("read-only resource refresh modified the stored lifecycle or Lima settings")
+	}
+}
+
+func TestWSLResources24Interface(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node required for resource summary rendering")
+	}
+	for _, lang := range []string{"zh-CN", "en-US"} {
+		t.Run(lang, func(t *testing.T) {
+			contents, err := workspaceAsset("admin.js", lang)
+			if err != nil {
+				t.Fatal(err)
+			}
+			src := string(contents)
+			start, end := strings.Index(src, "function resourceSummary("), strings.Index(src, "function renderLifecycle(")
+			if start < 0 || end <= start || !strings.Contains(src, "const res = resourceSummary(resR.resources)") {
+				t.Fatal("resource summary not wired into lifecycle page")
+			}
+			program := src[start:end] + `
+const assert = require('node:assert/strict');
+const live = {probe_status:'available',actual_available:true,cpus:8,memory_mb:8192,memory_available_mb:0,disk_total_mb:16384,disk_used_mb:0,disk_free_mb:0};
+const summary = resourceSummary(live);
+assert.ok(summary.memory.includes('0 MiB') && summary.disk.includes('16.0 GiB') && summary.disk.includes('0 MiB'));
+assert.ok(summary.note.includes('/workspace'));
+const results = ['stopped','unknown','incomplete','failed'].map(probe_status => resourceSummary({...live,probe_status}));
+assert.equal(new Set(results.map(x=>x.note)).size,4);
+for(const v of [...results, resourceSummary(null)]){
+  assert.equal(v.cpu,'—');assert.equal(v.memory,'—');assert.equal(v.disk,'—');assert.ok(v.note.length>0);
+}
+const text = JSON.stringify([summary,...results]);
+assert.doesNotMatch(text,/NaN|undefined|Loading|读取中/);
+assert.equal(/[\u4e00-\u9fff]/.test(text),process.argv[2]==='zh-CN');
+`
+			dir := t.TempDir()
+			js, check := filepath.Join(dir, "admin.js"), filepath.Join(dir, "resource-check.cjs")
+			if os.WriteFile(js, contents, 0600) != nil || os.WriteFile(check, []byte(program), 0600) != nil {
+				t.Fatal("could not save temporary resource test")
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			for _, args := range [][]string{{"--check", js}, {check, lang}} {
+				cmd := exec.CommandContext(ctx, node, args...)
+				cmd.Dir = dir
+				if out, e := cmd.CombinedOutput(); e != nil {
+					t.Fatalf("resource UI check failed: %s", out)
+				}
+			}
+		})
+	}
+}

@@ -1,0 +1,434 @@
+//go:build darwin && cgo
+
+// AppKit is intentionally isolated from the portable backend. Only the
+// initial thread owns windows, menus, dialogs and the ephemeral WebKit store.
+#import <Cocoa/Cocoa.h>
+#import <WebKit/WebKit.h>
+#import <QuartzCore/QuartzCore.h>
+#include <string.h>
+#include "window_darwin.h"
+#include "_cgo_export.h"
+
+@interface LeeWorkbench : NSObject <NSApplicationDelegate, NSWindowDelegate,
+                                      WKNavigationDelegate, WKDownloadDelegate>
+@property(retain) NSWindow *window;
+@property(retain) WKWebView *web;
+@property(retain) NSStatusItem *status;
+@property(retain) NSView *progress;
+@property(retain) NSTextField *statusText;
+@property(copy) NSString *page;
+@property(copy) NSString *script;
+@property(copy) NSString *rules;
+@property(copy) NSString *cookie;
+@property(copy) NSString *ruleName;
+@property(assign) BOOL smoke, english, ready, stopping, ending, requesting;
+@property(assign) int result;
+- (void)focus:(id)sender;
+- (void)finish:(int)code;
+- (void)requestClose:(BOOL)explicitQuit;
+@end
+
+static LeeWorkbench *host;
+static NSString *leeString(const char *s) {
+    return s ? ([NSString stringWithUTF8String:s] ?: @"") : @"";
+}
+static NSString *label(NSString *zh, NSString *en) {
+    return host.english ? en : zh;
+}
+static void showNotice(NSString *title, NSString *body) {
+    NSAlert *alert = [[[NSAlert alloc] init] autorelease];
+    alert.messageText = title;
+    alert.informativeText = body;
+    [alert addButtonWithTitle:label(@"确定", @"OK")];
+    [alert runModal];
+}
+
+@implementation LeeWorkbench
+
+- (void)focus:(id)sender {
+    if (self.ending) return;
+    [NSApp activateIgnoringOtherApps:YES];
+    if (self.window.isMiniaturized) [self.window deminiaturize:nil];
+    [self.window makeKeyAndOrderFront:nil];
+}
+
+- (void)finish:(int)code {
+    if (self.ending) return;
+    self.ending = YES;
+    self.result = code;
+    [self.web stopLoading];
+    [self.web.configuration.userContentController removeAllUserScripts];
+    self.web.navigationDelegate = nil;
+    if (self.status) [[NSStatusBar systemStatusBar] removeStatusItem:self.status];
+    [self.window orderOut:nil];
+    [NSApp stop:nil];
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                          location:NSZeroPoint modifierFlags:0 timestamp:0
+                                      windowNumber:0 context:nil subtype:0 data1:0 data2:0]
+              atStart:YES];
+}
+
+- (void)addItem:(NSMenu *)menu title:(NSString *)title action:(SEL)sel key:(NSString *)key {
+    NSMenuItem *item = [menu addItemWithTitle:title action:sel keyEquivalent:key];
+    item.target = self;
+}
+- (void)installMenus {
+    NSMenu *main = [[[NSMenu alloc] init] autorelease];
+    NSMenu *app = [[[NSMenu alloc] initWithTitle:@"Lee Sandbox"] autorelease];
+    [main addItemWithTitle:@"Lee Sandbox" action:NULL keyEquivalent:@""].submenu = app;
+    [self addItem:app title:label(@"显示工作台",@"Show Workbench") action:@selector(focus:) key:@""];
+    [app addItemWithTitle:label(@"隐藏 Lee Sandbox",@"Hide Lee Sandbox")
+                  action:@selector(hide:) keyEquivalent:@"h"];
+    [app addItem:[NSMenuItem separatorItem]];
+    [self addItem:app title:label(@"退出 Lee Sandbox",@"Quit Lee Sandbox")
+           action:@selector(quit:) key:@"q"];
+    NSMenu *edit = [[[NSMenu alloc] initWithTitle:label(@"编辑",@"Edit")] autorelease];
+    [main addItemWithTitle:edit.title action:NULL keyEquivalent:@""].submenu = edit;
+    [edit addItemWithTitle:label(@"撤销",@"Undo") action:@selector(undo:) keyEquivalent:@"z"];
+    [edit addItemWithTitle:label(@"重做",@"Redo") action:@selector(redo:) keyEquivalent:@"Z"];
+    [edit addItem:[NSMenuItem separatorItem]];
+    [edit addItemWithTitle:label(@"剪切",@"Cut") action:@selector(cut:) keyEquivalent:@"x"];
+    [edit addItemWithTitle:label(@"复制",@"Copy") action:@selector(copy:) keyEquivalent:@"c"];
+    [edit addItemWithTitle:label(@"粘贴",@"Paste") action:@selector(paste:) keyEquivalent:@"v"];
+    [edit addItemWithTitle:label(@"全选",@"Select All") action:@selector(selectAll:) keyEquivalent:@"a"];
+    NSMenu *window = [[[NSMenu alloc] initWithTitle:label(@"窗口",@"Window")] autorelease];
+    [main addItemWithTitle:window.title action:NULL keyEquivalent:@""].submenu = window;
+    [window addItemWithTitle:label(@"最小化",@"Minimize") action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+    [window addItemWithTitle:label(@"关闭窗口",@"Close Window") action:@selector(performClose:) keyEquivalent:@"w"];
+    NSApp.mainMenu = main;
+
+    self.status = [[NSStatusBar systemStatusBar] statusItemWithLength:NSSquareStatusItemLength];
+    NSImage *icon = [[NSApp.applicationIconImage copy] autorelease];
+    icon.size = NSMakeSize(18,18);
+    self.status.button.image = icon;
+    self.status.button.toolTip = @"Lee Sandbox";
+    NSMenu *menu = [[[NSMenu alloc] init] autorelease];
+    [self addItem:menu title:label(@"显示工作台",@"Show Workbench") action:@selector(focus:) key:@""];
+    [menu addItem:[NSMenuItem separatorItem]];
+    [self addItem:menu title:label(@"退出并停止",@"Quit and Stop") action:@selector(quit:) key:@""];
+    self.status.menu = menu;
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    [self installMenus];
+    NSRect bounds = NSScreen.mainScreen.visibleFrame;
+    CGFloat w = MIN(1440, NSWidth(bounds) * .94), h = MIN(940, NSHeight(bounds) * .9);
+    NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskResizable |
+                              NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable;
+    self.window = [[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,w,h)
+                                              styleMask:style backing:NSBackingStoreBuffered
+                                                  defer:NO] autorelease];
+    self.window.title = @"Lee Sandbox";
+    self.window.releasedWhenClosed = NO;
+    self.window.delegate = self;
+    self.window.contentMinSize = NSMakeSize(MIN(820,w),MIN(520,h));
+    [self.window center];
+    [self.window setFrameAutosaveName:@"LeeWorkbench"];
+    [self focus:nil];
+
+    // All requests, including script, CSS, frames and redirects, must be
+    // filtered before the first cookie or load is submitted to WebKit.
+    WKContentRuleListStore *store = [WKContentRuleListStore defaultStore];
+    [store compileContentRuleListForIdentifier:self.ruleName encodedContentRuleList:self.rules
+                             completionHandler:^(WKContentRuleList *list, NSError *error) {
+        if (self.ending) return;
+        if (error || !list) { [self finish:2]; return; }
+        WKWebViewConfiguration *config = [[[WKWebViewConfiguration alloc] init] autorelease];
+        config.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
+        config.preferences.javaScriptCanOpenWindowsAutomatically = NO;
+        [config.userContentController addContentRuleList:list];
+        WKUserScript *bootstrap = [[[WKUserScript alloc] initWithSource:self.script
+                                                          injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+                                                       forMainFrameOnly:YES] autorelease];
+        [config.userContentController addUserScript:bootstrap];
+        self.web = [[[WKWebView alloc] initWithFrame:self.window.contentView.bounds
+                                     configuration:config] autorelease];
+        self.web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        self.web.navigationDelegate = self;
+        self.web.allowsBackForwardNavigationGestures = NO;
+        if (@available(macOS 13.3, *)) self.web.inspectable = NO;
+        [self.window.contentView addSubview:self.web positioned:NSWindowBelow relativeTo:nil];
+        NSURL *url = [NSURL URLWithString:self.page];
+        NSHTTPCookie *cookie = [NSHTTPCookie cookiesWithResponseHeaderFields:
+                                  @{@"Set-Cookie":self.cookie} forURL:url].firstObject;
+        self.cookie = nil;
+        self.script = nil;
+        // A version-0 session cookie can omit the optional Discard flag.
+        // Require no expiry and always use the nonpersistent store above.
+        if (!cookie || !cookie.isHTTPOnly || ![cookie.domain isEqual:@"127.0.0.1"] ||
+            cookie.expiresDate != nil || ![cookie.path isEqual:@"/"]) { [self finish:3]; return; }
+        [config.websiteDataStore.httpCookieStore setCookie:cookie completionHandler:^{
+            if (!self.ending) [self.web loadRequest:[NSURLRequest requestWithURL:url]];
+        }];
+    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25*NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        if (!self.ready && !self.ending && !self.stopping) [self finish:4];
+    });
+}
+
+- (BOOL)allowedURL:(NSURL *)url {
+    return [url.absoluteString isEqual:self.page] ||
+           [url.absoluteString hasPrefix:[self.page stringByAppendingString:@"#"]];
+}
+- (void)webView:(WKWebView *)view decidePolicyForNavigationAction:(WKNavigationAction *)action
+  decisionHandler:(void (^)(WKNavigationActionPolicy))reply {
+    if (action.shouldPerformDownload && action.sourceFrame.isMainFrame &&
+        [self allowedURL:action.sourceFrame.request.URL] &&
+        [action.request.URL.absoluteString hasPrefix:[@"blob:" stringByAppendingString:self.page]]) {
+        reply(WKNavigationActionPolicyDownload);
+        return;
+    }
+    BOOL allow = action.targetFrame.isMainFrame && [action.request.HTTPMethod isEqual:@"GET"] &&
+                 [self allowedURL:action.request.URL];
+    reply(allow ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
+}
+- (void)webView:(WKWebView *)view decidePolicyForNavigationResponse:(WKNavigationResponse *)response
+ decisionHandler:(void (^)(WKNavigationResponsePolicy))reply {
+    BOOL allow = response.isForMainFrame && [self allowedURL:response.response.URL] &&
+                 [response.response.MIMEType isEqual:@"text/html"] &&
+                 [response.response isKindOfClass:[NSHTTPURLResponse class]] &&
+                 [(NSHTTPURLResponse *)response.response statusCode] == 200;
+    reply(allow ? WKNavigationResponsePolicyAllow : WKNavigationResponsePolicyCancel);
+}
+
+- (void)webView:(WKWebView *)webView navigationAction:(WKNavigationAction *)action
+    didBecomeDownload:(WKDownload *)download {
+    download.delegate = self;
+}
+- (void)download:(WKDownload *)download decideDestinationUsingResponse:(NSURLResponse *)response
+ suggestedFilename:(NSString *)suggestedFilename completionHandler:(void (^)(NSURL *))reply {
+    if (self.stopping || self.ending ||
+        ![download.originalRequest.URL.absoluteString hasPrefix:[@"blob:" stringByAppendingString:self.page]]) {
+        reply(nil); return;
+    }
+    NSSavePanel *panel = [NSSavePanel savePanel];
+    panel.nameFieldStringValue = suggestedFilename.lastPathComponent;
+    [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse result) {
+        reply(result == NSModalResponseOK ? panel.URL : nil);
+    }];
+}
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    // Even a public version-marker page is HTML. Require the interactive
+    // workbench, its script, and an authenticated round-trip before success.
+    NSString *probe = @"if(!document.getElementById('brand-version') || "
+                       "typeof apiHeaders!=='function' || !window.__leeDesktopKey) return false;"
+                       "const r=await fetch('/api/prefs',{cache:'no-store',headers:apiHeaders()});"
+                       "return r.ok && (r.headers.get('content-type')||'').includes('application/json');";
+    [webView callAsyncJavaScript:probe arguments:@{} inFrame:nil inContentWorld:WKContentWorld.pageWorld
+              completionHandler:^(id result, NSError *error) {
+        if (self.ending) return;
+        if (error || ![result isEqual:@YES]) {[self finish:5]; return;}
+        self.ready=YES;
+        if (self.smoke) [self finish:0];
+    }];
+}
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    if (!self.ending && !self.stopping) [webView reload];
+}
+
+
+- (void)requestClose:(BOOL)explicitQuit {
+    if (self.ending || self.stopping || self.requesting || NSApp.modalWindow ||
+        self.window.attachedSheet || self.smoke) return;
+    self.requesting = YES;
+    int prefs = leeWindowPrefs();
+    self.english = (prefs & 4) != 0;
+    int mode = prefs & 3;
+    BOOL remember = NO;
+    if (!mode || explicitQuit) {
+        [self focus:nil];
+        NSAlert *alert = [[[NSAlert alloc] init] autorelease];
+        alert.messageText = explicitQuit ? label(@"退出 Lee Sandbox？",@"Quit Lee Sandbox?") :
+                                           label(@"关闭 Lee Sandbox？",@"Close Lee Sandbox?");
+        alert.informativeText = label(@"请先保存工作。退出会停止 Lee 管理的浏览器、终端、桌面客户端和虚拟机。隐藏到菜单栏可保留当前会话。",
+                                     @"Save your work first. Quitting stops Lee-managed browsers, terminals, desktop clients and virtual machines. Hide to keep the session active.");
+        if (!explicitQuit) {
+            [alert addButtonWithTitle:label(@"隐藏到菜单栏",@"Hide to Menu Bar")];
+            alert.showsSuppressionButton = YES;
+            alert.suppressionButton.title = label(@"记住选择，可在设置中更改",@"Remember my choice");
+        }
+        NSButton *cancel = [alert addButtonWithTitle:label(@"取消",@"Cancel")];
+        cancel.keyEquivalent = @"\e";
+        [alert addButtonWithTitle:label(@"退出并停止",@"Quit and Stop")];
+        NSModalResponse choice = [alert runModal];
+        remember = !explicitQuit && alert.suppressionButton.state == NSControlStateValueOn;
+        mode = 0;
+        if (!explicitQuit && choice == NSAlertFirstButtonReturn) mode = 1;
+        if (choice == (explicitQuit ? NSAlertSecondButtonReturn : NSAlertThirdButtonReturn)) mode = 2;
+    }
+    self.requesting = NO;
+    if (!mode) return;
+    if (mode == 1) {
+        leeWindowClose(mode, remember);
+        [self.window orderOut:nil];
+        return;
+    }
+    self.stopping = YES;
+    [self focus:nil];
+    self.progress = [[[NSView alloc] initWithFrame:self.window.contentView.bounds] autorelease];
+    self.progress.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    self.progress.wantsLayer = YES;
+    self.progress.layer.backgroundColor = [NSColor.windowBackgroundColor colorWithAlphaComponent:.97].CGColor;
+    self.statusText = [NSTextField labelWithString:label(@"正在关闭工作台…",@"Closing workbench…")];
+    self.statusText.alignment = NSTextAlignmentCenter;
+    NSProgressIndicator *spinner = [[[NSProgressIndicator alloc] init] autorelease];
+    spinner.style = NSProgressIndicatorStyleSpinning;
+    spinner.indeterminate = YES;
+    [spinner startAnimation:nil];
+    NSStackView *stack = [NSStackView stackViewWithViews:@[spinner,self.statusText]];
+    stack.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    stack.spacing = 14;
+    stack.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.progress addSubview:stack];
+    [self.window.contentView addSubview:self.progress];
+    [NSLayoutConstraint activateConstraints:@[
+        [stack.centerXAnchor constraintEqualToAnchor:self.progress.centerXAnchor],
+        [stack.centerYAnchor constraintEqualToAnchor:self.progress.centerYAnchor],
+        [stack.widthAnchor constraintLessThanOrEqualToAnchor:self.progress.widthAnchor constant:-48]
+    ]];
+    self.web.hidden = YES;
+    leeWindowClose(mode, remember);
+}
+- (BOOL)windowShouldClose:(NSWindow *)sender { [self requestClose:NO]; return NO; }
+- (void)quit:(id)sender { [self requestClose:YES]; }
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)app {
+    [self requestClose:YES];
+    return NSTerminateCancel;
+}
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
+    [self focus:nil]; return YES;
+}
+@end
+
+int leeWindowRun(const char *page, const char *script, const char *rules, const char *cookieName,
+                 const char *cookieValue, int smoke, int english) {
+    @autoreleasepool {
+        if (![NSThread isMainThread]) return 1;
+        [NSApplication sharedApplication];
+        [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+        host = [[LeeWorkbench alloc] init];
+        host.result = 6;
+        host.english = english != 0;
+        host.smoke = smoke != 0;
+        host.page = leeString(page);
+        host.script = leeString(script);
+        host.rules = leeString(rules);
+        host.ruleName = @"LeeWorkbenchPrivateOrigin";
+        host.cookie = [NSString stringWithFormat:@"%@=%@; Path=/; HttpOnly; SameSite=Lax",
+                       leeString(cookieName), leeString(cookieValue)];
+        NSApp.delegate = host;
+        [NSApp run];
+        int code = host.result;
+        NSApp.delegate = nil;
+        [host release];
+        host = nil;
+        return code;
+    }
+}
+
+void leeBringForward(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{ [host focus:nil]; });
+}
+void leeStartupNotice(const char *text) {
+    @autoreleasepool {
+        [NSApplication sharedApplication];
+        [NSApp activateIgnoringOtherApps:YES];
+        showNotice(@"Lee Sandbox", leeString(text));
+    }
+}
+int leeDialog(const char *title, const char *text, const char *kind, const char *action,
+              const char *initial, int english, char **value) {
+    if ([NSThread isMainThread]) return -1;
+    __block int result = -1;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            if (!host || host.ending || NSApp.modalWindow || host.window.attachedSheet) return;
+            [host focus:nil];
+            NSAlert *alert = [[[NSAlert alloc] init] autorelease];
+            NSString *type = leeString(kind);
+            BOOL notice = [type isEqual:@"notice"];
+            BOOL secret = [type isEqual:@"secret"];
+            BOOL wantsInput = secret || [type isEqual:@"input"];
+            alert.messageText = leeString(title);
+            NSString *description = leeString(text);
+            BOOL extended = description.length > 520 || [description componentsSeparatedByString:@"\n"].count > 10;
+            NSMutableArray *accessories = [NSMutableArray array];
+            if (extended) {
+                NSScrollView *scroll = [[[NSScrollView alloc] initWithFrame:NSMakeRect(0,0,460,185)] autorelease];
+                scroll.hasVerticalScroller = YES;
+                scroll.borderType = NSBezelBorder;
+                NSTextView *detail = [[[NSTextView alloc] initWithFrame:scroll.contentView.bounds] autorelease];
+                detail.editable = NO;
+                detail.selectable = YES;
+                detail.verticallyResizable = YES;
+                detail.textContainer.widthTracksTextView = YES;
+                detail.string = description;
+                scroll.documentView = detail;
+                [accessories addObject:scroll];
+            } else {
+                alert.informativeText = description;
+            }
+            NSTextField *input = nil;
+            CGFloat width = extended ? 460 : 340;
+            if (wantsInput) {
+                input = [[[(secret ? [NSSecureTextField class] : [NSTextField class]) alloc]
+                          initWithFrame:NSMakeRect(0,0,width,26)] autorelease];
+                if (!secret) input.stringValue = leeString(initial);
+                [accessories addObject:input];
+            }
+            if (accessories.count) {
+                CGFloat height = (extended ? 185 : 0) + (wantsInput ? 26 : 0) + (extended && wantsInput ? 8 : 0);
+                NSView *container = [[[NSView alloc] initWithFrame:NSMakeRect(0,0,width,height)] autorelease];
+                for (NSView *v in accessories) {
+                    height -= NSHeight(v.frame);
+                    [v setFrameOrigin:NSMakePoint(0,height)];
+                    [container addSubview:v];
+                    height -= 8;
+                }
+                alert.accessoryView = container;
+            }
+            NSString *ok = leeString(action);
+            if (!ok.length) ok = english ? @"OK" : @"确定";
+            NSButton *confirm = [alert addButtonWithTitle:ok];
+            if (!notice) {
+                NSButton *cancel = [alert addButtonWithTitle:english ? @"Cancel" : @"取消"];
+                if (wantsInput) cancel.keyEquivalent = @"\e";
+                else {
+                    confirm.keyEquivalent = @"";
+                    cancel.keyEquivalent = @"\r";
+                }
+            }
+            if (input) alert.window.initialFirstResponder = input;
+            result = [alert runModal] == NSAlertFirstButtonReturn ? 1 : 0;
+            if (result && input) {
+                *value = strdup(input.stringValue.UTF8String ?: "");
+                if (!*value) result = -1;
+            }
+            if (input) input.stringValue = @"";
+        }
+    });
+    return result;
+}
+void leeShutdownProgress(const char *status) {
+    @autoreleasepool {
+        NSString *message = leeString(status);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (host.stopping) host.statusText.stringValue = message;
+        });
+    }
+}
+void leeEndShutdown(const char *message) {
+    @autoreleasepool {
+        NSString *failure = message ? leeString(message) : nil;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!failure) {[host finish:0];return;}
+            host.stopping = NO;
+            [host.progress removeFromSuperview];
+            host.progress = nil;
+            host.statusText = nil;
+            host.web.hidden = NO;
+            [host focus:nil];
+            if (failure.length) showNotice(label(@"未能安全退出", @"Could not exit safely"), failure);
+        });
+    }
+}
