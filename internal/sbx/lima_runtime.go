@@ -126,6 +126,13 @@ func limaTemplate(arch string, ssh int, mounts string) (string, error) {
 	default:
 		return "", ErrInvalid
 	}
+	// The management account has passwordless sudo, so reserve a separate
+	// UID. VirtioFS reports the host file owner's UID to the guest. Only the
+	// unprivileged workspace user should inherit ownership of shared files.
+	managementUID := 60000
+	if os.Getuid() == managementUID {
+		managementUID--
+	}
 	return fmt.Sprintf(`vmType: vz
 arch: %s
 cpus: 2
@@ -137,6 +144,8 @@ images:
   digest: "sha256:%s"
 user:
   name: leeops
+  home: /home/leeops
+  uid: %d
 mountType: virtiofs
 %s
 ssh:
@@ -153,9 +162,10 @@ portForwards:
   hostPort: %d
   proto: tcp
 - guestIP: "0.0.0.0"
+  guestIPMustBeZero: false
   proto: any
   ignore: true
-`, machine, arch, machine, hash, strings.TrimSpace(mounts), ssh, ssh), nil
+`, machine, arch, machine, hash, managementUID, strings.TrimSpace(mounts), ssh, ssh), nil
 }
 
 type limaLease struct {
@@ -259,6 +269,10 @@ func (r *Runtime) createLima(ctx context.Context, sb *Sandbox, p Ports, log io.W
 }
 
 func changeLimaMounts(original []byte, mounts string) ([]byte, error) {
+	return changeLimaConfig(original, mounts, 0)
+}
+
+func changeLimaConfig(original []byte, mounts string, ssh int) ([]byte, error) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(original, &doc); err != nil {
 		return nil, err
@@ -272,6 +286,18 @@ func changeLimaMounts(original []byte, mounts string) ([]byte, error) {
 		return nil, ErrInvalid
 	}
 	doc["mounts"] = items
+	if ssh != 0 {
+		if ssh < 1024 || ssh > 65535 {
+			return nil, ErrInvalid
+		}
+		// Refresh the *entire* port policy on upgrades. Lima defaults
+		// guestIPMustBeZero to true for 0.0.0.0, so a bare "ignore"
+		// there misses listeners bound to individual guest interfaces.
+		doc["portForwards"] = []any{
+			map[string]any{"guestIP": "127.0.0.1", "hostIP": "127.0.0.1", "guestPort": ssh, "hostPort": ssh, "proto": "tcp"},
+			map[string]any{"guestIP": "0.0.0.0", "guestIPMustBeZero": false, "ignore": true, "proto": "any"},
+		}
+	}
 	return yaml.Marshal(doc)
 }
 func (r *Runtime) refreshLimaMounts(sb *Sandbox, live bool) error {
@@ -287,7 +313,11 @@ func (r *Runtime) refreshLimaMounts(sb *Sandbox, live bool) error {
 	if err != nil || old.DirectoryID != p.DirectoryID || old.Configuration != p.RegistrationID {
 		return ErrInvalid
 	}
-	next, err := changeLimaMounts(b, mounts)
+	ports, err := r.Paths.LookupPorts(sb.ID)
+	if err != nil {
+		return err
+	}
+	next, err := changeLimaConfig(b, mounts, ports.SSH)
 	if err != nil {
 		return err
 	}
@@ -303,7 +333,7 @@ func (r *Runtime) refreshLimaMounts(sb *Sandbox, live bool) error {
 		return nil
 	}
 	if live {
-		return errors.New("请先停止虚拟机再更新共享目录")
+		return errors.New("请先停止虚拟机再更新共享目录或端口规则")
 	}
 	target := filepath.Join(p.Root, "lima.yaml")
 	if err = writeFileAtomic(target, next, 0600); err != nil {

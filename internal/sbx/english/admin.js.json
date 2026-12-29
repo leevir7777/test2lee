@@ -1,4 +1,6 @@
 {
+  "未找到内置 Chromium，请重新安装完整应用。": "Bundled Chromium is missing. Reinstall the complete application.",
+  "正在停止浏览器、桌面版、终端和虚拟机…": "Stopping browsers, Claude Desktop, terminals and VMs…",
   "正在停止浏览器、终端和虚拟机…": "Stopping browsers, terminals and VMs…",
   "可选组件 · 浏览器": "Optional browser",
   "隐藏窗口": "Hide window",

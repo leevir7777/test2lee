@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/leevir7777/Lee-sandbox/internal/claudeinject"
 )
@@ -35,6 +36,9 @@ func (s *Server) installDesktop(ctx context.Context, id string, log func(string)
 		return nil, err
 	}
 	reportSetup(ctx, setupProgress{Phase: "verifying"})
+	if runtime.GOOS == "darwin" {
+		return s.installMacDesktop(ctx, id, log)
+	}
 	if st := ClaudeDesktopStatus(); st.packageReady() {
 		log("已核验 Claude Desktop " + claudeinject.OfficialMSIXVersion + "，直接复用")
 		return map[string]any{"desktop": st.publicDesktopStatus()}, nil

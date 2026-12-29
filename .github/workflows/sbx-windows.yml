@@ -1,13 +1,13 @@
 name: Lee Sandbox desktop
 on:
   push:
-    branches: [main]
+    branches: [main, mac-qa]
   workflow_dispatch:
     inputs:
       gui_smoke:
         type: boolean
         description: Run additional macOS window checks in a graphical session
-        default: false
+        default: true
 permissions:
   contents: read
 concurrency:
@@ -19,13 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: windows-amd64
-            runner: windows-2025
-          - platform: macos-arm64
-            runner: macos-latest
-          - platform: macos-amd64
-            runner: macos-15-intel
+        include: ${{ fromJSON(github.ref_name == 'mac-qa' && '[{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]' || '[{"platform":"windows-amd64","runner":"windows-2025"},{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
     defaults:
@@ -68,13 +62,27 @@ jobs:
       - name: Native macOS build and smoke test
         if: runner.os == 'macOS'
         env:
-          LEE_MAC_GUI_SMOKE: ${{ inputs.gui_smoke && '1' || '0' }}
+          LEE_MAC_GUI_SMOKE: ${{ (github.event_name == 'push' || inputs.gui_smoke) && '1' || '0' }}
+          LEE_TEST_MAC_GUEST: '1'
         run: |
           set -euo pipefail
           test "macos-$(go env GOARCH)" = "${{ matrix.platform }}"
           python3 -B packaging/lee-macos/test_bundle.py
           go test -mod=readonly -count=1 -run '^Test(WebKitBoundSession|DesktopWebViewPrivateStore|Lima.*|MacArchiveAndLogKeyIsolation)$' ./internal/sbx ./cmd/leesandbox ./internal/wsl2
-          bash scripts/build-lee-macos.sh
+          vz="$(xcrun swift -e 'import Virtualization; print(VZVirtualMachine.isSupported ? "1" : "0")')"
+          case "$vz" in
+            1) echo "VZ is available. The guest will be exercised." ;;
+            0) echo "::notice::This runner does not support VZ. Live boot will be skipped."
+               echo "VZ unavailable. Live guest, VirtioFS and guest networking remain unverified." >> "$GITHUB_STEP_SUMMARY" ;;
+            *) exit 1 ;;
+          esac
+          LEE_TEST_VZ="$vz" bash scripts/build-lee-macos.sh
+      - name: Official Claude Desktop installation and isolated launch
+        if: ${{ !cancelled() && runner.os == 'macOS' && env.LEE_VERSION != '' }}
+        run: |
+          set -euo pipefail
+          LEE_TEST_MAC_DESKTOP=1 go test -mod=readonly -count=1 -timeout 12m -v -run '^Test(MacDesktopOfficial|MacDesktopIdentityBoundaries|DesktopTunnelBoundaries)$' ./internal/sbx | tee "$RUNNER_TEMP/lee-desktop-test.log"
+          grep -q '^--- PASS: TestMacDesktopOfficial ' "$RUNNER_TEMP/lee-desktop-test.log"
       - name: Verify both formats and hashes
         run: |
           set -euo pipefail
@@ -89,7 +97,8 @@ jobs:
             shasum -a 256 -c "$prefix-SHA256SUMS.txt"
           fi
           printf '%s\n' "$GITHUB_SHA" > "$prefix-commit.txt"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - if: github.ref_name == 'main'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: LeeSandbox-${{ env.LEE_VERSION }}-${{ matrix.platform }}
           path: dist/LeeSandbox-${{ env.LEE_VERSION }}-${{ matrix.platform }}*

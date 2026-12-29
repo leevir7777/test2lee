@@ -1,0 +1,158 @@
+package sbx
+
+import (
+	"bufio"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestMacBundledBrowserPath(t *testing.T) {
+	const main = "/Applications/Work Bench.app/Contents/MacOS/LeeSandbox"
+	const helper = "/Applications/Work Bench.app/Contents/Helpers/Chromium.app/Contents/MacOS/Chromium"
+	if got := macBundledExecutable(main); got != helper {
+		t.Fatalf("unexpected path %s", got)
+	}
+	for _, bad := range []string{"/tmp/LeeSandbox", "Lee.app/Contents/MacOS/LeeSandbox", "/tmp/Contents/MacOS/LeeSandbox"} {
+		if macBundledExecutable(bad) != "" {
+			t.Fatal("accepted host outside application bundle")
+		}
+	}
+	fake := filepath.Join(t.TempDir(), "fake")
+	if err := os.Symlink(os.Args[0], fake); err != nil {
+		t.Fatal(err)
+	}
+	if checkedMacExecutable(fake) || macBrowserPath(fake) != "" {
+		t.Fatal("accepted redirected browser")
+	}
+}
+
+// This test responder accepts a single reserved domain. It never connects
+// to upstream hosts, and a direct request cannot receive the expected page.
+func macBrowserRoute(c net.Conn, served chan<- bool) {
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+	var b [256]byte
+	read := func(n int) bool { _, err := io.ReadFull(c, b[:n]); return err == nil }
+	if !read(2) || b[0] != 5 || !read(int(b[1])) {
+		return
+	}
+	if _, err := c.Write([]byte{5, 0}); err != nil {
+		return
+	}
+	if !read(5) || b[0] != 5 || b[1] != 1 || b[3] != 3 {
+		return
+	}
+	n := int(b[4])
+	if !read(n) || string(b[:n]) != "lee-check.invalid" || !read(2) || b[0] != 0 || b[1] != 80 {
+		return
+	}
+	if _, err := c.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 0}); err != nil {
+		return
+	}
+	req, err := http.ReadRequest(bufio.NewReader(c))
+	if err != nil {
+		return
+	}
+	defer req.Body.Close()
+	if req.URL.Path != "/browser" || req.Method != http.MethodGet {
+		return
+	}
+	body := "<title>Lee private browser test</title>"
+	if _, err := fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body); err == nil {
+		select {
+		case served <- true:
+		default:
+		}
+	}
+}
+
+func TestMacBundledBrowserLaunch(t *testing.T) {
+	if os.Getenv("LEE_TEST_BUNDLED_BROWSER") != "1" {
+		t.Skip("requires the staged macOS application")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	r34must(t, err)
+	p := Paths{Local: filepath.Join(root, "Lee Private")}
+	e, err := FindEngine(p)
+	r34must(t, err)
+	if e.Name != macBundledProvider || e.Exe != bundledChromiumPath() {
+		t.Fatal("did not use built-in browser")
+	}
+	pinned := bundledChromiumSHA256
+	bundledChromiumSHA256 = strings.Repeat("0", 64)
+	_, mismatch := FindEngine(p)
+	bundledChromiumSHA256 = pinned
+	if mismatch == nil {
+		t.Fatal("bad browser hash permitted a silent fallback")
+	}
+	sb := &Sandbox{ID: "mac-smoke", Locale: "en_US.UTF-8", Timezone: "America/New_York"}
+	dir := p.BrowserDir(sb.ID)
+	proxy, err := net.Listen("tcp4", "127.0.0.1:0")
+	r34must(t, err)
+	defer proxy.Close()
+	served := make(chan bool, 1)
+	go func() {
+		for {
+			conn, err := proxy.Accept()
+			if err != nil {
+				return
+			}
+			go macBrowserRoute(conn, served)
+		}
+	}()
+	debug, err := FreePort()
+	r34must(t, err)
+	ports := Ports{Debug: debug, BrowserSocks: proxy.Addr().(*net.TCPAddr).Port}
+	args, err := WriteFingerprint(p, sb, ports, e, nil)
+	r34must(t, err)
+	profile := browserProfileDir(p, sb.ID)
+	r34must(t, verifyBrowserProfileVacant(t.Context(), e.Exe, profile))
+	const url = "http://lee-check.invalid/browser"
+	flags := []string{"--headless=new", "--disable-gpu"}
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "--") {
+			flags = append(flags, arg)
+		}
+	}
+	app, err := LaunchBrowser(t.Context(), e, append(flags, url), ports, dir)
+	r34must(t, err)
+	session, req := app.control.session, app.control.req
+	defer finishBrowserCheck(app, req, session)
+	r34must(t, req.verify())
+	if !req.ownsPipe() || req.Want.ProfileDir != profile || req.Want.ProxyURL != "socks5://"+proxy.Addr().String() {
+		t.Fatal("browser binding mismatch")
+	}
+	select {
+	case <-served:
+	case <-time.After(12 * time.Second):
+		t.Fatal("browser did not reach the selected SOCKS endpoint")
+	}
+	r34must(t, req.openBlankWindow(t.Context()))
+	for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		var tabs struct {
+			TargetInfos []struct{ Type, URL, Title string }
+		}
+		r34must(t, json.Unmarshal(session.send("Target.getTargets", nil), &tabs))
+		var loaded, blank bool
+		for _, tab := range tabs.TargetInfos {
+			if tab.Type != "page" {
+				continue
+			}
+			loaded = loaded || (tab.URL == url && tab.Title == "Lee private browser test")
+			blank = blank || tab.URL == "about:blank"
+		}
+		if loaded && blank {
+			t.Logf("Verified bundled Chromium %s, enforced profile, private pipe, local SOCKS navigation and two windows", e.Version)
+			return
+		}
+	}
+	t.Fatal("missing expected page or second window")
+}

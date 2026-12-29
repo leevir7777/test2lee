@@ -392,7 +392,7 @@ func (s *Service) prepareSSHLogin(ctx context.Context, sb *Sandbox) error {
 	check, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	if usesLima && s.runtime.limaService != nil {
-		if _, err := s.runtime.RootExecContext(check, sb, "systemctl stop lee-login.service"); err != nil {
+		if _, err := s.runtime.RootExecContext(check, sb, limaCloseLogin); err != nil {
 			return err
 		}
 		return s.syncSSHBeforeLogin(ctx, sb)

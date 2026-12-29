@@ -320,7 +320,7 @@ function rc7RenderExitMonitorBody(body, report, sandboxId) {
   } else if (item.error || item.remediation) {
     body.append(noteBox(`${item.error || '出口数据面未通过'}${item.remediation ? '。恢复建议：' + item.remediation : ''}`, item.degraded ? 'error' : 'warn'));
   }
-  const surfaces = Object.values(item.surfaces || {}).filter(s => !globalThis.leeOnMac || s.id !== 'claude-desktop');
+  const surfaces = Object.values(item.surfaces || {});
   if (!surfaces.length) {
     body.append(noteBox('该沙箱还没有分项检查结果。'));
   } else {
@@ -495,8 +495,8 @@ function syncDetailHeader() {
     btn.onclick = () => runDetailAction(id, action);
   };
   quick('power', running ? 'stop' : 'play', running ? '停止' : '启动',
-    running ? (globalThis.leeOnMac ? '关闭浏览器、终端和虚拟机，保留文件' : '关闭此沙箱的浏览器、Claude Desktop、终端和 WSL，保留文件') : '启动沙箱', running ? 'stop' : 'start', busy);
-  quick('cleanup', 'stop', '关闭残留进程', (globalThis.leeOnMac ? '关闭浏览器、终端和虚拟机，保留文件' : '关闭此沙箱的浏览器、Claude Desktop、终端和 WSL，保留文件'), 'stop', busy || running);
+    running ? (globalThis.leeOnMac ? '关闭浏览器、桌面版、终端和虚拟机，保留文件' : '关闭此沙箱的浏览器、Claude Desktop、终端和 WSL，保留文件') : '启动沙箱', running ? 'stop' : 'start', busy);
+  quick('cleanup', 'stop', '关闭残留进程', (globalThis.leeOnMac ? '关闭浏览器、桌面版、终端和虚拟机，保留文件' : '关闭此沙箱的浏览器、Claude Desktop、终端和 WSL，保留文件'), 'stop', busy || running);
   $('detail-cleanup').hidden = running || !sb || sb.status === 'creating';
   quick('browser', 'browser', '浏览器', '打开沙箱浏览器，已运行时新开同指纹窗口', 'browser', busy || !running);
   quick('terminal', 'terminal', '隔离终端', '通过 Lee Sandbox 进入工作区', 'terminal', busy || !running);
@@ -519,9 +519,9 @@ function syncDetailHeader() {
   $('detail-terminal').hidden = $('detail-login').hidden = !allowed('terminal');
   const group = $('detail-terminal').parentElement;
   if (group) group.hidden = !allowed('terminal');
-  $('detail-desktop').hidden = globalThis.leeOnMac || !allowed('desktop');
+  $('detail-desktop').hidden = !allowed('desktop');
   const add = $('detail-add-feature');
-  add.hidden = allowed('terminal') && allowed('browser') && (globalThis.leeOnMac || allowed('desktop'));
+  add.hidden = allowed('terminal') && allowed('browser') && allowed('desktop');
   add.disabled = busy || !detail.settings;
   add.onclick = () => openFeatureDialog(detail.sb);
   if (changed && detail.settings) {
@@ -1332,10 +1332,35 @@ function desktopLaunchButton(sb) {
   return button;
 }
 
+function canInstallCLI(id) {
+  const info = detail.ai;
+  return info?.sandbox_id === id && info.state === 'missing' && info.can_install === true;
+}
+
+async function installMissingCLI(id) {
+  if (!canInstallCLI(id) || detailActionsPending.has(id)) return;
+  detailActionsPending.add(id);
+  const current = openProgress('安装 Claude Code', '正在沙箱内安装官方组件…');
+  try {
+    await postJSON('/api/sandboxes/' + encodeURIComponent(id) + '/ai-components', {action:'install'});
+    if (current()) finishProgress('Claude Code 已安装', '', true, true);
+  } catch (err) {
+    if (current()) finishProgress('Claude Code 安装失败', err.message, false);
+  } finally {
+    detailActionsPending.delete(id);
+    if (detail.sb?.id === id) {
+      detail.ai = null;
+      if (detail.tab === 'claude') renderDetail();
+    }
+  }
+}
+
 function claudeCodeLaunchButton(sb, directory) {
   const id = sb.id, turn = detailSeq;
-  const button = actionButton('打开 Claude Code', () => {
+  const install = canInstallCLI(id);
+  const button = actionButton(install ? '安装 Claude Code' : '打开 Claude Code', () => {
     if (!button.isConnected || button.disabled || detailSeq !== turn || detail.tab !== 'claude') return;
+    if (install) return installMissingCLI(id);
     return runDetailAction(id, 'claude-code', directory.value.trim() || '/workspace');
   }, { primary: true });
   button.id = 'claude-open-code';
@@ -1345,6 +1370,7 @@ function claudeCodeLaunchButton(sb, directory) {
 
 function cliStatusLabel(c) {
   if (!c) return '正在检测…';
+  if (c.state === 'missing') return '未安装';
   if (c.state !== 'ready') return '需要检查';
   if (!c.probe) return '组件已安装';
   return c.probe.state !== 'proxy_ok' || c.probe.ip_error_class ? 'CLI 网络未通过' : '已就绪';
@@ -1354,6 +1380,8 @@ function renderCLIStatus() {
   const node = $('claude-cli-status'), summary = $('claude-cli-summary');
   if (!node || !summary || !detail.ai) return;
   summary.textContent = cliStatusLabel(detail.ai);
+  const start = $('claude-open-code'), cwd = $('claude-cwd');
+  if (start && cwd && detail.sb) start.replaceWith(claudeCodeLaunchButton(detail.sb, cwd));
   node.textContent = aiComponentSummary(detail.ai);
   const probe = detail.ai.probe;
   const bad = detail.ai.state !== 'ready' || (probe && (probe.state !== 'proxy_ok' || probe.ip_error_class));
@@ -2173,7 +2201,7 @@ function renderBrowserTab(body) {
   body.append(browserLiveStatusSection(), el('div',{class:'detail-actions'},google),
     el('div',{class:'diagnostic-only'},browserCheckSection(detail.sb)));
   if (globalThis.leeOnMac) {
-    body.append(noteBox('使用「应用程序」中的 Google Chrome 或 Chromium。每个沙箱独立保存浏览器资料。'));
+    body.append(noteBox('默认使用内置 Chromium，书签和登录状态按沙箱分开保存。'));
     return;
   }
   const b = detail.settings.browser;
@@ -3235,7 +3263,7 @@ function renderEngineTab(body) {
   loadFeature(box, `/api/sandboxes/${detail.sb.id}/engine`, (data) => {
     const k = data.kernel;
     const rows = el('div', { class: 'rows' });
-    if (!k.engines.length) rows.append(noteBox((globalThis.leeOnMac ? '请先将 Google Chrome 或 Chromium 安装到「应用程序」。' : '浏览器引擎尚未安装：先装一个内核再切换。')));
+    if (!k.engines.length) rows.append(noteBox((globalThis.leeOnMac ? '未找到内置 Chromium，请重新安装完整应用。' : '浏览器引擎尚未安装：先装一个内核再切换。')));
     for (const engine of k.engines) {
       rows.append(el('div', { class: 'line-row' },
         el('span', { class: 'dot', style: `background:${engine.selected ? 'var(--ok)' : 'var(--muted)'}` }),

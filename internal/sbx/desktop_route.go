@@ -49,7 +49,7 @@ func desktopProfileSafe(paths Paths, id string) bool {
 	profile := filepath.Join(dir, "user-data")
 	for _, part := range []string{paths.BrowsersDir(), sandbox, dir, profile, filepath.Join(profile, "local"), filepath.Join(profile, "roaming")} {
 		reparse, err := isReparsePoint(part)
-		if err != nil || reparse {
+		if reparse || err != nil && !os.IsNotExist(err) {
 			return false
 		}
 		info, err := os.Lstat(part)

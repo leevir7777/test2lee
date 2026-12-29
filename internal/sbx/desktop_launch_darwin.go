@@ -1,0 +1,332 @@
+package sbx
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/leevir7777/Lee-sandbox/internal/claudeinject"
+	"golang.org/x/sys/unix"
+)
+
+// An explicit OS egress boundary is required in addition to the Electron
+// flag and HTTP environment. In particular a component ignoring those proxy
+// settings must not be able to open an Internet connection on its own.
+// No fallback to an unconstrained process if sandbox-exec is unavailable.
+const macDesktopPolicy = `(version 1)
+(allow default)
+(deny network-outbound (remote ip "*:*"))
+(deny network-inbound (local ip "*:*"))
+(deny network-bind (local ip "*:*"))
+(allow network-outbound (remote tcp "localhost:%d"))
+(deny file-read* file-write* (subpath (param "LEE_LOCAL")) (subpath (param "LEE_ROAMING")) (subpath (param "HOST_CLAUDE")))
+(allow file-read* (subpath (param "LEE_APP")))
+(allow file-read* file-write* (subpath (param "LEE_HOME")))
+`
+
+func macDesktopHome(p Paths, id string) string {
+	return claudeinject.DefaultManagedDir(p.BrowserDir(id))
+}
+
+func macDesktopCommand(p Paths, id string, st DesktopStatus, settings *desktopLaunchSettings, t *desktopTunnel) (*exec.Cmd, string, error) {
+	if !st.packageReady() || !desktopProfileSafe(p, id) || settings == nil || t == nil {
+		return nil, "", errDesktopProfile
+	}
+	local, e := filepath.EvalSymlinks(p.Local)
+	if e != nil || local == "/" {
+		return nil, "", errDesktopProfile
+	}
+	roaming, e := filepath.EvalSymlinks(p.Roaming)
+	if e != nil || roaming == "/" || !filepath.IsAbs(roaming) {
+		return nil, "", errDesktopProfile
+	}
+	exe, e := filepath.EvalSymlinks(st.Exe)
+	expected := filepath.Join(macDesktopRoot(local), "Claude.app", "Contents", "MacOS", "Claude")
+	if e != nil || exe != expected {
+		return nil, "", errDesktopInventoryChanged
+	}
+	host, e := os.UserHomeDir()
+	if e != nil || !filepath.IsAbs(host) {
+		return nil, "", errDesktopProfile
+	}
+	host, e = filepath.EvalSymlinks(host)
+	if e != nil {
+		return nil, "", errDesktopProfile
+	}
+	hostClaude := filepath.Join(host, "Library", "Application Support", "Claude")
+	canon := Paths{Local: local}
+	home := macDesktopHome(canon, id)
+	profile := filepath.Join(home, "user-data")
+	temp := filepath.Join(home, "tmp")
+	for _, path := range []string{home, profile, temp, filepath.Join(home, "Library")} {
+		if os.MkdirAll(path, 0700) != nil {
+			return nil, "", errDesktopProfile
+		}
+		real, e := filepath.EvalSymlinks(path)
+		if e != nil || real != path {
+			return nil, "", errDesktopProfile
+		}
+	}
+	if !desktopProfileSafe(p, id) {
+		return nil, "", errDesktopProfile
+	}
+	endpoint := t.endpoint()
+	policy := fmt.Sprintf(macDesktopPolicy, t.listener.Addr().(*net.TCPAddr).Port)
+	cmd := exec.Command("/usr/bin/sandbox-exec",
+		"-D", "LEE_LOCAL="+local, "-D", "LEE_ROAMING="+roaming, "-D", "LEE_HOME="+home,
+		"-D", "LEE_APP="+filepath.Join(macDesktopRoot(local), "Claude.app"), "-D", "HOST_CLAUDE="+hostClaude,
+		"-p", policy, exe,
+		"--user-data-dir="+profile, "--proxy-server="+endpoint, "--lang="+settings.lang)
+	cmd.Dir = home
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	locale := strings.ReplaceAll(settings.lang, "-", "_") + ".UTF-8"
+	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + home, "TMPDIR=" + temp + "/", "LANG=" + locale, "LC_ALL=" + locale,
+		"TZ=" + settings.timezone, "HTTP_PROXY=" + endpoint, "HTTPS_PROXY=" + endpoint, "http_proxy=" + endpoint, "https_proxy=" + endpoint}
+	return cmd, profile, nil
+}
+
+func ownsDesktopProcess(pid int, started int64, profile, exe string) bool {
+	if pid < 2 || started <= 0 || processCreationMS(pid) != started || !filepath.IsAbs(profile) || !filepath.IsAbs(exe) {
+		return false
+	}
+	actual, args, e := macArgs(pid)
+	if e != nil || actual != exe || processCreationMS(pid) != started {
+		return false
+	}
+	profileSeen, proxySeen := false, false
+	for _, arg := range args {
+		switch {
+		case strings.HasPrefix(arg, "--type="):
+			return false
+		case strings.HasPrefix(arg, "--user-data-dir="):
+			if profileSeen || arg != "--user-data-dir="+profile {
+				return false
+			}
+			profileSeen = true
+		case strings.HasPrefix(arg, "--proxy-server="):
+			port, e := strconv.Atoi(strings.TrimPrefix(arg, "--proxy-server=http://127.0.0.1:"))
+			if proxySeen || e != nil || port <= 0 || port > 65535 || arg != "--proxy-server=http://127.0.0.1:"+strconv.Itoa(port) {
+				return false
+			}
+			proxySeen = true
+		}
+	}
+	return profileSeen && proxySeen
+}
+
+// lsof returns both endpoints. Only the exact client->relay tuple counts,
+// and its process must still belong to our same-user signed process tree.
+func macDesktopPeerPID(out []byte, client, relay string) int {
+	pid, owner := 0, 0
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "p") {
+			pid, _ = strconv.Atoi(line[1:])
+		}
+		if line == "n"+client+"->"+relay {
+			if pid <= 1 || owner != 0 && owner != pid {
+				return 0
+			}
+			owner = pid
+		}
+	}
+	return owner
+}
+
+type macDesktopIdentity struct {
+	pid            int
+	started        int64
+	profile, image string
+}
+
+func (i macDesktopIdentity) owns() bool {
+	return ownsDesktopProcess(i.pid, i.started, i.profile, i.image)
+}
+func (i macDesktopIdentity) peer(ctx context.Context, client, relay string) bool {
+	host, port, e := net.SplitHostPort(client)
+	if e != nil || host != "127.0.0.1" || !i.owns() {
+		return false
+	}
+	query, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	out, e := exec.CommandContext(query, "/usr/sbin/lsof", "-nP", "-iTCP:"+port, "-sTCP:ESTABLISHED", "-Fpn").Output()
+	if e != nil {
+		return false
+	}
+	peer := macDesktopPeerPID(out, client, relay)
+	epoch := macStart(peer)
+	for pid, n := peer, 0; pid > 1 && n < 24; n++ {
+		if pid == i.pid {
+			return epoch > 0 && macStart(peer) == epoch && i.owns()
+		}
+		info, e := unix.SysctlKinfoProc("kern.proc.pid", pid)
+		if e != nil || int(info.Proc.P_pid) != pid || info.Eproc.Ucred.Uid != uint32(os.Geteuid()) {
+			return false
+		}
+		pid = int(info.Eproc.Ppid)
+	}
+	return false
+}
+
+func startMacDesktop(ctx context.Context, cmd *exec.Cmd, profile, exe string) (macDesktopIdentity, error) {
+	if ctx.Err() != nil {
+		return macDesktopIdentity{}, ctx.Err()
+	}
+	if cmd.Start() != nil {
+		return macDesktopIdentity{}, errors.New("无法启动受限 Claude Desktop，未切换为直接启动")
+	}
+	// PID belongs to this unreaped exec.Cmd even while sandbox-exec is
+	// entering the profile. Never signal any PID obtained by process name.
+	limit := time.Now().Add(4 * time.Second)
+	for time.Now().Before(limit) && ctx.Err() == nil {
+		id := macDesktopIdentity{cmd.Process.Pid, processCreationMS(cmd.Process.Pid), profile, exe}
+		if id.owns() {
+			return id, nil
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	if ctx.Err() != nil {
+		return macDesktopIdentity{}, ctx.Err()
+	}
+	return macDesktopIdentity{}, errors.New("未确认 Claude Desktop 独立进程，已取消启动")
+}
+
+func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log func(string)) (func() error, error) {
+	id := original.ID
+	unlock, e := s.acquireSandboxOpLock(id, "claude-desktop", "")
+	if e != nil {
+		return nil, e
+	}
+	defer unlock()
+	sb, e := s.get(id)
+	if e != nil {
+		return nil, e
+	}
+	if sb.CreatedAt != original.CreatedAt || !desktopProfileSafe(s.Paths, id) {
+		return nil, s.desktopRouteError(errDesktopProfile)
+	}
+	ports, e := s.Paths.LookupPorts(id)
+	if e != nil {
+		return nil, e
+	}
+	if sb.Status != StatusRunning || sb.CustomEgressID == "" || !ProxyRunning(ports) {
+		return nil, errors.New(s.restartMessage("请先启动沙箱并选择代理出口。", "Start the sandbox and select a proxy first."))
+	}
+	launch := settingsForDesktop(sb, ports)
+	var ok bool
+	launch.routeKey, ok = s.desktopRouteKey(ctx, sb, ports)
+	if !ok {
+		return nil, s.desktopRouteError(errDesktopRouteChanged)
+	}
+	if e = s.verifyLaunchRoute(sb, ports); e != nil {
+		return nil, e
+	}
+	if sess := s.activeDesktop(id); sess != nil {
+		if e = s.checkDesktopSettings(sess, sb, ports); e != nil {
+			return nil, e
+		}
+		ev := s.watchDesktopRoute(ctx, sb, "", 0)
+		if e = desktopLaunchCheck(ev, sb); e != nil {
+			return nil, s.desktopRouteError(e)
+		}
+		if !s.restoreDesktopWindow(sb, ev) {
+			return nil, s.desktopRouteError(errDesktopOwnerActive)
+		}
+		return sess.wait, nil
+	}
+	if target, e := s.desktopForExit(ctx, sb); e != nil {
+		return nil, e
+	} else if target != nil {
+		return nil, s.desktopRouteError(errDesktopOwnerActive)
+	}
+	st := auditMacDesktop(ctx, macDesktopRoot(s.Paths.Local))
+	if !st.packageReady() {
+		return nil, errors.New(s.restartMessage("请先安装已核验的 macOS 版 Claude Desktop。", "Install the verified macOS Claude Desktop package first."))
+	}
+	if !s.verifyBrowserSOCKSDataPlane(ctx, sb, ports).OK() {
+		return nil, errors.New(s.restartMessage("沙箱代理未通过连接检测，已取消启动。", "Sandbox proxy check failed. Launch cancelled."))
+	}
+	if e = s.confirmDesktopRoute(ctx, sb, ports, launch.routeKey); e != nil {
+		return nil, s.desktopRouteError(e)
+	}
+	session := s.reserveDesktopSettings(id, launch)
+	if session == nil {
+		return nil, s.desktopRouteError(errDesktopOwnerActive)
+	}
+	tunnel, e := newDesktopTunnel(ports.BrowserSocks)
+	if e != nil {
+		s.finishDesktopStartFailure(id, e)
+		return nil, e
+	}
+	fail := func(err error) (func() error, error) {
+		_ = tunnel.Close()
+		s.finishDesktopStartFailure(id, err)
+		return nil, err
+	}
+	cmd, profile, e := macDesktopCommand(s.Paths, id, st, launch, tunnel)
+	if e != nil {
+		return fail(e)
+	}
+	image, e := filepath.EvalSymlinks(st.Exe)
+	if e != nil {
+		return fail(errDesktopInventoryChanged)
+	}
+	owner, e := startMacDesktop(ctx, cmd, profile, image)
+	if e != nil {
+		return fail(e)
+	}
+	if e = s.rememberDesktopStart(id, launch, owner.pid, owner.started); e != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return fail(errDesktopInventoryChanged)
+	}
+	s.desktopMu.Lock()
+	session.PID, session.StartedMS = owner.pid, owner.started
+	session.cmd, session.image, session.Profile, session.relay = cmd, image, profile, tunnel
+	session.LaunchID, session.StagedPath, session.State = randomHex(16), image, DesktopStateRunning
+	s.desktopMu.Unlock()
+	go s.waitDesktop(id, session, cmd, tunnel)
+	s.beginDesktopLaunchSample(*sb, session)
+	current := func(ctx context.Context) bool {
+		return owner.owns() && s.sameDesktopRoute(ctx, sb, ports, launch.routeKey) && s.verifyLaunchRoute(sb, ports) == nil
+	}
+	tunnel.start(owner.peer, current)
+	go func() {
+		ticker := time.NewTicker(4 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-tunnel.ctx.Done():
+				return
+			case <-ticker.C:
+				if !current(tunnel.ctx) {
+					_ = tunnel.Close()
+					return
+				}
+			}
+		}
+	}()
+	select {
+	case <-session.done:
+		return nil, errors.New(s.restartMessage("Claude Desktop 已在启动期间退出。", "Claude Desktop exited during startup."))
+	case <-time.After(1800 * time.Millisecond):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if !current(ctx) || tunnel.ctx.Err() != nil {
+		return nil, s.desktopRouteError(errDesktopRouteChanged)
+	}
+	if log != nil {
+		log(launch.startMessage(s.Prefs().Language, st.Version, sb.Name, true))
+	}
+	return session.wait, nil
+}

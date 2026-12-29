@@ -93,7 +93,7 @@ func (s *Service) inspectLaunchRoute(sb *Sandbox, p Ports, reportKernel string) 
 			return "", invalid
 		}
 	}
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
 		return "", nil
 	}
 	kernel := reportKernel

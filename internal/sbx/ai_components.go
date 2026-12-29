@@ -88,7 +88,7 @@ func (s *Service) AIComponentBackups(sandboxID string) []AIComponentBackup {
 	}
 	out := []AIComponentBackup{}
 	for _, e := range entries {
-		if e.IsDir() {
+		if !strings.HasPrefix(e.Name(), "claude-") || strings.HasSuffix(e.Name(), ".version") || !e.Type().IsRegular() {
 			continue
 		}
 		fi, err := e.Info()
@@ -318,6 +318,9 @@ func (s *Service) backupAICLI(sb *Sandbox, currentVersion string) (string, error
 	}
 	name := "claude-" + nowCompact()
 	hostPath := filepath.Join(dir, name)
+	if usesLima && s.runtime.limaService != nil {
+		return s.runtime.limaSaveCLI(sb, hostPath, currentVersion)
+	}
 	wslPathBackup, err := wslPath(hostPath)
 	if err != nil {
 		return "", err
@@ -330,6 +333,9 @@ func (s *Service) backupAICLI(sb *Sandbox, currentVersion string) (string, error
 }
 
 func (s *Service) restoreAICLIFrom(sb *Sandbox, hostPath string) error {
+	if usesLima && s.runtime.limaService != nil {
+		return s.runtime.limaRestoreCLI(sb, hostPath)
+	}
 	if _, err := os.Stat(hostPath); err != nil {
 		return fmt.Errorf("备份文件不存在：%s", hostPath)
 	}
@@ -385,13 +391,25 @@ func (s *Service) InstallOrUpgradeAICLI(ctx context.Context, id string, action s
 			return AIComponentStatus{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 		}
 	}
-	op := s.BeginOp("ai-cli-"+action, sb.ID, map[string]string{"install": "安装官方 Claude Code CLI", "upgrade": "升级官方 Claude Code CLI"}[action])
 	script := "set -o pipefail\nrunuser -u workspace -- env HOME=/workspace PATH=/workspace/.local/bin:/usr/local/bin:/usr/bin:/bin bash -lc 'curl -fsSL https://claude.ai/install.sh | bash' 2>&1"
-	out, runErr := s.runtime.RootExec(sb, script)
+	if usesLima && s.runtime.limaService != nil {
+		script, err = s.limaCLIInstaller(ctx, sb)
+		if err != nil {
+			return before, err
+		}
+	}
+	op := s.BeginOp("ai-cli-"+action, sb.ID, map[string]string{"install": "安装官方 Claude Code CLI", "upgrade": "升级官方 Claude Code CLI"}[action])
+	var out string
+	var runErr error
+	if usesLima && s.runtime.limaService != nil {
+		out, runErr = s.runtime.RootExecContext(ctx, sb, script)
+	} else {
+		out, runErr = s.runtime.RootExec(sb, script)
+	}
 	status, _ := s.AIComponentStatus(ctx, sb.ID)
 	verifyOK := status.Installed && status.State == "ready"
 	if runErr != nil || !verifyOK {
-		reason := strings.TrimSpace(out)
+		reason := strings.TrimSpace(redactCredentials(out))
 		if len(reason) > 800 {
 			reason = reason[len(reason)-800:]
 		}
@@ -447,6 +465,9 @@ func (s *Service) UninstallAICLI(ctx context.Context, id string) (AIComponentSta
 	backupPath := ""
 	if p, berr := s.backupAICLI(sb, before.Version); berr == nil {
 		backupPath = p
+	} else if usesLima && s.runtime.limaService != nil {
+		s.FinishOp(op, berr, "")
+		return before, berr
 	}
 	script := "set -e\nrm -f -- " + ClaudeBinary + "\nrm -rf -- /workspace/.local/share/claude\n"
 	if out, err := s.runtime.RootExec(sb, script); err != nil {

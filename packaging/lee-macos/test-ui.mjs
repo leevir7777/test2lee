@@ -5,6 +5,39 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 
 const app = readFileSync(new URL('../../internal/sbx/web/app.js', import.meta.url), 'utf8');
+const detailScript = readFileSync(new URL('../../internal/sbx/web/detail.js', import.meta.url), 'utf8');
+
+test('CLI installation is explicit, bound to one sandbox and protected from repeated clicks', async () => {
+  const detail = {sb:{id:'first'}, tab:'claude', ai:{sandbox_id:'other', state:'missing', can_install:true}};
+  const pending = new Set(), requests = [], launches = [];
+  let resolveInstall;
+  const ctx = vm.createContext({
+    detail, detailSeq:1, detailActionsPending:pending, state:{busy:new Set()},
+    actionButton:(name, click) => ({name, click, isConnected:true}),
+    openProgress:()=>()=>true, finishProgress:()=>{},
+    postJSON: (url, body) => new Promise(resolve => { requests.push([url,body.action]); resolveInstall=resolve; }),
+    runDetailAction: (...args) => launches.push(args),
+    renderDetail:()=>assert.fail('must not refresh another sandbox')
+  });
+  vm.runInContext(detailScript.slice(detailScript.indexOf('function canInstallCLI('),detailScript.indexOf('function cliStatusLabel(')),ctx);
+  const button = () => ctx.claudeCodeLaunchButton({id:'first', status:'running'},{value:'/workspace'});
+  assert.equal(button().name,'打开 Claude Code');
+  detail.ai.sandbox_id='first';
+  const install=button();
+  assert.equal(install.name,'安装 Claude Code');
+  const result=install.click();
+  install.click();
+  assert.deepEqual(requests,[['/api/sandboxes/first/ai-components','install']]);
+  detail.sb.id='other';
+  resolveInstall();
+  await result;
+  assert.equal(pending.size,0);
+  assert.equal(launches.length,0);
+  detail.sb.id='first';
+  detail.ai.state='ready';
+  button().click();
+  assert.deepEqual(launches,[['first','claude-code','/workspace']]);
+});
 function section(from, to) {
   const start = app.indexOf(from);
   const end = app.indexOf(to, start + from.length);
@@ -38,22 +71,38 @@ function mount(hostOs) {
   return {context, nodes, state};
 }
 
-test('Mac wizard uses Lima, native browser, and no Windows component downloads', async () => {
+test('Mac wizard offers a bundled browser and Claude Desktop without Windows installers', async () => {
   const {context, nodes, state} = mount('darwin');
   context.renderEnvironment();
   context.drawTools('create');
   const output = JSON.stringify(nodes);
   assert.match(output, /Ubuntu 24\.04/);
   assert.match(output, /Lima/);
-  assert.match(output, /Google Chrome/);
-  assert.doesNotMatch(output, /MSIX|WSL2|桌面版|Windows|rootfs|下载引擎/);
-  assert.equal(nodes['create-choices'].childElementCount, 2);
-  assert.equal(context.hasFeature({}, 'desktop'), false);
+  assert.match(output, /内置 Chromium/);
+  assert.match(output, /Claude 桌面版/);
+  assert.doesNotMatch(output, /MSIX|WSL2|Windows|rootfs|下载引擎|请先将 Google Chrome/);
+  assert.equal(nodes['create-choices'].childElementCount, 3);
+  assert.equal(context.hasFeature({}, 'desktop'), true);
+  assert.equal(context.hasFeature({features:['terminal']}, 'desktop'), false);
   assert.equal(context.hasFeature({features:['terminal']}, 'browser'), false);
   await context.installSelectedTools('create', ['terminal', 'browser'], {});
   state.setup.items.find(i=>i.key==='browser_engine').present = false;
-  await assert.rejects(context.installSelectedTools('create', ['browser'], {}), /Google Chrome/);
-  await assert.rejects(context.installSelectedTools('create', ['desktop'], {}), /Windows/);
+  await assert.rejects(context.installSelectedTools('create', ['browser'], {}), /内置 Chromium/);
+  assert.equal(state.envBusy, undefined);
+});
+
+test('Mac installs the official desktop through the chosen route once and reuses it', async () => {
+  const {context, state} = mount('darwin');
+  context.drawTools('feature', {features:['terminal']});
+  const calls = [];
+  context.readDesktopStatus = async () => ({package_ready: calls.length > 0});
+  context.installDesktopForSandbox = async route => calls.push(route);
+  await assert.rejects(context.installSelectedTools('feature',['desktop'],{}), /出口/);
+  assert.equal(state.envBusy, false);
+  await context.installSelectedTools('feature',['desktop','browser'],{egress_id:'mac-route'});
+  await context.installSelectedTools('feature',['desktop'],{egress_id:'mac-route'});
+  assert.deepEqual(calls,['mac-route']);
+  assert.equal(state.envBusy, false);
 });
 
 test('Windows and older fixtures retain three enabled tool choices', () => {

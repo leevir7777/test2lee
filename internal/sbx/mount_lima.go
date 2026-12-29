@@ -1,6 +1,7 @@
 package sbx
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,41 @@ import (
 	"runtime"
 	"strings"
 )
+
+// Must match the bundled Lima limayaml.MountTag. Only this tag, never a
+// host path or a guest-supplied fstab entry, crosses the recovery channel.
+func limaMountTag(source, guest string) string {
+	hash := sha256.Sum256([]byte(source + ":" + guest))
+	return fmt.Sprintf("lima-%x", hash[:8])
+}
+
+func (s *Service) verifyLimaMounts(ctx context.Context, sb *Sandbox) error {
+	mounts := s.loadMounts(sb.ID)
+	if len(mounts) == 0 {
+		return nil
+	}
+	s.applyMountsContext(ctx, sb, mounts)
+	for _, m := range mounts {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if m.Status != "mounted" {
+			return fmt.Errorf("未能确认共享目录 %s：%s", m.GuestPath, m.Detail)
+		}
+		// root can bind an inaccessible directory. Check as the real guest
+		// account without creating files or modifying host permissions.
+		flags := "-r"
+		if !m.ReadOnly {
+			flags = "-w"
+		}
+		check := `set -eu
+runuser -u workspace -- /bin/bash --noprofile --norc -c 'test -d "$1" && test -x "$1" && test -r "$1" && test ` + flags + ` "$1"' -- ` + shQuote(m.GuestPath)
+		if _, err := s.runtime.RootExecContext(ctx, sb, check); err != nil {
+			return fmt.Errorf("工作账户无法按授权访问共享目录 %s，请检查 Mac 文件权限", m.GuestPath)
+		}
+	}
+	return nil
+}
 
 func limaSharePath(raw string) (string, error) {
 	home, e := os.UserHomeDir()

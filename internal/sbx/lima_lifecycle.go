@@ -47,13 +47,19 @@ func (r *Runtime) startLima(ctx context.Context, sb *Sandbox, log io.Writer, a *
 	}
 	// Keep Lima's SSH service intact. Public login gets a separate daemon,
 	// separate login policy, and a loopback-only forwarded port.
-	if _, err = r.RootExecContext(ctx, sb, "systemctl stop lee-login.service 2>/dev/null || true"); err != nil {
-		return err
+	if _, err = r.RootExecContext(ctx, sb, limaCloseLogin); err != nil {
+		return fmt.Errorf("无法确认虚拟机登录入口已关闭：%w", err)
 	}
 	if err = r.bootstrapLima(ctx, sb); err != nil {
 		return err
 	}
 	if err = beforeLogin(ctx, sb); err != nil {
+		return err
+	}
+	if err = r.checkLimaNetwork(ctx, sb, ports); err != nil {
+		return err
+	}
+	if err = r.limaService.verifyLimaMounts(ctx, sb); err != nil {
 		return err
 	}
 	if err = ctx.Err(); err != nil {
@@ -85,24 +91,10 @@ func (r *Runtime) startLima(ctx context.Context, sb *Sandbox, log io.Writer, a *
 }
 
 func (r *Runtime) bootstrapLima(ctx context.Context, sb *Sandbox) error {
-	// The immutable cloud image is prepared before its first user session.
-	// Subsequent starts do not download packages or change the account shell.
-	const setup = `set -euo pipefail
-if [ ! -f /var/lib/lee-sandbox/bootstrap-v1 ]; then
-  if ! command -v nft >/dev/null || ! command -v locale-gen >/dev/null || ! command -v curl >/dev/null || ! command -v jq >/dev/null; then
-    export DEBIAN_FRONTEND=noninteractive
-    apt-get -q update
-    apt-get -qy --no-install-recommends install nftables locales curl ca-certificates jq git python3 iproute2 openssh-server
-  fi
-  id workspace >/dev/null 2>&1 || useradd --create-home --home-dir /workspace --shell /bin/bash workspace
-  install -d -o workspace -g workspace -m 0750 /workspace
-  install -d -m 0700 /var/lib/lee-sandbox
-  touch /var/lib/lee-sandbox/bootstrap-v1
-fi
-command -v nft >/dev/null
-test -d /run/systemd/system
-test -f /etc/ssh/ssh_host_ed25519_key.pub
-`
+	setup, err := limaBootstrapScript(os.Getuid())
+	if err != nil {
+		return err
+	}
 	if _, err := r.RootExecContext(ctx, sb, setup); err != nil {
 		return fmt.Errorf("Ubuntu 依赖准备失败，请检查系统镜像与网络：%w", err)
 	}
@@ -128,8 +120,8 @@ install -d -m 0755 /etc/ssh/lee-keys /run/sshd
 printf '%%s\n' %s > /etc/ssh/lee-keys/workspace
 printf '%%s\n' %s > /etc/ssh/lee-keys/root
 cat >/etc/ssh/lee-sshd.conf <<'LEE'
-ListenAddress 127.0.0.1
 Port %d
+ListenAddress 127.0.0.1
 PidFile /run/lee-sshd.pid
 HostKey /etc/ssh/ssh_host_ed25519_key
 PermitRootLogin %s
@@ -148,11 +140,13 @@ LEE
 cat >/etc/systemd/system/lee-login.service <<'LEE'
 [Unit]
 Description=Lee Sandbox login
-After=network.target
+After=network.target lee-sandbox-guestd.service
 [Service]
 Type=simple
+ExecStartPre=/usr/bin/systemctl is-active --quiet lee-sandbox-guestd.service
+ExecStartPre=/usr/sbin/sshd -t -f /etc/ssh/lee-sshd.conf
 ExecStart=/usr/sbin/sshd -D -f /etc/ssh/lee-sshd.conf
-KillMode=process
+KillMode=control-group
 LEE
 %s
 /usr/sbin/sshd -t -f /etc/ssh/lee-sshd.conf

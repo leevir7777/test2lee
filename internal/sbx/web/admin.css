@@ -161,7 +161,7 @@ body:not(.lee-diagnostics) #progress-dialog.is-done #progress-title::before {con
 @media(max-width:960px){.content{padding-inline:14px}.sheet-head,.detail-body{padding-inline:12px}.sidebar-brand{font-size:14px}.topbar .page-title{display:block}.topbar .page-sub{display:none}.sheet-tabs .tab{font-size:12.5px;padding-inline:7px}.topbar-actions{flex-wrap:wrap}}
 @media(max-width:790px){:root{--sidebar-width:184px}.sidebar-top{padding-block:5px}.sidebar-brand{padding-inline:0}.sidebar-sandbox{padding-inline:8px}.sidebar-footer{flex-wrap:wrap}.content{padding-inline:11px}.detail-body .detail-section{padding:12px}.sidebar-top .brand-version{margin-left:30px}.topbar .page-title{display:none}}
 @media(max-height:580px){.sheet-head{min-height:42px;padding-block:4px}.detail-quick{padding-bottom:4px}.detail-quick .btn{min-height:29px}.sheet-tabs .tab{padding-block:6px}.detail-body{padding-block:9px}}
-/* macOS uses the packaged Lima runtime and local browser applications. */
-html[data-host-os="darwin"] :is([data-windows-only],#cli-service-settings,#env-route,#env-restart,#detail-desktop,#create-storage) {
+/* macOS uses the packaged Lima runtime and bundled Chromium. */
+html[data-host-os="darwin"] :is([data-windows-only],#cli-service-settings,#env-restart,#create-storage) {
   display:none !important;
 }

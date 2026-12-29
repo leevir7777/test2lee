@@ -41,12 +41,22 @@ runtime="$res/runtime-assets"
 tools="$root/packaging/lee-macos"
 mkdir -p "$bin" "$runtime/bin" "$runtime/share/lima"
 python3 "$tools/bundle.py" prepare "$app" "$arch" "$version" "$commit"
+python3 -B "$tools/test_chromium.py"
+python3 -B "$tools/chromium.py" "$app" "$arch"
+browser="$app/Contents/Helpers/Chromium.app"
+browser_sha=$(shasum -a 256 "$browser/Contents/MacOS/Chromium" | awk '{print $1}')
+[[ "$browser_sha" =~ ^[0-9a-f]{64}$ ]]
 plutil -lint "$app/Contents/Info.plist"
 iconutil -c icns "$stage/LeeSandbox.iconset" -o "$res/LeeSandbox.icns"
 
 echo "Building Lee Sandbox $version ($arch) from $commit"
 module=$(go list -m -f '{{.Path}}')
 flags="-s -w -X $module/internal/sbx.BuildVersion=$version -X $module/internal/sbx.BuildCommit=$commit"
+flags="$flags -X $module/internal/sbx.bundledChromiumSHA256=$browser_sha"
+# Exercise the production launcher at its real relative bundle path. Keep
+# this binary out of the signed bundle and out of both final archives.
+go test -mod=readonly -c -ldflags "$flags" -o "$bin/lee-browser.test" ./internal/sbx
+LEE_TEST_BUNDLED_BROWSER=1 "$bin/lee-browser.test" -test.v -test.timeout=120s -test.run '^TestMacBundledBrowser'
 go build -trimpath -mod=readonly -ldflags "$flags" -o "$bin/LeeSandbox" ./cmd/leesandbox
 go build -trimpath -mod=readonly -ldflags "$flags" -o "$bin/sandbox" ./cmd/sbx
 lima_module=github.com/lima-vm/lima/v2
@@ -74,6 +84,11 @@ for exe in "$bin/LeeSandbox" "$bin/sandbox" "$runtime/bin/limactl" \
   fi
   codesign --verify --strict "$exe"
 done
+if [[ "${LEE_TEST_MAC_GUEST:-0}" == 1 ]]; then
+  "$bin/lee-browser.test" -test.v -test.timeout=27m -test.run '^TestMacLimaInstalledRuntime$' | tee "$stage/lima-check.log"
+  grep -q '^--- PASS: TestMacLimaInstalledRuntime ' "$stage/lima-check.log"
+fi
+rm -f -- "$bin/lee-browser.test"
 python3 "$tools/bundle.py" record "$app" "$arch" "$version" "$commit"
 "${sign[@]}" "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
@@ -83,6 +98,8 @@ python3 "$tools/smoke.py" "$app" "$arch" "$version" "$commit"
 ditto -c -k --keepParent "$app" "$stage/$prefix.zip"
 ditto -x -k "$stage/$prefix.zip" "$stage/recheck"
 codesign --verify --deep --strict "$stage/recheck/LeeSandbox.app"
+codesign --verify --deep --strict "$stage/recheck/LeeSandbox.app/Contents/Helpers/Chromium.app"
+test ! -e "$stage/recheck/LeeSandbox.app/Contents/MacOS/lee-browser.test"
 ln -s /Applications "$stage/image/Applications"
 hdiutil create -quiet -fs HFS+ -format UDZO -volname 'Lee Sandbox' -srcfolder "$stage/image" "$stage/$prefix.dmg"
 hdiutil verify -quiet "$stage/$prefix.dmg"

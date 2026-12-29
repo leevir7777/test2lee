@@ -244,7 +244,9 @@ func limaGuestArgs(args []string, interactive bool) ([]string, error) {
 		cwd = "/"
 	}
 	// All user-controlled values are argv, never part of shell source.
-	shell := []string{"shell", "--workdir=/", fmt.Sprintf("--tty=%t", interactive), name, "--", "/usr/bin/sudo", "-n", "-H", "-u", account, "--", "/bin/bash", "-c", `cd -- "$1" && shift && exec "$@"`, "lee", cwd}
+	// An interactive "shell" otherwise offers to start a stopped VM. A stale
+	// Terminal tab must never restart it outside the sandbox start sequence.
+	shell := []string{"shell", "--start=false", "--workdir=/", fmt.Sprintf("--tty=%t", interactive), name, "--", "/usr/bin/sudo", "-n", "-H", "-u", account, "--", "/bin/bash", "-c", `cd -- "$1" && shift && exec "$@"`, "lee", cwd}
 	return append(shell, args...), nil
 }
 func LimaGuestCommand(ctx context.Context, interactive bool, args ...string) (*exec.Cmd, error) {

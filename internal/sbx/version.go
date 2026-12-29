@@ -2,7 +2,7 @@ package sbx
 
 // BuildVersion is stamped by scripts/build-sbx.sh via -ldflags -X. It is
 // shown in the workbench header so the page never lags behind VERSION.
-var BuildVersion = "0.5.1"
+var BuildVersion = "0.5.2"
 
 // BuildCommit is stamped by scripts/build-sbx.sh via -ldflags -X. Ready
 // responses must report this embedded value rather than trusting a sibling

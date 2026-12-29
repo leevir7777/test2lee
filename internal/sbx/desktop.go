@@ -105,6 +105,10 @@ type DesktopSession struct {
 	launchSettings *desktopLaunchSettings
 	stopSampling   context.CancelFunc
 	launchSample   *DesktopLaunchSample
+	// sandbox-exec replaces itself with the signed image on macOS.
+	// Keep its actual identity separate from the launcher path.
+	image string
+	relay *desktopTunnel
 }
 
 func (s *DesktopSession) wait() error {
@@ -139,6 +143,9 @@ func (s *DesktopSession) status() DesktopInstanceStatus {
 // ClaudeDesktopStatus locates and read-only audits the original install.
 // Staged readiness is reported for the default user stage root.
 func ClaudeDesktopStatus() DesktopStatus {
+	if runtime.GOOS == "darwin" {
+		return macDesktopStatus("")
+	}
 	return claudeDesktopStatusForRoot(claudeinject.DefaultStageRoot(""))
 }
 
@@ -158,6 +165,9 @@ func (s *Service) ClaudeDesktopStatus() DesktopStatus {
 }
 
 func claudeDesktopStatusForRoot(stageRoot string) DesktopStatus {
+	if runtime.GOOS == "darwin" {
+		return macDesktopStatus(stageRoot)
+	}
 	install, err := claudeinject.Locate()
 	if err != nil {
 		st := DesktopStatus{StageRoot: stageRoot, Error: err.Error()}
@@ -238,6 +248,9 @@ func desktopStatusFromAudit(install *claudeinject.DesktopInstall, stageRoot stri
 }
 
 func (st DesktopStatus) packageReady() bool {
+	if runtime.GOOS == "darwin" {
+		return st.Ready && st.SignatureValid && st.Version == macDesktopVersion
+	}
 	// The executable version may omit the package identity's zero revision.
 	return st.Ready && (st.Version == claudeinject.OfficialMSIXVersion || st.Version+".0" == claudeinject.OfficialMSIXVersion)
 }
@@ -246,10 +259,26 @@ func (st DesktopStatus) packageReady() bool {
 // Limit the web response to the fields used to describe the installation.
 // Never echo the raw lookup or signature error to the workbench.
 func (st DesktopStatus) publicDesktopStatus() map[string]any {
+	if runtime.GOOS == "darwin" {
+		out := map[string]any{
+			"platform": "darwin", "download_mode": "official",
+			"package_version": macDesktopVersion, "package_ready": st.packageReady(),
+			"installed": st.Installed, "ready": st.Ready, "version": st.Version,
+			"signature_valid": st.SignatureValid, "signature_status": st.SignatureStatus,
+		}
+		if !st.packageReady() {
+			out["issue"] = st.Issue
+			out["error"] = "请安装已核验的 macOS 版 Claude Desktop。"
+			if st.Installed {
+				out["error"] = "无法确认 Claude Desktop 版本或 Anthropic 签名。已阻止启动。"
+			}
+		}
+		return out
+	}
 	out := map[string]any{
 		"package_version": claudeinject.OfficialMSIXVersion, "package_size": claudeinject.OfficialMSIXBytes,
 		"package_ready": st.packageReady(),
-		"installed": st.Installed, "ready": st.Ready, "version": st.Version,
+		"installed":     st.Installed, "ready": st.Ready, "version": st.Version,
 		"patched": st.Patched, "signature_valid": st.SignatureValid,
 		"signature_status": st.SignatureStatus, "asar_original": st.ASAROriginal,
 		"asar_original_known": st.ASAROriginalKnown, "asar_injected": st.ASARInjected,
@@ -338,6 +367,9 @@ func (s *Service) openClaudeDesktop(ctx context.Context, id string, restart *des
 		return nil, s.expiredDesktopRestart()
 	}
 	id = sb.ID
+	if runtime.GOOS == "darwin" {
+		return s.openMacDesktop(ctx, sb, log)
+	}
 	if runtime.GOOS != "windows" {
 		if existing := s.activeDesktop(id); existing != nil {
 			return existing.wait, nil
@@ -882,10 +914,20 @@ func (s *Service) desktopProcessOwnsLocked(sess *DesktopSession) bool {
 	if sess.StartedMS > 0 && processCreationMS(sess.PID) != sess.StartedMS {
 		return false
 	}
-	if sess.Profile != "" && (sess.cmd == nil || !ownsDesktopProcess(sess.PID, sess.StartedMS, sess.Profile, sess.cmd.Path)) {
+	if sess.Profile != "" && (sess.cmd == nil || !ownsDesktopProcess(sess.PID, sess.StartedMS, sess.Profile, sess.processImage())) {
 		return false
 	}
 	return true
+}
+
+func (sess *DesktopSession) processImage() string {
+	if sess.image != "" {
+		return sess.image
+	}
+	if sess.cmd == nil {
+		return ""
+	}
+	return sess.cmd.Path
 }
 
 // StopClaudeDesktop gracefully closes the sandbox's recorded Desktop and
@@ -893,6 +935,9 @@ func (s *Service) desktopProcessOwnsLocked(sess *DesktopSession) bool {
 // creation time, and user-data profile are checked before any kill so a
 // reused PID or another sandbox's process cannot be targeted.
 func (s *Service) StopClaudeDesktop(id string) error {
+	if runtime.GOOS == "darwin" {
+		return s.closeMacDesktop(context.Background(), id, nil, workbenchExitProgress{})
+	}
 	s.desktopMu.Lock()
 	sess := s.desktops[id]
 	if sess == nil || !desktopStateActive(sess.State) {

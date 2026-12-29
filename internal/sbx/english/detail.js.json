@@ -1,4 +1,11 @@
 {
+  "安装 Claude Code": "Install Claude Code",
+  "正在沙箱内安装官方组件…": "Installing the official package in this sandbox…",
+  "Claude Code 已安装": "Claude Code installed",
+  "Claude Code 安装失败": "Could not install Claude Code",
+  "关闭浏览器、桌面版、终端和虚拟机，保留文件": "Close browsers, Claude Desktop, terminals and the VM. Keep files.",
+  "默认使用内置 Chromium，书签和登录状态按沙箱分开保存。": "Bundled Chromium is the default. Each sandbox keeps its own bookmarks and sign-ins.",
+  "未找到内置 Chromium，请重新安装完整应用。": "Bundled Chromium is missing. Reinstall the complete application.",
   "关闭浏览器、终端和虚拟机，保留文件": "Close browsers, terminals and the VM. Keep files.",
   "虚拟机代理未连接": "VM proxy disconnected",
   "虚拟机代理待核实": "VM proxy not yet verified",

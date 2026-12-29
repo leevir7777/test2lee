@@ -1,0 +1,121 @@
+package sbx
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/leevir7777/Lee-sandbox/internal/sbxguest"
+	"github.com/lima-vm/lima/v2/pkg/limayaml"
+)
+
+func TestLimaNetworkGate(t *testing.T) {
+	sb := NewSandbox("guest")
+	p := Ports{VMSocks: 30022}
+	cfg := NewGuestConfig(sb, p, limaGateway)
+	rules := strings.ReplaceAll(sbxguest.RenderRuleset(cfg), " counter ", " counter packets 0 bytes 0 ")
+	const reply = "192.168.5.2 dev eth0 src 192.168.5.15 uid 501\nconnected\n407\n"
+	for _, tc := range []struct {
+		name, listing, reply string
+		good                 bool
+	}{
+		{"ready", rules, reply, true},
+		{"wrong-port", strings.ReplaceAll(rules, "30022", "30023"), reply, false},
+		{"wrong-host", strings.ReplaceAll(rules, limaGateway, "192.168.5.3"), reply, false},
+		{"no-filter", strings.ReplaceAll(rules, "policy drop", "policy accept"), reply, false},
+		{"anonymous-allowed", rules, strings.ReplaceAll(reply, "407", "200"), false},
+		{"wrong-source", rules, strings.ReplaceAll(reply, "192.168.5.15", "127.0.0.1"), false},
+		{"timeout", rules, "timeout", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &Runtime{guestContextFn: func(ctx context.Context, s *Sandbox, user, script string) (string, error) {
+				if user != "root" || s != sb {
+					t.Fatal("wrong guest")
+				}
+				if strings.Contains(script, "nft list chain") {
+					return tc.listing, nil
+				}
+				if !strings.Contains(script, "runuser -u workspace") || !strings.Contains(script, "CONNECT example.invalid") || strings.Contains(script, "Proxy-Authorization") {
+					t.Fatal("unexpected proxy probe")
+				}
+				return tc.reply, nil
+			}}
+			if err := r.checkLimaNetwork(t.Context(), sb, p); (err == nil) != tc.good {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestLimaFirstStart(t *testing.T) {
+	for _, uid := range []int{-1, 0, 100, 65534} {
+		if _, err := limaBootstrapScript(uid); err == nil {
+			t.Fatal(uid)
+		}
+	}
+	setup, err := limaBootstrapScript(501)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"uid=501", "--user-group --uid", "Before=network-pre.target", "policy drop", "systemctl enable --quiet lee-boot-filter.service"} {
+		if !strings.Contains(setup, part) {
+			t.Fatal(part)
+		}
+	}
+	install := limaCLIInstallScript(30022)
+	if strings.Contains(install, "| bash") || strings.Contains(install, "%!") || !strings.Contains(install, "runuser -u workspace") || !strings.Contains(install, guestProxyEnvFile) || !strings.Contains(install, "30022") || !strings.Contains(install, "--proto-redir '=https'") {
+		t.Fatal(install)
+	}
+	source := "/Users/test/共享项目"
+	guest, err := limaPathUnder(source, "/Users/test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag := limaMountTag(source, guest)
+	script := guestMountScriptTagged("ensure", guest, "/workspace/test", true, tag)
+	if tag != limayaml.MountTag(source, guest) || strings.Contains(script, source) || !strings.Contains(script, tag) || !strings.Contains(script, "fs[1]!=tag") || !strings.Contains(script, "lib.mount(tag.encode()") {
+		t.Fatal("shared source must be pinned to the expected VZ device")
+	}
+}
+
+func TestLimaVendoredParser(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("LIMA_HOME", home)
+	for _, arch := range []string{"arm64", "amd64"} {
+		t.Run(arch, func(t *testing.T) {
+			config, err := limaTemplate(arch, 23789, "mounts: []")
+			if err != nil {
+				t.Fatal(err)
+			}
+			stale := strings.Replace(config, "  guestIPMustBeZero: false\n", "", 1)
+			updated, err := changeLimaConfig([]byte(stale), "mounts: []", 32982)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for ssh, b := range map[int][]byte{23789: []byte(config), 32982: updated} {
+				doc, err := limayaml.Load(t.Context(), b, filepath.Join(home, "lee-sandbox-sbx-0123456789abcdef", "lima.yaml"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := limayaml.Validate(doc, false); err != nil {
+					t.Fatal(err)
+				}
+				if *doc.User.Name != "leeops" || int(*doc.User.UID) == os.Getuid() || *doc.User.Home != "/home/leeops" || len(doc.Mounts) != 0 || *doc.SSH.LoadDotSSHPubKeys || *doc.SSH.ForwardAgent || *doc.PropagateProxyEnv {
+					t.Fatal("unexpected management account, mounts, keys or host environment")
+				}
+				if len(doc.PortForwards) != 2 {
+					t.Fatalf("unexpected port forwards: %+v", doc.PortForwards)
+				}
+				allowed, deny := doc.PortForwards[0], doc.PortForwards[1]
+				if allowed.Proto != "tcp" || !allowed.HostIP.IsLoopback() || !allowed.GuestIP.IsLoopback() || allowed.GuestPortRange != [2]int{ssh, ssh} || allowed.HostPortRange != [2]int{ssh, ssh} || allowed.Ignore {
+					t.Fatal("login forward is not limited to loopback and the allocated port")
+				}
+				if !deny.Ignore || !deny.GuestIP.IsUnspecified() || *deny.GuestIPMustBeZero || deny.Proto != "any" || deny.GuestPortRange != [2]int{1, 65535} {
+					t.Fatal("fall-through to Lima automatic forwarding")
+				}
+			}
+		})
+	}
+}

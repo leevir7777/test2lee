@@ -515,6 +515,7 @@ const STEP_ORDER = ['egress', 'env', 'sandbox'];
 
 function renderTabs() {
   const enteringSetup = state.tab === 'setup' && $('view-setup').hidden;
+  if ($('view-' + state.tab)?.hidden) $('content').scrollTop = 0;
   for (const name of TABS) {
     const active = state.tab === name;
     $(`view-${name}`).hidden = !active;
@@ -809,7 +810,7 @@ function renderSandboxes() {
     const actions = el('div', { class: 'sandbox-actions' });
 
     const playBtn = isRunning
-      ? cardButton('停止', 'stop', () => runAction(sb, 'stop'), { title: (globalThis.leeOnMac ? '关闭浏览器、终端和虚拟机，保留文件' : '关闭此沙箱的浏览器、Claude Desktop、终端和 WSL，保留文件') })
+      ? cardButton('停止', 'stop', () => runAction(sb, 'stop'), { title: (globalThis.leeOnMac ? '关闭浏览器、桌面版、终端和虚拟机，保留文件' : '关闭此沙箱的浏览器、Claude Desktop、终端和 WSL，保留文件') })
       : cardButton('启动', 'play', () => runAction(sb, 'start'), { title: '启动沙箱：发行版、SSH 访问和宿主代理' });
     playBtn.disabled = isBusy || sb.status === 'creating';
 
@@ -834,7 +835,7 @@ function renderSandboxes() {
 
     actions.append(playBtn);
     if (!isRunning && sb.status !== 'creating') {
-      const cleanup = cardButton('关闭残留进程', 'stop', () => runAction(sb, 'stop'), { title: (globalThis.leeOnMac ? '关闭浏览器、终端和虚拟机，保留文件' : '关闭此沙箱的浏览器、Claude Desktop、终端和 WSL，保留文件') });
+      const cleanup = cardButton('关闭残留进程', 'stop', () => runAction(sb, 'stop'), { title: (globalThis.leeOnMac ? '关闭浏览器、桌面版、终端和虚拟机，保留文件' : '关闭此沙箱的浏览器、Claude Desktop、终端和 WSL，保留文件') });
       cleanup.disabled = isBusy;
       actions.append(cleanup);
     }
@@ -1135,7 +1136,7 @@ function renderExitMonitorTop() {
   const target = rc7SelectedMonitorReport(report);
   if (!target) return;
   const pending = !target || !target.ok || target.status === 'partial_unknown';
-  const surfaceRows = target ? Object.values(target.surfaces || {}).filter(s => !globalThis.leeOnMac || s.id !== 'claude-desktop') : [];
+  const surfaceRows = target ? Object.values(target.surfaces || {}) : [];
   const failures = surfaceRows.filter(s => s.degraded || s.status === 'degraded');
   const notice = exitMonitorNotice(target);
   const ip = target?.address_state === 'matched' ? target.ip : '';
@@ -1483,7 +1484,7 @@ async function runAction(sb, action, generation = '') {
   const label = upgrading ? '更新浏览器扩展' : { start: '启动', stop: '停止', browser: '打开浏览器' }[action];
   const steps = upgrading ? '正在核验本沙箱的窗口与代理，验证通过后将请求正常关闭旧窗口…' : {
     start: '正在启动沙箱（挂载网络、启动代理、启动 guestd、写入语言/时区与 Claude 设置）…',
-    stop: (globalThis.leeOnMac ? '正在停止浏览器、终端和虚拟机…' : '正在检查此沙箱的浏览器和 Claude 后台进程、终端、WSL 和代理…'),
+    stop: (globalThis.leeOnMac ? '正在停止浏览器、桌面版、终端和虚拟机…' : '正在检查此沙箱的浏览器和 Claude 后台进程、终端、WSL 和代理…'),
     browser: '正在经沙箱代理打开指纹浏览器…',
   }[action] || '';
   appendLog(`▶ ${label}沙箱 ${sb.name}`);
@@ -1823,19 +1824,18 @@ function renderEnvironment() {
   if (globalThis.leeOnMac) {
     $('env-summary').textContent = env.ready ? '环境已就绪，可以新建沙箱了' : '请核对 Lima 与内置组件。';
     $('env-restart').hidden = true;
-    $('env-optional').querySelector('summary').textContent = '可选组件 · 浏览器';
+    $('env-optional').querySelector('summary').textContent = '内置浏览器和 Claude 桌面版';
     const macStep = (key, patch) => Object.assign(steps.find(step => step.key === key), patch);
     macStep('egress', {desc:'每个沙箱使用所选的出口线路。'});
     macStep('wsl', {title:'Lima', action:null, status:wslDone ? '已就绪' : '未就绪',
       desc:wslDone ? '每个沙箱使用独立的 Linux 虚拟机。' : env.wsl_last_error || '请核对 Lima 与内置组件。'});
     macStep('rootfs', {title:'Ubuntu 24.04', action:null, status:rootfs?.present ? '自动安装' : '未就绪',
       desc:'首次创建时自动准备 Ubuntu 24.04。'});
-    macStep('browser', {title:'Chrome / Chromium', action:null, desc:'使用「应用程序」中的 Google Chrome 或 Chromium。'});
+    macStep('browser', {title:'内置 Chromium', action:null, status:engine?.present ? '已就绪' : '缺失',
+      desc:engine?.present ? '每个沙箱使用独立的浏览器资料。' : '未找到内置 Chromium，请重新安装完整应用。'});
     for (const item of [sing,guest]) if (item) macStep(item.key, {desc:item.present?'':'请重新安装完整的应用。'});
-    macStep('sandbox', {desc:'可选终端、浏览器，之后可继续添加。'});
   }
   steps.forEach(step => {
-    if (globalThis.leeOnMac && step.key === 'desktop') return;
     const parent = ['browser','desktop'].includes(step.key) ? extra : stepsBox;
     let actionNode = null;
     const act = step.action;
@@ -1862,7 +1862,7 @@ function renderEnvironment() {
           el('span', { class: `badge ${step.done ? 'badge-running' : (step.state === 'warn' ? 'badge-warn' : (step.state === 'error' ? 'badge-error' : 'badge-idle'))}`, text: step.status }),
         ),
         step.desc && el('div', { class: 'env-step-desc', text: step.desc }),
-        !globalThis.leeOnMac && ['rootfs','browser','desktop'].includes(step.key)
+        (step.key === 'desktop' || (!globalThis.leeOnMac && ['rootfs','browser'].includes(step.key)))
           ? el('div', { class: 'env-transfer', id: 'env-transfer-' + step.key, hidden: true }) : null,
       ),
       el('div', { class: 'env-step-action' }, actionNode),
@@ -1881,7 +1881,7 @@ function desktopPackageHint(st) {
 }
 
 function desktopInstallError(message, st) {
-  if (!st?.package_version) return message;
+  if (globalThis.leeOnMac || !st?.package_version) return message;
   return message + ' ' + '请检查线路后重试，或将官方离线包放到 ' +
     '%LOCALAPPDATA%\\LeeSandbox\\Claude-' + st.package_version + '-x64.msix' +
     '（使用自定义数据目录时放到 LEE_SANDBOX_LOCAL）再重试。';
@@ -1906,7 +1906,6 @@ function readDesktopStatus() {
 }
 
 async function loadDesktopComponent() {
-  if (globalThis.leeOnMac) return;
   if (state.envBusy) return;
   try {
     await readDesktopStatus();
@@ -1949,9 +1948,8 @@ function renderComponents() {
     ['命令行', 'SSH / Git', '127.0.0.1 端口映射', '在「目录与密钥」中设置 SSH 登录、公钥和 Git 身份。'],
   ];
   if (globalThis.leeOnMac) {
-    rows.splice(3,2, ['浏览器', 'Chrome / Chromium', pathOf('browser_engine') || '未检测到', '使用「应用程序」中的 Google Chrome 或 Chromium。'],
+    rows.splice(3,2, ['浏览器', '内置 Chromium', pathOf('browser_engine') || '未检测到', '每个沙箱使用独立的浏览器资料。'],
       ['沙箱系统', 'Ubuntu 24.04', wsl.version || 'Lima', '首次创建时自动准备 Ubuntu 24.04。']);
-    rows.shift();
   }
   box.replaceChildren(...rows.map(([kind, name, path, hint]) => el('div', { class: 'component-card' },
     el('span', { class: 'component-kind', text: kind }),
@@ -1969,7 +1967,6 @@ function renderComponents() {
 }
 
 function renderDownloadRoute(ready) {
-  if (globalThis.leeOnMac) { $('env-route').hidden = true; return; }
   const select = $('env-route-select');
   if (!select) return;
   $('env-route').hidden = !!ready && !state.envBusy;
@@ -2353,7 +2350,6 @@ const sandboxTools = [
   {key:'desktop', icon:'claude', name:'Claude 桌面版', hint:'复用指定版，缺少时自动下载并独立安装'},
 ];
 function hasFeature(sb, key) {
-  if (globalThis.leeOnMac && key === 'desktop') return false;
   return !Array.isArray(sb?.features) || sb.features.includes(key);
 }
 function selectedTools(id) {
@@ -2361,12 +2357,12 @@ function selectedTools(id) {
 }
 function drawTools(id, sb) {
   const choices = $(id+'-choices');
-  choices.replaceChildren(...sandboxTools.filter(tool => !globalThis.leeOnMac || tool.key !== 'desktop').map(tool => {
+  choices.replaceChildren(...sandboxTools.map(tool => {
     const active = !!sb && hasFeature(sb, tool.key);
     const input = el('input', {type:'checkbox', value:tool.key, disabled:active, checked:active || (!sb && tool.key==='terminal')});
     let hint = tool.hint;
     if (!active && tool.key==='browser') hint = envItem('browser_engine')?.present ? '已安装，可直接使用' : '首次使用前安装引擎';
-    if (globalThis.leeOnMac && tool.key === 'browser') hint = '使用「应用程序」中的 Google Chrome 或 Chromium。';
+    if (globalThis.leeOnMac && tool.key === 'browser') hint = '内置 Chromium，独立保存书签和登录状态';
     const description = el('small',{text:active?'已添加':hint});
     if (!active && tool.key === 'desktop') input.onchange = () => {
       if (input.checked) showDesktopHint(description);
@@ -2411,14 +2407,11 @@ async function installDesktopForSandbox(egressID, box, onLog) {
 async function installSelectedTools(id, features, body) {
   const box = $(id+'-progress');
   box.replaceChildren();
-  const browser = features.includes('browser') && !envItem('browser_engine')?.present;
-  if (globalThis.leeOnMac) {
-    if (features.includes('desktop')) throw new Error('此功能仅适用于 Windows。');
-    if (browser) {
-      await loadEnvironment();
-      if (!envItem('browser_engine')?.present) throw new Error('请先将 Google Chrome 或 Chromium 安装到「应用程序」。');
-    }
-    return;
+  let browser = features.includes('browser') && !envItem('browser_engine')?.present;
+  if (globalThis.leeOnMac && browser) {
+    await loadEnvironment();
+    if (!envItem('browser_engine')?.present) throw new Error('未找到内置 Chromium，请重新安装完整应用。');
+    browser = false;
   }
   if (!features.includes('desktop') && !browser) return;
   if (state.envBusy) throw new Error('请等待组件安装完成');
@@ -3050,6 +3043,7 @@ function init() {
   if (envRefresh) envRefresh.addEventListener('click', () => {
     if (state.envBusy) return;
     state.clients.loadService();
+    loadDesktopComponent();
     loadEnvironment().then(() => toast('已重新检测')).catch((err) => toast(err.message, true));
   });
   const envVerify = $('env-verify');

@@ -602,7 +602,7 @@
           el('div', { class: 'cell-main', text: [pk.name, pk.version].filter(Boolean).join(' · ') }),
           el('div', { class: 'cell-sub', text: pk.path || '已安装' }))));
     }
-    if (!engList.length) engRows.append(note('可在「设置 → 环境与安装 → 可选组件 · 浏览器」安装引擎。'));
+    if (!engList.length) engRows.append(note(globalThis.leeOnMac ? '未找到内置 Chromium，请重新安装完整应用。' : '可在「设置 → 环境与安装 → 可选组件 · 浏览器」安装引擎。'));
     for (const e of engList) {
       const item = (a.assets || []).find((i) => i.kind === 'engine' && i.id === e.id);
       const label = e.provider + ' ' + e.version;
@@ -1214,7 +1214,7 @@
         return;
       }
       const stopping = action === 'stop';
-      const current = stopping && openProgress(label, (globalThis.leeOnMac ? '正在停止浏览器、终端和虚拟机…' : '正在检查所选沙箱的浏览器、Claude 后台进程、终端和 WSL…'));
+      const current = stopping && openProgress(label, (globalThis.leeOnMac ? '正在停止浏览器、桌面版、终端和虚拟机…' : '正在检查所选沙箱的浏览器、Claude 后台进程、终端和 WSL…'));
       if (stopping) {
         ids.forEach(id => state.busy.set(id, label));
         renderSandboxes();

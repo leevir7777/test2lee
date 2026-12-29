@@ -14,7 +14,7 @@ import (
 // drive. Set the read-only attribute before attaching a new mount.
 const guestMountProgram = `
 import ctypes, os, re, sys
-op, src, dst, flag = sys.argv[1:]
+op, src, dst, flag = sys.argv[1:5]
 ro = flag == "ro"
 def done(msg):
     print(msg)
@@ -68,10 +68,27 @@ def run():
     mac = bool(re.fullmatch('/mnt/lee/[a-f0-9]{32}',src))
     drive = src if mac else src[:6]
     entries = mounts.get(drive,[])
+    lib = ctypes.CDLL(None,use_errno=True)
+    if mac:
+        if len(sys.argv)!=6 or not re.fullmatch('lima-[0-9a-f]{16}',sys.argv[5]):
+            refuse("缺少 Mac 共享标识")
+        tag = sys.argv[5]
+        if not entries and op=='ensure':
+            # Cloud-init marks these as nofail. A temporarily unavailable
+            # source must be restored from its VZ tag, never from a directory
+            # named like the missing mount or by blindly mounting /etc/fstab.
+            folder = open_dir(src,True)
+            fd_path = '/proc/self/fd/%d'%folder
+            if os.fstat(folder).st_uid!=0 or os.listdir(fd_path):
+                refuse("共享入口已被占用，未覆盖")
+            check(lib.mount(tag.encode(),fd_path.encode(),b'virtiofs',6|int(ro),None))
+            mounts = table()
+            entries = mounts.get(drive,[])
     if len(entries)!=1: refuse("宿主目录挂载不可用")
     fields,fs = entries[0]
     if mac:
-        if fields[3] != '/' or fs[0] not in ('virtiofs','9p'): refuse("Mac 共享来源不匹配")
+        if fields[3]!='/' or fs[0]!='virtiofs' or fs[1]!=tag:
+            refuse("Mac 共享来源不匹配")
     elif (fields[3] != '/' or unescape(fs[1]).casefold() != drive[5]+':\\' or
         not (fs[0]=='drvfs' or (fs[0]=='9p' and 'aname=drvfs' in fs[2]))):
         refuse("磁盘与选择的 Windows 盘符不一致")
@@ -80,13 +97,15 @@ def run():
     source = open_dir(src)
     if os.fstat(source).st_dev != os.stat(drive).st_dev: refuse("磁盘连接已变化")
     if mac and readonly(source) != ro: refuse("共享源的只读权限不一致")
+    if mac and op=='ensure':
+        attrs = (ctypes.c_uint64*4)(6,0,0,0)
+        check(lib.mount_setattr(source,b'',0x1000,ctypes.byref(attrs),ctypes.sizeof(attrs)))
     if op=='ensure' and not ro and readonly(source): refuse("Windows 磁盘只读，无法建立读写映射")
     if not attached and op=='check': done('missing')
     if not attached and any(dst.startswith(p+'/') and p!='/' and
             any(fs[0] in ('9p','drvfs','virtiofs') for _,fs in items) for p,items in mounts.items()):
         refuse("不能在已映射的 Windows 目录下创建映射")
     target = open_dir(dst,not attached and op=='ensure')
-    lib = ctypes.CDLL(None,use_errno=True)
     if attached:
         if not same(source,target): refuse("目标已有其他映射，未改动")
         if op=='remove':
@@ -119,13 +138,20 @@ except OSError as e:
 `
 
 func guestMountScript(op, src, dst string, ro bool) string {
+	return guestMountScriptTagged(op, src, dst, ro, "")
+}
+
+func guestMountScriptTagged(op, src, dst string, ro bool, tag string) string {
 	mode := "rw"
 	if ro {
 		mode = "ro"
 	}
+	if tag != "" {
+		mode += " " + shQuote(tag)
+	}
 	// A short-lived wsl.exe process may have its own private mount namespace.
 	// Apply, inspect and revoke in the distribution's persistent systemd namespace.
-	return "test -r /proc/1/ns/mnt && test -x /usr/bin/nsenter || { echo 'WSL 挂载命名空间不可用'; exit 1; }\n" +
+	return "test -r /proc/1/ns/mnt && test -x /usr/bin/nsenter || { echo '挂载命名空间不可用'; exit 1; }\n" +
 		"exec /usr/bin/nsenter --target 1 --mount -- /usr/bin/python3 -I -S -B - " + shQuote(op) + " " + shQuote(src) + " " + shQuote(dst) + " " + mode + " <<'LEE_MOUNT'\n" + guestMountProgram + "\nLEE_MOUNT\n"
 }
 
@@ -144,7 +170,11 @@ func (s *Service) guestMount(ctx context.Context, sb *Sandbox, m DirMount, op st
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	script := guestMountScript(op, src, target, m.ReadOnly)
+	var tag string
+	if usesLima {
+		tag = limaMountTag(source, src)
+	}
+	script := guestMountScriptTagged(op, src, target, m.ReadOnly, tag)
 	var out string
 	if s.runtime.rootExecFn != nil && s.runtime.guestContextFn == nil {
 		out, err = s.runtime.RootExec(sb, script)

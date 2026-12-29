@@ -1,4 +1,5 @@
 {
+  "用于下载所选组件。节点失败时不会转为直连。": "Download selected components using this route. A failed proxy never falls back to a direct connection.",
   "开始使用 Lee Sandbox": "Get started with Lee Sandbox",
   "三个步骤，创建你的第一个沙箱。": "Create your first sandbox in three steps.",
   "添加线路，分配给不同的沙箱。": "Add routes and assign them to your sandboxes.",
