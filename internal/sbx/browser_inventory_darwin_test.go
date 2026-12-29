@@ -146,9 +146,24 @@ func TestMacBundledBrowserLaunch(t *testing.T) {
 	if os.Getenv("LEE_TEST_BUNDLED_BROWSER") != "1" {
 		t.Skip("requires the staged macOS application")
 	}
-	t.Run("Headless", func(t *testing.T) { checkMacBundledLaunch(t, false) })
+	t.Run("Headless", func(t *testing.T) { checkMacBundledLaunch(t, false, 0, false) })
 	if os.Getenv("LEE_MAC_GUI_SMOKE") == "1" {
-		t.Run("WindowServer", func(t *testing.T) { checkMacBundledLaunch(t, true) })
+		t.Run("WindowServer", func(t *testing.T) {
+			if !limaARMGuest {
+				checkMacBundledLaunch(t, true, 0, false)
+				return
+			}
+			// Compare a second click immediately after navigation with a click
+			// after WindowServer has confirmed the first real window. Check
+			// every scale instead of leaving this to a random profile.
+			for _, scale := range fingerprintScalePool {
+				for _, wait := range []bool{false, true} {
+					t.Run(fmt.Sprintf("scale-%g/first-visible-%t", scale, wait), func(t *testing.T) {
+						checkMacBundledLaunch(t, true, scale, wait)
+					})
+				}
+			}
+		})
 	}
 }
 
@@ -163,13 +178,42 @@ func requireBrowserScreens(t *testing.T, req browserLocaleRequest, want int) {
 			return
 		}
 		if time.Now().After(end) {
+			if limaARMGuest {
+				logMacScreenDiagnostics(t, req)
+			}
 			t.Fatalf("WindowServer reported %d visible managed windows, expected %d (PID windows=%d, normal layers=%d, opaque full-size=%d, hidden=%t)", got, want, macBrowserScreens(req.PID, 1), macBrowserScreens(req.PID, 2), macBrowserScreens(req.PID, 3), macBrowserHidden(req.PID, false))
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
 }
 
-func checkMacBundledLaunch(t *testing.T, visible bool) {
+func logMacScreenDiagnostics(t *testing.T, req browserLocaleRequest) {
+	t.Helper()
+	// Never collect the URL, title, profile, or other applications' windows.
+	c := req.control()
+	if c == nil {
+		t.Log("Browser control unavailable")
+		return
+	}
+	windows, err := c.macWindowList(t.Context())
+	if err != nil {
+		t.Log("Managed window inventory unavailable")
+		return
+	}
+	for _, w := range windows {
+		var reply struct {
+			Bounds struct {
+				Width, Height int
+				WindowState   string
+			}
+		}
+		if json.Unmarshal(c.session.send("Browser.getWindowBounds", map[string]any{"windowId": w.id}), &reply) == nil {
+			t.Logf("Window state=%s bounds=%dx%d", reply.Bounds.WindowState, reply.Bounds.Width, reply.Bounds.Height)
+		}
+	}
+}
+
+func checkMacBundledLaunch(t *testing.T, visible bool, scale float64, waitForFirst bool) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	r34must(t, err)
 	p := Paths{Local: filepath.Join(root, "Lee Private"), Roaming: filepath.Join(root, "Config")}
@@ -186,6 +230,17 @@ func checkMacBundledLaunch(t *testing.T, visible bool) {
 		t.Fatal("bad browser hash permitted a silent fallback")
 	}
 	sb := NewSandbox("mac-smoke")
+	if scale != 0 {
+		for i := 0; i < 1000; i++ {
+			sb.FingerprintSeed = fmt.Sprintf("%d", 10000000+i)
+			if fingerprintDeviceForSeed(sb.FingerprintSeed).DeviceScaleFactor == scale {
+				break
+			}
+		}
+		if fingerprintDeviceForSeed(sb.FingerprintSeed).DeviceScaleFactor != scale {
+			t.Fatal("test profile unavailable")
+		}
+	}
 	sb.Locale, sb.Timezone = "en_US.UTF-8", "America/New_York"
 	dir := p.BrowserDir(sb.ID)
 	proxy, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -228,6 +283,9 @@ func checkMacBundledLaunch(t *testing.T, visible bool) {
 	case <-served:
 	case <-time.After(12 * time.Second):
 		t.Fatal("browser did not reach the selected SOCKS endpoint")
+	}
+	if waitForFirst {
+		requireBrowserScreens(t, req, 1)
 	}
 	r34must(t, req.openBlankWindow(t.Context()))
 	for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
