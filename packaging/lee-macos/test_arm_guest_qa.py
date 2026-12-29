@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import tempfile
 import unittest
@@ -20,8 +21,8 @@ UNIT = (qa.ROOT / "scripts/sbx-guestd.service").read_bytes()
 ELF = b"\x7fELF\x02\x01\x01" + bytes(11) + b"\xb7\x00" + bytes(64)
 
 
-def bundle(agent=ELF, unit=UNIT, corrupt=False):
-    content = {qa.AGENT: agent, qa.UNIT: unit}
+def bundle(agent=ELF, unit=UNIT, corrupt=False, tunnel=ELF):
+    content = {qa.AGENT: agent, qa.UNIT: unit, qa.TUNNEL: tunnel}
     manifest = json.dumps(dict(schema=1, version=VERSION, build_id=COMMIT + "-test", files=[
         dict(path=key, size=len(data), sha256=qa.digest(data)) for key, data in content.items()
     ])).encode()
@@ -66,12 +67,62 @@ class ArmGuestQA(unittest.TestCase):
                 read(conn, request)
 
     def test_packaged_payload(self):
-        self.assertEqual(qa.payload(bundle(), COMMIT, VERSION), (ELF, UNIT))
-        for bad in (bundle(agent=ELF[:18] + b">\0"), bundle(unit=b"wrong"), bundle(corrupt=True)):
+        bundler = (qa.ROOT / "packaging/lee-macos/bundle.py").read_text(encoding="utf-8")
+        self.assertIn(qa.TUNNEL_SHA, bundler)
+        with mock.patch.object(qa, "TUNNEL_SHA", qa.digest(ELF)):
+            self.assertEqual(qa.payload(bundle(), COMMIT, VERSION), (ELF, UNIT, ELF))
+            for bad in (bundle(agent=ELF[:18] + b">\0"), bundle(unit=b"wrong"), bundle(corrupt=True),
+                        bundle(tunnel=ELF[:18] + b">\0"), bundle(tunnel=ELF + b"tampered")):
+                with self.assertRaises(ValueError):
+                    qa.payload(bad, COMMIT, VERSION)
             with self.assertRaises(ValueError):
-                qa.payload(bad, COMMIT, VERSION)
-        with self.assertRaises(ValueError):
-            qa.payload(bundle(), "0" * 40, VERSION)
+                qa.payload(bundle(), "0" * 40, VERSION)
+
+    def test_offline_tunnel_peer(self):
+        helpers = [node for node in ast.parse(qa.GUEST).body if isinstance(node, ast.FunctionDef)
+                   and node.name in ("check", "expect_bytes", "read_frame", "tunnel_request")]
+        class Peer:
+            def __init__(self, payload):
+                self.data = io.BytesIO(payload)
+                self.replies = []
+
+            def recv(self, size):
+                return self.data.read(min(size, 1))
+
+            def settimeout(self, timeout):
+                pass
+
+            def sendall(self, reply):
+                self.replies.append(reply)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            config = base / "config.json"
+            config.write_text(json.dumps(dict(vm_username="fixture", vm_password="test")))
+            clock = mock.Mock()
+            clock.monotonic.return_value = 1
+            scope = dict(base=base, config=config, socket=socket, time=clock, json=json)
+            exec(compile(ast.Module(body=helpers, type_ignores=[]), "<tunnel-test>", "exec"), scope)
+            handle = scope["tunnel_request"]
+            auth = b"\x01\x07fixture\x04test"
+            request = b"\x05\x01\x00\x01" + socket.inet_aton("203.0.113.52") + b"\x01\xbb"
+            for methods in (b"\x01\x02", b"\x02\x00\x02"):
+                c = Peer(methods + auth + request + b"lee-check")
+                handle(c)
+                self.assertEqual(c.replies, [b"\x05\x02", b"\x01\x00",
+                                             b"\x05\x00\x00\x01" + bytes(6), b"lee-ok"])
+                (base / "proxied").unlink()
+            for bad in (b"\x01\x00", b"\x02\x02", methods + auth[:-1] + b"x",
+                        methods + auth + request[:-1] + b"x", methods + auth + request + b"other"):
+                with self.assertRaises(RuntimeError):
+                    handle(Peer(bad))
+                self.assertFalse((base / "proxied").exists())
+            (base / "refuse").touch()
+            c = Peer(methods + auth + request)
+            handle(c)
+            self.assertEqual(c.replies[-1], b"\x05\x05\x00\x01" + bytes(6))
+            self.assertTrue((base / "refused").exists())
+            self.assertFalse((base / "proxied").exists())
 
     def test_image_matches_product_and_must_verify(self):
         template = (qa.ROOT / "internal/sbx/lima_runtime.go").read_text(encoding="utf-8")
@@ -139,9 +190,13 @@ class ArmGuestQA(unittest.TestCase):
         self.assertIn("CONNECT example.invalid", spec["challenge"])
         self.assertNotIn(b"PRIVATE KEY", scripts)
         self.assertNotIn(b"ssh-ed25519 AAAA", scripts)
-        files = qa.seed_files(ELF, UNIT, TOKEN, scripts)
+        self.assertIn("lee-tun.service", spec["tunnel"])
+        self.assertIn("lee-tun0", spec["tunnel"])
+        self.assertIn("route.py verify", spec["verify_tunnel"])
+        self.assertIn(qa.TUNNEL_SHA, spec["tunnel"])
+        files = qa.seed_files(ELF, UNIT, ELF, TOKEN, scripts)
         script = files["user-data"].decode()
-        for name in ("guestd", "unit", "check.py", "fixture.json"):
+        for name in ("guestd", "unit", "sing-box", "check.py", "fixture.json"):
             self.assertIn(qa.digest(files[name]) + "  " + name, script)
         self.assertLess(script.index("sha256sum"), script.index("install -D"))
         self.assertIn("ro,nodev,nosuid,noexec", script)
@@ -152,7 +207,7 @@ class ArmGuestQA(unittest.TestCase):
                 if name != "port":
                     subprocess.run(["/bin/bash", "-n"], input=content.encode(), check=True)
         with self.assertRaises(ValueError):
-            qa.seed_files(ELF, UNIT, "'bad", scripts)
+            qa.seed_files(ELF, UNIT, ELF, "'bad", scripts)
 
     def test_private_fixture_directory_and_login_checks(self):
         with tempfile.TemporaryDirectory(prefix="other-") as tmp, mock.patch("subprocess.run") as go:
@@ -173,6 +228,15 @@ class ArmGuestQA(unittest.TestCase):
         self.assertIn("workspace:/workspace", qa.GUEST)
         self.assertIn("stdin=subprocess.PIPE", qa.GUEST)
         self.assertIn("dedicated_network=True", qa.GUEST)
+        self.assertIn('tun_interface="lee-tun0"', qa.GUEST)
+        self.assertIn('run("runuser", "-u", "workspace", "--", "/usr/bin/env", "-i"', qa.GUEST)
+        self.assertIn('socket.create_connection(("203.0.113.52", 443)', qa.GUEST)
+        self.assertEqual(qa.GUEST.count("workspace_probe(True)"), 2)
+        self.assertEqual(qa.GUEST.count("workspace_probe(False)"), 4)
+        self.assertLess(qa.STAGES.index("resources"), qa.STAGES.index("workspace-tcp"))
+        self.assertLess(qa.STAGES.index("proxy-refused"), qa.STAGES.index("login"))
+        self.assertLess(qa.STAGES.index("stopped"), qa.STAGES.index("tunnel-restored"))
+        self.assertLess(qa.STAGES.index("tunnel-restored"), qa.STAGES.index("restarted"))
         self.assertIn("check_reconciliation(initial)", qa.GUEST)
         self.assertLess(qa.STAGES.index("firewall"), qa.STAGES.index("reconciled"))
         self.assertLess(qa.STAGES.index("reconciled"), qa.STAGES.index("login"))

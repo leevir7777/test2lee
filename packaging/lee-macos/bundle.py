@@ -23,6 +23,11 @@ SING_SHA = {
     "arm64": "23bf191906f2dfc9f00e9f0092f274f3426ba9377327e903ff94e636b64d0997",
     "amd64": "31ee722237d95774e101fbffeae6be6776249c5f7db229ad8ff00b45b22e6a00",
 }
+SING_GUEST = "sing-box-linux-arm64"
+SING_GUEST_ARCHIVE = f"sing-box-{SING}-linux-arm64.tar.gz"
+SING_GUEST_ARCHIVE_SHA = "7fe3597a95a3c5ad67477b1d7653b9ce097e0be7c676758eba1fcf558f353d57"
+SING_GUEST_SHA = "0bd9f22cd677d7fe70324944b3dfaf967971607ac3f713d1b754248d8b0d702d"
+SING_GUEST_URL = f"https://github.com/SagerNet/sing-box/releases/download/v{SING}/{SING_GUEST_ARCHIVE}"
 XRAY = "v26.12.22"
 XRAY_LICENSE = "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"
 XRAY_ASSET = {
@@ -65,6 +70,25 @@ def extract(archive, name, output):
     output.chmod(0o755)
 
 
+def verify_guest_sing_box(path):
+    # This ELF is copied unchanged to the Linux VM. Never execute or sign it on macOS.
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("Missing Linux guest sing-box")
+    with path.open("rb") as src:
+        head = src.read(64)
+    # ELF64, little endian, version 1, System V ABI, ET_EXEC, EM_AARCH64.
+    if (len(head) != 64 or head[:8] != b"\x7fELF\x02\x01\x01\x00" or
+            struct.unpack_from("<HHI", head, 16) != (2, 183, 1)):
+        raise ValueError("Invalid Linux AArch64 sing-box ELF")
+    if sha(path) != SING_GUEST_SHA:
+        raise ValueError("Linux guest sing-box hash mismatch")
+
+
+def guest_notice():
+    return (f"\nLinux guest {SING_GUEST} v{SING}\nUpstream {SING_GUEST_URL}\n"
+            f"Archive SHA256 {SING_GUEST_ARCHIVE_SHA}\nExecutable SHA256 {SING_GUEST_SHA}\n")
+
+
 def proxies(arch, runtime, licenses, download=fetch):
     mihomo = json.loads((ROOT / "packaging/proxy-core.json").read_text())
     version = mihomo["version"]
@@ -87,9 +111,16 @@ def proxies(arch, runtime, licenses, download=fetch):
             dest.mkdir()
             download(f"https://raw.githubusercontent.com/{repo}/{tag}/LICENSE",
                      license_sha, dest / "LICENSE")
-            (dest / "NOTICE").write_text(
-                f"{name} {tag}\nSource {src}/tree/{tag}\nUpstream {filename}\nSHA256 {digest}\n"
-            )
+            notice = f"{name} {tag}\nSource {src}/tree/{tag}\nUpstream {filename}\nSHA256 {digest}\n"
+            if name == "sing-box" and arch == "arm64":
+                # The official guest archive carries the same LICENSE as this tag.
+                archive = Path(work) / SING_GUEST_ARCHIVE
+                print(f"Verifying {archive.name}", flush=True)
+                download(SING_GUEST_URL, SING_GUEST_ARCHIVE_SHA, archive)
+                extract(archive, name, runtime / SING_GUEST)
+                verify_guest_sing_box(runtime / SING_GUEST)
+                notice += guest_notice()
+            (dest / "NOTICE").write_text(notice)
 
 
 def icon_images(data):

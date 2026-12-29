@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 
+import bundle
 from bundle import sha
 
 
@@ -39,6 +40,19 @@ def verify_resources(app, arch, version, commit):
         check(not file.is_symlink() and file.stat().st_size == entry["size"] and sha(file) == entry["sha256"],
               "Runtime mismatch " + entry["path"])
     check(not paths, "Untracked runtime files")
+    core = runtime / bundle.SING_GUEST
+    # The pinned upgrade baseline predates the guest relay. No other
+    # revision may omit it when building the Apple Silicon application.
+    baseline = (version, commit) == ("0.5.1", "f4628b5db82125523c21253e52bc6b061b159b74")
+    if arch == "arm64" and not baseline:
+        bundle.verify_guest_sing_box(core)
+        check(os.access(core, os.X_OK), "Guest sing-box is not executable")
+        credits = res / "licenses/sing-box"
+        check(sha(credits / "LICENSE") == bundle.SING_LICENSE and
+              bundle.guest_notice() in (credits / "NOTICE").read_text(),
+              "Missing guest sing-box license or source")
+    else:
+        check(not core.exists(), "Unexpected ARM guest sing-box in this build")
     machine, guest = {"arm64": (183, "aarch64"), "amd64": (62, "x86_64")}[arch]
     for name in [f"guestd-linux-{arch}", f"share/lima/lima-guestagent.Linux-{guest}"]:
         with (runtime / name).open("rb") as stream:

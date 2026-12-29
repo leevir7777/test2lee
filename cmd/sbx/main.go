@@ -31,6 +31,10 @@ func main() {
 
 func logf(s string) { fmt.Println(s) }
 
+// Set only by the native Apple Silicon build. A device check must never
+// open the workspace database or invoke CLI startup and reconciliation.
+var runMacCheck func([]string) error
+
 // takeOption pulls "--name value" or "--name=value" out of args wherever it
 // stands and returns its value with the arguments that are left.
 func takeOption(args []string, name string) (value string, rest []string) {
@@ -67,6 +71,9 @@ func workspaceEntry(arg string) bool {
 func run(args []string) error {
 	if len(args) == 0 {
 		return usage()
+	}
+	if args[0] == "mac-check" && runMacCheck != nil {
+		return runMacCheck(args[1:])
 	}
 	if args[0] == "--claude-sandbox" {
 		var err error

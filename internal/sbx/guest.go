@@ -1,6 +1,7 @@
 package sbx
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -187,6 +188,13 @@ func (r *Runtime) installGuestAgentContext(ctx context.Context, sb *Sandbox) err
 	bin, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("sbx: read guest agent: %w", err)
+	}
+	if limaARMGuest {
+		// Verify the very bytes being transferred, even after setup or an
+		// explicit path override. Leave the installed guestd intact on error.
+		if err := checkLimaARMGuest(bytes.NewReader(bin), int64(len(bin))); err != nil {
+			return err
+		}
 	}
 	sum := sha256.Sum256(bin)
 	script := renderGuestAgentInstall(bin, hex.EncodeToString(sum[:]))
@@ -388,6 +396,9 @@ func (r *Runtime) WriteGuestRuntimeConfig(sb *Sandbox, cfg sbxguest.Config) erro
 func (r *Runtime) writeGuestRuntimeConfigContext(parent context.Context, sb *Sandbox, cfg sbxguest.Config) error {
 	if usesLima && r.limaService != nil {
 		cfg.DedicatedNetwork = true
+		if r.armGuestNetwork() {
+			cfg.TunInterface = limaArmTunName
+		}
 	}
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -449,7 +460,13 @@ func (r *Runtime) restartGuestAgentContext(ctx context.Context, sb *Sandbox, ena
 	if out, err := r.RootExecContext(start, sb, "systemctl restart "+GuestAgentUnitName); err != nil {
 		return fmt.Errorf("sbx: start guest agent: %w: %s", err, strings.TrimSpace(out))
 	}
-	return r.waitGuestAgentContext(ctx, sb, 30*time.Second)
+	if err := r.waitGuestAgentContext(ctx, sb, 30*time.Second); err != nil {
+		return err
+	}
+	if r.armGuestNetwork() {
+		return r.verifyArmTunnel(start, sb, true)
+	}
+	return nil
 }
 
 // guestAgentReady checks a state snapshot against the fresh evidence a Ready
@@ -631,6 +648,9 @@ func (r *Runtime) liveGuestStateContext(ctx context.Context, sb *Sandbox, cfg sb
 	if r.limaService != nil && (!cfg.DedicatedNetwork || !validGuestSourceID(state.ConfigSourceID)) {
 		return sbxguest.State{}, errLimaGuestUpgrade
 	}
+	if r.armGuestNetwork() && cfg.TunInterface != limaArmTunName {
+		return sbxguest.State{}, errLimaGuestUpgrade
+	}
 	if state.ConfigSourceID != "" && state.ConfigSourceID != cfg.SourceID {
 		return sbxguest.State{}, errGuestConfigReplaced
 	}
@@ -743,7 +763,13 @@ func (r *Runtime) ensureGuestAgentContext(ctx context.Context, sb *Sandbox, peer
 	if err := r.installGuestAgentContext(ctx, sb); err != nil {
 		return err
 	}
-	if err := r.writeGuestRuntimeConfigContext(ctx, sb, NewGuestConfig(sb, ports, host, peerPorts...)); err != nil {
+	cfg := NewGuestConfig(sb, ports, host, peerPorts...)
+	if r.armGuestNetwork() {
+		if err := r.installArmTunnel(ctx, sb, cfg); err != nil {
+			return err
+		}
+	}
+	if err := r.writeGuestRuntimeConfigContext(ctx, sb, cfg); err != nil {
 		return err
 	}
 	return r.startGuestAgentContext(ctx, sb)

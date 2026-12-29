@@ -44,7 +44,7 @@ func RenderRuleset(c Config) string {
 	b.WriteString("    meta nfproto ipv4 udp sport 68 udp dport 67 counter accept comment \"dhcpv4\"\n\n")
 	b.WriteString("    # Replies for host-initiated SSH and runtime control connections.\n")
 	b.WriteString("    ct direction reply ct state established,related counter accept comment \"established-replies\"\n\n")
-	if c.TunInterface != "" {
+	if c.TunInterface != "" && !c.DedicatedNetwork {
 		b.WriteString("    # Unprivileged applications may leave only through the managed TUN.\n")
 		fmt.Fprintf(&b, "    oifname %q counter accept comment \"managed-tunnel\"\n\n", c.TunInterface)
 	}
@@ -66,6 +66,11 @@ func RenderRuleset(c Config) string {
 	// unapproved ports on the proxy host itself.
 	b.WriteString("    tcp dport { 53, 853 } counter drop comment \"dns-lockdown\"\n")
 	b.WriteString("    udp dport { 53, 853 } counter drop comment \"dns-lockdown-udp\"\n\n")
+	// A dedicated VM uses guestd for DNS. A TUN must never grant an
+	// application a second path to off-guest DNS or DNS-over-TLS.
+	if c.DedicatedNetwork && c.TunInterface != "" {
+		fmt.Fprintf(&b, "    oifname %q counter accept comment \"managed-tunnel\"\n\n", c.TunInterface)
+	}
 	b.WriteString("    counter drop comment \"default-deny\"\n")
 	b.WriteString("  }\n}\n")
 	return b.String()

@@ -162,6 +162,12 @@ func (r *Runtime) checkLimaNetwork(parent context.Context, sb *Sandbox, ports Po
 	defer cancel()
 	cfg := NewGuestConfig(sb, ports, limaGateway)
 	cfg.DedicatedNetwork = true
+	if r.armGuestNetwork() {
+		cfg.TunInterface = limaArmTunName
+		if err := r.verifyArmTunnel(ctx, sb, false); err != nil {
+			return err
+		}
+	}
 	out, err := r.RootExecContext(ctx, sb, "set -e\nsystemctl is-enabled --quiet "+GuestAgentUnitName+"\nsystemctl is-active --quiet "+GuestAgentUnitName+"\nnft list chain inet lee_sandbox output\n")
 	if ctx.Err() != nil {
 		return ctx.Err()

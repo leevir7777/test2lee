@@ -137,7 +137,7 @@ func CheckSetup(p Paths) SetupStatus {
 			if usesLima {
 				it.Help = "沙箱内的 Linux 服务"
 			}
-			if path, source, ok := findGuestAgent(p); ok {
+			if path, source, ok := findGuestAgent(p); ok && (!limaARMGuest || checkLimaARMGuestFile(path) == nil) {
 				it.Present, it.Path, it.Source = true, path, source
 			}
 		case SetupBrowserEngine:
@@ -235,7 +235,11 @@ func ApplySetup(p Paths, req SetupRequest) (SetupStatus, error) {
 		}
 	}
 	if req.GuestAgent != "" {
-		if err := checkMagic(req.GuestAgent, "\x7fELF"); err != nil {
+		if limaARMGuest {
+			if err := checkLimaARMGuestFile(req.GuestAgent); err != nil {
+				return SetupStatus{}, err
+			}
+		} else if err := checkMagic(req.GuestAgent, "\x7fELF"); err != nil {
 			return SetupStatus{}, fmt.Errorf("guest agent %s：不是 Linux 可执行文件（%w）", req.GuestAgent, err)
 		}
 	}

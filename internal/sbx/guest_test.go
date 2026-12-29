@@ -123,7 +123,11 @@ func TestNewGuestConfigNamesProxyEndpoint(t *testing.T) {
 
 func TestGuestAgentPathHonoursEnvAndHostTools(t *testing.T) {
 	p := Paths{Local: t.TempDir()}
-	if p.GuestAgentPath() != filepath.Join(p.Local, "host-tools", "guestd", "guestd-linux-amd64") {
+	name := "guestd-linux-amd64"
+	if limaARMGuest {
+		name = "guestd-linux-arm64"
+	}
+	if p.GuestAgentPath() != filepath.Join(p.Local, "host-tools", "guestd", name) {
 		t.Errorf("path = %s", p.GuestAgentPath())
 	}
 	env := filepath.Join(t.TempDir(), "custom-guestd")
@@ -164,8 +168,11 @@ func TestBuildGuestAgentCrossCompiles(t *testing.T) {
 	if err != nil || len(data) < 1<<20 {
 		t.Fatalf("guest agent not built: %v, %d bytes", err, len(data))
 	}
-	// An ELF64 executable for a Linux amd64 guest: class 2, machine 0x3e.
-	if !bytes.Equal(data[:4], []byte{0x7f, 'E', 'L', 'F'}) || data[4] != 2 || data[18] != 0x3e || data[19] != 0 {
+	if limaARMGuest {
+		if err := checkLimaARMGuestFile(p.GuestAgentPath()); err != nil {
+			t.Fatal(err)
+		}
+	} else if !bytes.Equal(data[:4], []byte{0x7f, 'E', 'L', 'F'}) || data[4] != 2 || data[18] != 0x3e || data[19] != 0 {
 		t.Errorf("not a 64-bit x86-64 ELF")
 	}
 	// A second call finds the file and does not build again.

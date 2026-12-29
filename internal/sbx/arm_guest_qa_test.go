@@ -7,6 +7,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/leevir7777/Lee-sandbox/internal/sbxguest"
 )
 
 // Only the offline emulator harness opts in. This fixture is executable
@@ -36,8 +38,16 @@ func TestArmGuestQAFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	tunnel, err := renderLimaArmTunnel(sbxguest.Config{
+		SchemaVersion: sbxguest.SchemaVersion, SandboxID: "arm-qa", WorkspaceUser: "workspace",
+		ProxyHost: "10.199.42.2", ProxyPort: 18080, TunInterface: "lee-tun0", DedicatedNetwork: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	data, err := json.Marshal(map[string]any{
 		"port": port, "bootstrap": bootstrap, "hostname": limaLocalHostname,
+		"tunnel": tunnel, "verify_tunnel": limaArmTunReady,
 		"login": renderLimaLogin(sb, port, "LEE_QA_WORKSPACE_PUB", ""),
 		"ready": limaLoginReadiness(port), "close": limaCloseLogin,
 		"resources": wslResourceProbe, "challenge": localChallengeScript("10.199.42.2", 18080),

@@ -25,10 +25,13 @@ IMAGE_SHA = "ea34206e23c020547e9545654f3ac9369bfd6e02b5d29e0686b143a14cbe73a7"
 RESOURCES = "LeeSandbox.app/Contents/Resources/"
 AGENT = "runtime-assets/guestd-linux-arm64"
 UNIT = "runtime-assets/sbx-guestd.service"
+TUNNEL = "runtime-assets/sing-box-linux-arm64"
+TUNNEL_SHA = "0bd9f22cd677d7fe70324944b3dfaf967971607ac3f713d1b754248d8b0d702d"
 LOGIN_CHECKS = ("proxy-challenge", "service-listening", "host-key", "login-policy")
 STAGES = ("cloud-init", "verified", "veth", "heartbeat", "firewall", "reconciled", "dns",
-          "resources", "key-ready", *LOGIN_CHECKS, "login", "disconnected",
-          "stopped", "restarted", *LOGIN_CHECKS, "reauthenticated", "closed", "complete")
+          "resources", "tunnel-ready", "workspace-tcp", "proxy-refused", "key-ready",
+          *LOGIN_CHECKS, "login", "disconnected", "stopped", "tunnel-restored",
+          "restarted", *LOGIN_CHECKS, "reauthenticated", "closed", "complete")
 
 
 def require(ok, reason):
@@ -41,7 +44,7 @@ def digest(data):
 
 
 def payload(archive, commit, version):
-    """Read only the four named entries, never extract untrusted paths."""
+    """Read only the named entries, never extract untrusted paths."""
     with zipfile.ZipFile(archive) as z:
         def member(name, limit):
             entries = [i for i in z.infolist() if i.filename == RESOURCES + name]
@@ -59,15 +62,17 @@ def payload(archive, commit, version):
         manifest = json.loads(raw)
         require(manifest["schema"] == 1 and manifest["version"] == version
                 and manifest["build_id"].startswith(commit + "-"), "Mismatched runtime manifest")
-        agent, unit = member(AGENT, 32 << 20), member(UNIT, 32768)
-        for key, data in ((AGENT, agent), (UNIT, unit)):
+        agent, unit, tunnel = member(AGENT, 32 << 20), member(UNIT, 32768), member(TUNNEL, 128 << 20)
+        for key, data in ((AGENT, agent), (UNIT, unit), (TUNNEL, tunnel)):
             rows = [r for r in manifest["files"] if r["path"] == key]
             require(len(rows) == 1 and rows[0]["sha256"] == digest(data)
                     and rows[0]["size"] == len(data), "Packaged service checksum mismatch")
-    require(agent[:7] == b"\x7fELF\x02\x01\x01" and agent[18:20] == b"\xb7\x00",
-            "Expected a Linux AArch64 ELF")
+    for binary in (agent, tunnel):
+        require(binary[:7] == b"\x7fELF\x02\x01\x01" and binary[18:20] == b"\xb7\x00",
+                "Expected a Linux AArch64 ELF")
+    require(digest(tunnel) == TUNNEL_SHA, "Unexpected Linux ARM tunnel binary")
     require(unit == (ROOT / "scripts/sbx-guestd.service").read_bytes(), "Unexpected systemd unit")
-    return agent, unit
+    return agent, unit, tunnel
 
 
 def fixture(work):
@@ -95,7 +100,8 @@ def fixture(work):
     raw = path.read_bytes()
     spec = json.loads(raw)
     require(set(spec) == {"port", "login", "close", "ready", "hostname", "bootstrap",
-                          "resources", "challenge"} and spec["port"] == 23452
+                          "resources", "challenge", "tunnel", "verify_tunnel"} and spec["port"] == 23452
+            and "lee-tun.service" in spec["tunnel"]
             and spec["login"].count("'LEE_QA_WORKSPACE_PUB'") == 1
             and "ListenAddress 127.0.0.1\n" in spec["login"]
             and "PermitRootLogin no\n" in spec["login"]
@@ -118,6 +124,7 @@ config = base / "config.json"
 state = Path("/var/lib/lee-sandbox/guest-runtime/state.json")
 service = "lee-sandbox-guestd.service"
 login = "lee-login.service"
+tunnel = "lee-tun.service"
 spec = json.loads(Path("/run/leeqa/fixture.json").read_bytes())
 
 def check(ok):
@@ -145,6 +152,40 @@ def expect_bytes(conn, expected):
         chunk = conn.recv(len(expected))
         check(chunk and expected.startswith(chunk))
         expected = expected[len(chunk):]
+
+def read_frame(c, n):
+    check(0 < n <= 255)
+    data = bytearray()
+    end = time.monotonic() + 5
+    while len(data) < n:
+        left = end - time.monotonic()
+        check(left > 0)
+        c.settimeout(left)
+        part = c.recv(n - len(data))
+        check(part)
+        data.extend(part)
+    return bytes(data)
+
+def tunnel_request(c):
+    # Synthetic peer only. Accept the test credentials and one literal
+    # TEST-NET destination. No resolver, socket dial or forwarding here.
+    methods = read_frame(c, read_frame(c, 1)[0])
+    check(b"\x02" in methods)
+    c.sendall(b"\x05\x02")
+    credentials = json.loads(config.read_bytes())
+    user = credentials["vm_username"].encode()
+    password = credentials["vm_password"].encode()
+    expect_bytes(c, bytes([1, len(user)]) + user + bytes([len(password)]) + password)
+    c.sendall(b"\x01\x00")
+    expect_bytes(c, b"\x05\x01\x00\x01" + socket.inet_aton("203.0.113.52") + b"\x01\xbb")
+    if (base / "refuse").exists():
+        (base / "refused").touch()
+        c.sendall(b"\x05\x05\x00\x01" + bytes(6))
+        return
+    c.sendall(b"\x05\x00\x00\x01" + bytes(6))
+    expect_bytes(c, b"lee-check")
+    (base / "proxied").touch()
+    c.sendall(b"lee-ok")
 
 def serve():
     endpoints = {}
@@ -175,6 +216,15 @@ def serve():
                     continue
                 start = c.recv(1)
                 if start == b"\x05":
+                    if (base / "tunnel").exists():
+                        # Ubuntu can ask guestd for DNS in the background.
+                        # Refuse every other destination by closing that
+                        # connection, without taking down the test listener.
+                        try:
+                            tunnel_request(c)
+                        except (OSError, RuntimeError):
+                            continue
+                        continue
                     expect_bytes(c, b"\x01\x02")
                     # Reject the method before any credentials are transmitted.
                     (base / "socks").touch()
@@ -260,6 +310,48 @@ def prepare_workspace():
     check(len(fields) == 10 and fields[:4] == ["LEE_RESOURCES", "cpu", "2", "mem_kib"]
           and fields[6] == "disk_kib" and 1536*1024 <= int(fields[4]) <= 2048*1024
           and 0 <= int(fields[5]) <= int(fields[4]) and int(fields[7]) > 0)
+
+def workspace_probe(allow):
+    # No proxy settings or SOCKS client in the application. Run an ordinary
+    # socket as the unprivileged workspace account, even on negative tests.
+    result = run("runuser", "-u", "workspace", "--", "/usr/bin/env", "-i",
+                 sys.executable, "-I", "-S", "-c", """
+import os, socket
+if os.getuid() != 21001:
+    raise RuntimeError()
+try:
+    with socket.create_connection(("203.0.113.52", 443), timeout=12) as c:
+        c.sendall(b"lee-check")
+        reply = c.makefile("rb").read(6)
+except OSError:
+    reply = b""
+print("success" if reply == b"lee-ok" else "unexpected" if reply else "blocked")
+""")
+    check(result == ("success" if allow else "blocked"))
+    check((base / "proxied").exists() == allow and not (base / "leaked").exists())
+    if allow:
+        (base / "proxied").unlink()
+
+def start_tunnel():
+    run("systemctl", "start", tunnel)
+    wait_for(lambda: Path("/sys/class/net/lee-tun0").is_dir())
+    script(spec["verify_tunnel"])
+    check("dev qa0" in run("ip", "-4", "route", "get", peer, "uid", "21001"))
+
+def verify_tunnel():
+    check(not run("ip", "route", "show", "default"))
+    workspace_probe(False)
+    (base / "tunnel").touch()
+    script(spec["tunnel"])
+    start_tunnel()
+    stage("tunnel-ready")
+    workspace_probe(True)
+    stage("workspace-tcp")
+    (base / "refuse").touch()
+    workspace_probe(False)
+    check((base / "refused").exists())
+    (base / "refuse").unlink()
+    stage("proxy-refused")
 
 def pin(key):
     fields = key.split()
@@ -347,11 +439,15 @@ def lifecycle(proc, initial, secret_dir):
             raise RuntimeError("proxy still running")
     except ConnectionRefusedError:
         pass
+    workspace_probe(False)
     assert_drop()
     heartbeat()
     stage("disconnected")
     stop_and_check(client, lambda: run("systemctl", "stop", service))
     check(run("systemctl", "show", "-p", "ActiveState", "--value", service) == "inactive")
+    wait_for(lambda: run("systemctl", "show", "-p", "ActiveState", "--value", tunnel) == "inactive")
+    wait_for(lambda: not Path("/sys/class/net/lee-tun0").exists())
+    workspace_probe(False)
     # Do not shut down login ourselves: exercise production BindsTo/PartOf.
     assert_closed()
     assert_drop()
@@ -361,6 +457,9 @@ def lifecycle(proc, initial, secret_dir):
     wait_for((base / "online").exists)
     run("systemctl", "start", service)
     check(heartbeat()["pid"] != initial["pid"])
+    start_tunnel()
+    workspace_probe(True)
+    stage("tunnel-restored")
     assert_closed()
     assert_drop()
     check(proc.poll() is None)
@@ -378,7 +477,7 @@ def main():
     base.mkdir(mode=0o700, parents=True)
     config.write_text(json.dumps(dict(schema_version=1, sandbox_id="arm-qa",
         workspace_user="workspace", heartbeat_interval_ms=2000, proxy_host=peer, dedicated_network=True,
-        proxy_port=proxy, vm_username="fixture", vm_password=secrets.token_hex(16),
+        proxy_port=proxy, vm_username="fixture", vm_password=secrets.token_hex(16), tun_interface="lee-tun0",
         dns_resolvers=[peer+":5300"])))
     config.chmod(0o600)
     run("ip", "netns", "add", "peer")
@@ -409,6 +508,7 @@ def main():
         stage("dns")
         prepare_workspace()
         stage("resources")
+        verify_tunnel()
         with tempfile.TemporaryDirectory(dir="/run", prefix="lee-keys-") as tmp:
             lifecycle(proc, initial, Path(tmp))
         check(not Path(tmp).exists())
@@ -424,9 +524,10 @@ else:
 '''
 
 
-def seed_files(agent, unit, token, scripts):
+def seed_files(agent, unit, tunnel, token, scripts):
     require(re.fullmatch(r"[0-9a-f]{32}", token), "Invalid QA identifier")
-    files = {"guestd": agent, "unit": unit, "check.py": GUEST.encode(), "fixture.json": scripts}
+    files = {"guestd": agent, "unit": unit, "sing-box": tunnel,
+             "check.py": GUEST.encode(), "fixture.json": scripts}
     hashes = "\n".join(f"{digest(data)}  {name}" for name, data in files.items())
     script = """#!/bin/bash
 set -eu
@@ -443,6 +544,7 @@ sha256sum --check --status - <<'CHECK'
 @HASHES@
 CHECK
 install -D -m 0755 guestd /usr/local/libexec/lee-sandbox/guestd
+install -m 0700 sing-box /usr/local/libexec/lee-sandbox/sing-box
 install -m 0644 unit /etc/systemd/system/lee-sandbox-guestd.service
 printf '%sverified!\\n' "$LEE_QA"
 /usr/bin/python3 -I -S /run/leeqa/check.py
@@ -568,12 +670,12 @@ def main():
     parser.add_argument("archive", type=Path)
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
-    require(platform.system() == "Darwin" and platform.machine() == "arm64" and os.getuid() != 0,
-            "Requires a non-root Apple Silicon runner")
+    require(platform.system() == "Darwin" and platform.machine() in ("arm64", "x86_64") and os.getuid() != 0,
+            "Requires a non-root macOS runner")
     require(60 <= args.timeout <= 1200, "Invalid boot timeout")
     commit, version = os.getenv("GITHUB_SHA", ""), os.getenv("LEE_VERSION", "")
     require(re.fullmatch(r"[a-f0-9]{40}", commit) and version, "Missing build identification")
-    agent, unit = payload(args.archive, commit, version)
+    agent, unit, tunnel = payload(args.archive, commit, version)
     binary, img, code, nvram = tools()
     token = secrets.token_hex(16)
     with tempfile.TemporaryDirectory(prefix="lee-arm-qa-") as tmp:
@@ -590,13 +692,13 @@ def main():
                         "guest.qcow2", "8G"], cwd=work, check=True, timeout=30)
         seed = work / "seed"
         seed.mkdir()
-        for name, data in seed_files(agent, unit, token, scripts).items():
+        for name, data in seed_files(agent, unit, tunnel, token, scripts).items():
             write_new(seed / name, data)
         subprocess.run(["/usr/bin/hdiutil", "makehybrid", "-quiet", "-iso", "-joliet",
                         "-default-volume-name", "CIDATA", "-o", "seed.iso", "seed"],
                        check=True, timeout=60, cwd=work)
         boot(work, binary, token, args.timeout)
-    print("PASS: packaged Linux arm64 guestd under QEMU TCG only. VZ was not tested.")
+    print("PASS: packaged Linux arm64 guestd and tunnel under QEMU TCG only. VZ was not tested.")
 
 
 if __name__ == "__main__":

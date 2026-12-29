@@ -136,6 +136,9 @@ func TestLimaRecoveryRequiresLoadedDedicatedConfig(t *testing.T) {
 		t.Fatal("shared network configuration accepted during VM recovery", err)
 	}
 	cfg.DedicatedNetwork = true
+	if r.armGuestNetwork() {
+		cfg.TunInterface = limaArmTunName
+	}
 	cfg.SourceID = "128:94"
 	if err := verify(); !errors.Is(err, errGuestConfigReplaced) {
 		t.Fatal("previous agent accepted after publishing the upgrade", err)
