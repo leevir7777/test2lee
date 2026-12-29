@@ -180,6 +180,10 @@ func (s *Server) registerAdminRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/sandboxes/{id}/runtime/uninstall", s.uninstallRuntime)
 	mux.HandleFunc("GET /api/sandboxes/{id}/resources", s.getResources)
 	mux.HandleFunc("PUT /api/sandboxes/{id}/resources", s.putResourceAdmission)
+	if usesLima {
+		mux.HandleFunc("GET /api/sandboxes/{id}/vm-resources", s.vmResources)
+		mux.HandleFunc("PUT /api/sandboxes/{id}/vm-resources", s.vmResources)
+	}
 	// B
 	mux.HandleFunc("GET /api/egresses/{id}", s.getEgressAdmin)
 	mux.HandleFunc("POST /api/egresses/{id}/update", s.updateEgressAdmin)

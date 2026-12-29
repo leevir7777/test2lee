@@ -259,9 +259,13 @@ func TestAdmission42InstallVolume(t *testing.T) {
 
 func TestAdmission42Overview(t *testing.T) {
 	const cpu = "cpu_first=cpu 1 2 3 4\ncpu_second=cpu 2 2 3 5\n"
+	scope := "wsl_shared"
+	if usesLima {
+		scope = "lima_vm"
+	}
 	for _, memory := range []string{"MemTotal=8192kB", "MemTotal=8192kB\nMemAvailable=broken", "MemTotal=8192kB\nMemAvailable=9216kB"} {
 		st, err := parseGuestStats(cpu + memory)
-		if err != nil || st.ResourceScope != "wsl_shared" || st.MemTotalMB != 0 || st.MemUsedMB != 0 {
+		if err != nil || st.ResourceScope != scope || st.MemTotalMB != 0 || st.MemUsedMB != 0 {
 			t.Fatal("missing memory was displayed as 100% consumed")
 		}
 	}

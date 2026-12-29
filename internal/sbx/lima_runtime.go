@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/docker/go-units"
 	"github.com/leevir7777/Lee-sandbox/internal/wsl2"
 	"go.yaml.in/yaml/v3"
 )
@@ -44,9 +45,19 @@ type limaGuestState struct {
 	VMType string `json:"vmType"`
 }
 
-func limaInventory(data []byte, home string) (map[string]bool, error) {
+// A broken VM is still registered. It must not count as stopped, and it
+// must not take unrelated VMs offline in the sidebar. Whole-workbench
+// operations require a complete, valid inventory.
+type limaObservation struct {
+	running bool
+	err     error
+}
+
+type limaObservations map[string]limaObservation
+
+func parseLimaObservations(data []byte, home string) (limaObservations, error) {
 	d := json.NewDecoder(bytes.NewReader(data))
-	live := map[string]bool{}
+	live := limaObservations{}
 	for {
 		var v limaGuestState
 		err := d.Decode(&v)
@@ -60,22 +71,48 @@ func limaInventory(data []byte, home string) (map[string]bool, error) {
 			continue
 		}
 		if _, exists := live[v.Name]; exists || v.Dir != filepath.Join(home, v.Name) || v.VMType != "vz" {
-			return nil, errors.New("虚拟机路径、驱动或名称与记录不符")
+			live[v.Name] = limaObservation{err: errors.New("虚拟机路径、驱动或名称与记录不符")}
+			continue
 		}
 		switch v.Status {
 		case "Running":
-			live[v.Name] = true
+			live[v.Name] = limaObservation{running: true}
 		case "Stopped", "Uninitialized":
-			live[v.Name] = false
+			live[v.Name] = limaObservation{}
 		default:
-			return nil, errors.New("虚拟机状态无法确认")
+			live[v.Name] = limaObservation{err: errors.New("虚拟机状态无法确认")}
 		}
 	}
 }
-func limaList(parent context.Context) (map[string]bool, error) {
+
+func (states limaObservations) checked(target string) (map[string]bool, error) {
+	live := make(map[string]bool, len(states))
+	for name, state := range states {
+		if target != "" && target != name {
+			return nil, errors.New("虚拟机查询返回了其他实例")
+		}
+		if state.err != nil {
+			return nil, state.err
+		}
+		live[name] = state.running
+	}
+	if target != "" && len(live) != 1 {
+		return nil, errors.New("未找到指定虚拟机")
+	}
+	return live, nil
+}
+
+func queryLima(parent context.Context, target string) (limaObservations, error) {
 	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 	defer cancel()
-	cmd, err := wsl2.LimaCommand(ctx, "list", "--json")
+	args := []string{"list", "--json"}
+	if target != "" {
+		if !wsl2.LimaInstanceName(target) {
+			return nil, ErrInvalid
+		}
+		args = append(args, target)
+	}
+	cmd, err := wsl2.LimaCommand(ctx, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +120,56 @@ func limaList(parent context.Context) (map[string]bool, error) {
 	if err != nil {
 		return nil, errors.New("无法读取 Lima 虚拟机状态")
 	}
-	return limaInventory(out, cmd.Dir)
+	return parseLimaObservations(out, cmd.Dir)
+}
+
+func limaList(parent context.Context) (map[string]bool, error) {
+	states, err := queryLima(parent, "")
+	if err != nil {
+		return nil, err
+	}
+	return states.checked("")
+}
+
+// limactl list --json NAME inspects just NAME. A missing name makes
+// limactl exit nonzero, so use this only for an already owned VM.
+func limaTarget(parent context.Context, sb *Sandbox) (map[string]bool, error) {
+	if sb == nil || !wsl2.LimaInstanceName(sb.DistroName()) {
+		return nil, ErrInvalid
+	}
+	name := sb.DistroName()
+	states, err := queryLima(parent, name)
+	if err != nil {
+		return nil, err
+	}
+	return states.checked(name)
+}
+
+// A yet-to-be-created VM needs positive evidence of vacancy. --quiet
+// lists names without opening unrelated, possibly damaged VM configs.
+func verifyLimaVacant(parent context.Context, name string) error {
+	if !wsl2.LimaInstanceName(name) {
+		return ErrInvalid
+	}
+	ctx, cancel := context.WithTimeout(parent, 8*time.Second)
+	defer cancel()
+	cmd, err := wsl2.LimaCommand(ctx, "list", "--quiet")
+	if err != nil {
+		return err
+	}
+	out, err := cmd.Output()
+	if err != nil {
+		return errors.New("无法查询虚拟机名称")
+	}
+	for _, line := range strings.Fields(string(out)) {
+		if strings.EqualFold(name, line) {
+			return errors.New("已存在同名虚拟机，已保留原数据")
+		}
+	}
+	if vacant, err := wsl2.LimaInstanceVacant(name); err != nil || !vacant {
+		return errors.New("无法确认虚拟机名称可用，已保留原数据")
+	}
+	return ctx.Err()
 }
 
 func limaRun(parent context.Context, stdin string, args ...string) error {
@@ -118,6 +204,17 @@ func limaRun(parent context.Context, stdin string, args ...string) error {
 // Digests and immutable URLs from the project's vendored Ubuntu image list.
 // No fallback to an unsigned floating image or a Windows rootfs.
 func limaTemplate(arch string, ssh int, mounts string) (string, error) {
+	defaults, _, err := desiredLimaResources(&Sandbox{})
+	if err != nil {
+		return "", err
+	}
+	return limaTemplateFor(arch, ssh, mounts, defaults)
+}
+
+func limaTemplateFor(arch string, ssh int, mounts string, resources limaResources) (string, error) {
+	if resources.CPUs <= 0 || resources.MemoryGiB <= 0 {
+		return "", ErrInvalid
+	}
 	if ssh < 1024 || ssh > 65535 || !strings.HasPrefix(mounts, "mounts: ") || strings.ContainsAny(strings.TrimSuffix(mounts, "\n"), "\n\r") {
 		return "", ErrInvalid
 	}
@@ -141,8 +238,8 @@ func limaTemplate(arch string, ssh int, mounts string) (string, error) {
 	}
 	return fmt.Sprintf(`vmType: vz
 arch: %s
-cpus: 2
-memory: "4GiB"
+cpus: %d
+memory: "%dGiB"
 disk: "40GiB"
 images:
 - location: "https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-%s.img"
@@ -175,7 +272,7 @@ portForwards:
   guestIPMustBeZero: false
   proto: any
   ignore: true
-`, machine, arch, machine, hash, managementUID, strings.TrimSpace(mounts), strings.ReplaceAll(strings.TrimSpace(limaEarlyTracking), "\n", "\n    "), ssh, ssh), nil
+`, machine, resources.CPUs, resources.MemoryGiB, arch, machine, hash, managementUID, strings.TrimSpace(mounts), strings.ReplaceAll(strings.TrimSpace(limaEarlyTracking), "\n", "\n    "), ssh, ssh), nil
 }
 
 type limaLease struct {
@@ -183,6 +280,9 @@ type limaLease struct {
 	Created       string `json:"created"`
 	DirectoryID   string `json:"directory_id"`
 	Configuration string `json:"configuration"`
+	// During one atomic YAML replacement only, either the old or new
+	// digest is valid. Both belong to exactly this same guest generation.
+	Pending string `json:"pending_configuration,omitempty"`
 }
 
 func limaDir(sb *Sandbox) (string, error) {
@@ -210,27 +310,72 @@ func limaLeaseFor(dir string, sb *Sandbox) (limaLease, []byte, error) {
 	if e != nil {
 		return l, nil, e
 	}
-	l = limaLease{sb.ID, sb.CreatedAt, id, fmt.Sprintf("%x", sha256.Sum256(data))}
+	l = limaLease{ID: sb.ID, Created: sb.CreatedAt, DirectoryID: id, Configuration: fmt.Sprintf("%x", sha256.Sum256(data))}
 	return l, data, nil
 }
 func (r *Runtime) limaLeasePath(sb *Sandbox) string {
 	return filepath.Join(r.Paths.RuntimeDir(sb.ID), "lima-owner.json")
 }
 func (r *Runtime) limaPlacement(sb *Sandbox) (wslPlacement, error) {
+	p, _, _, err := r.ownedLimaConfig(sb)
+	return p, err
+}
+
+func (r *Runtime) ownedLimaConfig(sb *Sandbox) (wslPlacement, []byte, bool, error) {
 	dir, err := limaDir(sb)
 	if err != nil {
-		return wslPlacement{}, err
+		return wslPlacement{}, nil, false, err
 	}
-	actual, _, err := limaLeaseFor(dir, sb)
+	actual, data, err := limaLeaseFor(dir, sb)
 	if err != nil {
-		return wslPlacement{}, err
+		return wslPlacement{}, nil, false, err
 	}
-	b, e := os.ReadFile(r.limaLeasePath(sb))
+	path := r.limaLeasePath(sb)
+	fi, e := os.Lstat(path)
+	if e != nil || !fi.Mode().IsRegular() || fi.Size() > 8192 {
+		return wslPlacement{}, nil, false, errors.New("无法确认虚拟机归属文件")
+	}
+	b, e := os.ReadFile(path)
 	var expected limaLease
-	if e != nil || json.Unmarshal(b, &expected) != nil || expected != actual {
-		return wslPlacement{}, errors.New("无法验证当前沙箱的虚拟机身份或配置，未执行操作")
+	if e != nil || json.Unmarshal(b, &expected) != nil || !expected.matches(actual) {
+		return wslPlacement{}, nil, false, errors.New("无法验证当前沙箱的虚拟机身份或配置，未执行操作")
 	}
-	return wslPlacement{Root: dir, DirectoryID: actual.DirectoryID, RegistrationID: actual.Configuration}, nil
+	return wslPlacement{Root: dir, DirectoryID: actual.DirectoryID, RegistrationID: actual.Configuration}, data, expected.Pending != "", nil
+}
+
+func (l limaLease) matches(actual limaLease) bool {
+	next := l.Pending
+	l.Pending = ""
+	if l == actual {
+		return true
+	}
+	l.Configuration = next
+	return next != "" && l == actual
+}
+
+// Match Lima's VZ driver: memory is interpreted as a binary RAM size.
+// Old templates can use other exact units, e.g. 4096MiB. Never round an
+// unknown allocation to a value the user did not request.
+func limaConfigResources(data []byte) (limaResources, error) {
+	var doc map[string]any
+	if err := yaml.Unmarshal(data, &doc); err != nil || doc["vmType"] != "vz" {
+		return limaResources{}, ErrInvalid
+	}
+	cpus, _ := doc["cpus"].(int)
+	size, _ := doc["memory"].(string)
+	bytes, err := units.RAMInBytes(size)
+	if cpus <= 0 || err != nil || bytes <= 0 || bytes%(1<<30) != 0 {
+		return limaResources{}, errors.New("无法核实虚拟机的 CPU 或内存配置")
+	}
+	return limaResources{CPUs: cpus, MemoryGiB: int(bytes >> 30)}, nil
+}
+
+func (r *Runtime) installedLimaResources(sb *Sandbox) (limaResources, error) {
+	_, data, _, err := r.ownedLimaConfig(sb)
+	if err != nil {
+		return limaResources{}, err
+	}
+	return limaConfigResources(data)
 }
 func (r *Runtime) limaState(sb *Sandbox) (RuntimeState, error) {
 	dir, err := limaDir(sb)
@@ -261,7 +406,11 @@ func (r *Runtime) createLima(ctx context.Context, sb *Sandbox, p Ports, log io.W
 	if err != nil {
 		return err
 	}
-	config, err := limaTemplate(runtime.GOARCH, p.SSH, mounts)
+	resources, _, err := desiredLimaResources(sb)
+	if err != nil {
+		return err
+	}
+	config, err := limaTemplateFor(runtime.GOARCH, p.SSH, mounts, resources)
 	if err != nil {
 		return err
 	}
@@ -278,7 +427,17 @@ func (r *Runtime) createLima(ctx context.Context, sb *Sandbox, p Ports, log io.W
 	if err != nil {
 		return err
 	}
-	return writeJSONAtomic(r.limaLeasePath(sb), l)
+	if err := writeJSONAtomic(r.limaLeasePath(sb), l); err != nil {
+		return err
+	}
+	actual, err := r.installedLimaResources(sb)
+	if err != nil {
+		return err
+	}
+	if actual != resources {
+		return errors.New("新虚拟机资源与请求不一致，未启动")
+	}
+	return nil
 }
 
 func changeLimaMounts(original []byte, mounts string) ([]byte, error) {
@@ -286,6 +445,10 @@ func changeLimaMounts(original []byte, mounts string) ([]byte, error) {
 }
 
 func changeLimaConfig(original []byte, mounts string, ssh int) ([]byte, error) {
+	return changeLimaConfigFor(original, mounts, ssh, nil)
+}
+
+func changeLimaConfigFor(original []byte, mounts string, ssh int, resources *limaResources) ([]byte, error) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(original, &doc); err != nil {
 		return nil, err
@@ -299,6 +462,13 @@ func changeLimaConfig(original []byte, mounts string, ssh int) ([]byte, error) {
 		return nil, ErrInvalid
 	}
 	doc["mounts"] = items
+	if resources != nil {
+		if resources.CPUs <= 0 || resources.MemoryGiB <= 0 {
+			return nil, ErrInvalid
+		}
+		doc["cpus"] = resources.CPUs
+		doc["memory"] = fmt.Sprintf("%dGiB", resources.MemoryGiB)
+	}
 	if ssh != 0 {
 		if ssh < 1024 || ssh > 65535 {
 			return nil, ErrInvalid
@@ -317,7 +487,7 @@ func changeLimaConfig(original []byte, mounts string, ssh int) ([]byte, error) {
 	return yaml.Marshal(doc)
 }
 func (r *Runtime) refreshLimaMounts(sb *Sandbox, live bool) error {
-	p, err := r.limaPlacement(sb)
+	p, b, pending, err := r.ownedLimaConfig(sb)
 	if err != nil {
 		return err
 	}
@@ -325,15 +495,25 @@ func (r *Runtime) refreshLimaMounts(sb *Sandbox, live bool) error {
 	if err != nil {
 		return err
 	}
-	old, b, err := limaLeaseFor(p.Root, sb)
-	if err != nil || old.DirectoryID != p.DirectoryID || old.Configuration != p.RegistrationID {
-		return ErrInvalid
-	}
 	ports, err := r.Paths.LookupPorts(sb.ID)
 	if err != nil {
 		return err
 	}
-	next, err := changeLimaConfig(b, mounts, ports.SSH)
+	configured, explicit, err := desiredLimaResources(sb)
+	if err != nil {
+		return err
+	}
+	var resize *limaResources
+	if explicit {
+		actual, err := limaConfigResources(b)
+		if err != nil {
+			return err
+		}
+		if actual != configured {
+			resize = &configured
+		}
+	}
+	next, err := changeLimaConfigFor(b, mounts, ports.SSH, resize)
 	if err != nil {
 		return err
 	}
@@ -345,19 +525,65 @@ func (r *Runtime) refreshLimaMounts(sb *Sandbox, live bool) error {
 	if err != nil {
 		return err
 	}
-	if bytes.Equal(normalized, next) {
+	same := bytes.Equal(normalized, next)
+	if same && (!pending || live) {
 		return nil
 	}
 	if live {
-		return errors.New("请先停止虚拟机再更新共享目录或端口规则")
+		return errors.New("请先停止虚拟机再更新资源、共享目录或端口规则")
 	}
-	target := filepath.Join(p.Root, "lima.yaml")
-	if err = writeFileAtomic(target, next, 0600); err != nil {
+	old, original, err := limaLeaseFor(p.Root, sb)
+	if err != nil || old.DirectoryID != p.DirectoryID || old.Configuration != p.RegistrationID {
+		return ErrInvalid
+	}
+	saveLease := func(l limaLease) error { return writeJSONAtomic(r.limaLeasePath(sb), l) }
+	if same {
+		// A prior process stopped after publishing its transaction record.
+		// The exact old or new digest was verified above. Finalize only
+		// under the sandbox operation lock while the VM is stopped.
+		return saveLease(old)
+	}
+	return commitLimaConfig(p.Root, sb, old, original, next, saveLease)
+}
+
+// Keep a verifiable owner across both rename boundaries. If writing the
+// final lease fails, restore the old YAML unless a third party has changed
+// the directory or config in the meantime. Never replace a guest disk.
+func commitLimaConfig(dir string, sb *Sandbox, old limaLease, original, next []byte, save func(limaLease) error) error {
+	staged := old
+	staged.Pending = fmt.Sprintf("%x", sha256.Sum256(next))
+	if err := save(staged); err != nil {
 		return err
 	}
-	old.Configuration = fmt.Sprintf("%x", sha256.Sum256(next))
-	if err := writeJSONAtomic(r.limaLeasePath(sb), old); err != nil {
-		return errors.Join(err, writeFileAtomic(target, b, 0600))
+	if err := replaceLimaConfig(dir, sb, old, next); err != nil {
+		return errors.Join(err, save(old))
+	}
+	updated := old
+	updated.Configuration = staged.Pending
+	if err := save(updated); err != nil {
+		if rollback := replaceLimaConfig(dir, sb, updated, original); rollback != nil {
+			return errors.Join(err, rollback)
+		}
+		return errors.Join(err, save(old))
 	}
 	return nil
+}
+
+func replaceLimaConfig(dir string, sb *Sandbox, expected limaLease, data []byte) error {
+	f, err := os.CreateTemp(dir, ".lee-lima-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	actual, _, err := limaLeaseFor(dir, sb)
+	if err != nil || actual != expected {
+		return errors.New("虚拟机目录或配置已变化，未覆盖配置")
+	}
+	return os.Rename(f.Name(), filepath.Join(dir, "lima.yaml"))
 }

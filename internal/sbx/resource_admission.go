@@ -146,6 +146,17 @@ func (s *Service) SaveResourceAdmission(ctx context.Context, id string, a Resour
 	}
 	defer unlock()
 	st := s.Store
+	if usesLima {
+		// A mode switch can finish between the existence check and the lock.
+		// A browser-only sandbox never enforces guest admission requirements.
+		current, err := st.GetSandbox(id)
+		if err != nil {
+			return ResourceAdmission{}, err
+		}
+		if current.webOnly() {
+			return ResourceAdmission{}, errFullSandboxRequired
+		}
+	}
 	if err := st.beginStateWrite(); err != nil {
 		return ResourceAdmission{}, err
 	}
@@ -208,6 +219,7 @@ func (s *Server) putResourceAdmission(w http.ResponseWriter, r *http.Request) {
 // unknown required measurement is never represented as a numeric zero.
 func (res *SandboxResources) evaluateAdmission() {
 	a := res.Admission
+	guest := resourceRuntimeName()
 	var missing []string
 	check := func(name, unit string, need, free int64) {
 		if free < need {
@@ -216,11 +228,11 @@ func (res *SandboxResources) evaluateAdmission() {
 	}
 	unknownDisk := a.MinHostDiskMB > 0 && res.HostDiskFreeMB == nil
 	if res.HostDiskFreeMB != nil {
-		check("WSL 安装盘 "+res.HostVolume+" 可用空间", " MiB", a.MinHostDiskMB, *res.HostDiskFreeMB)
+		check(guest+" 安装盘 "+res.HostVolume+" 可用空间", " MiB", a.MinHostDiskMB, *res.HostDiskFreeMB)
 	}
 	if res.ActualAvailable {
-		check("WSL 可见逻辑处理器", " 个", a.MinCPUs, int64(res.CPUs))
-		check("WSL 可用内存", " MiB", a.MinMemoryMB, res.MemoryAvailable)
+		check(guest+" 可见逻辑处理器", " 个", a.MinCPUs, int64(res.CPUs))
+		check(guest+" 可用内存", " MiB", a.MinMemoryMB, res.MemoryAvailable)
 		check("/workspace 可用空间", " MiB", a.MinWorkspaceMB, res.DiskFreeMB)
 	}
 	switch {
@@ -229,7 +241,7 @@ func (res *SandboxResources) evaluateAdmission() {
 	case len(missing) > 0:
 		res.AdmissionStatus, res.AdmissionNote = "blocked", strings.Join(missing, "。")+"。请释放资源或调整启动条件。"
 	case unknownDisk:
-		res.AdmissionStatus, res.AdmissionNote = "unknown", "无法确认 WSL 安装盘可用空间，请检查安装位置和磁盘访问权限。"
+		res.AdmissionStatus, res.AdmissionNote = "unknown", "无法确认 "+guest+" 安装盘可用空间，请检查安装位置和磁盘访问权限。"
 	case res.ProbeStatus == "unknown":
 		res.AdmissionStatus, res.AdmissionNote = "unknown", res.Note
 	case a.needsGuest() && !res.ActualAvailable && res.ProbeStatus == "stopped":
@@ -256,7 +268,7 @@ func (r *Runtime) checkStartResources(ctx context.Context, sb *Sandbox, a Resour
 				if check.Err() != nil {
 					return check.Err()
 				}
-				return errors.New("未通过启动资源检查。无法确认 WSL 正在运行，未读取来宾资源。")
+				return errors.New("未通过启动资源检查。无法确认 " + resourceRuntimeName() + " 正在运行，未读取来宾资源。")
 			}
 		}
 		res.measureGuest(check, r, sb, a.MinHostDiskMB > 0)
@@ -296,7 +308,8 @@ func (s *Service) resourcePreflight(ctx context.Context, sb *Sandbox, restart bo
 		if ctx.Err() != nil {
 			return ResourceAdmission{}, ctx.Err()
 		}
-		return ResourceAdmission{}, errors.New("无法确认 WSL 是否正在运行，未启动或停止沙箱。请检查 WSL 访问权限后重试。")
+		guest := resourceRuntimeName()
+		return ResourceAdmission{}, errors.New("无法确认 " + guest + " 是否正在运行，未启动或停止沙箱。请检查 " + guest + " 访问权限后重试。")
 	}
 	if up {
 		// A repeated Start on an active sandbox is not a cold start. Never

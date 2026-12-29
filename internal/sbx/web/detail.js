@@ -541,6 +541,8 @@ function syncDetailHeader() {
     add.textContent = webOnly ? '启用完整沙箱' : '＋ 添加功能';
     add.title = !webOnly ? '' : sb.status !== 'stopped' ? '停止后可切换模式' : !state.env?.ready ? '需要可用的 Lima 虚拟机' : '';
     $('detail-mode-switch')?.updateMode?.();
+    $('vm-resources')?.updateStatus?.();
+    if (detail.tab === 'assets') $('detail-assets')?.updateStatus?.(sb?.status || 'unknown');
   }
   add.onclick = () => openFeatureDialog(detail.sb);
   if (changed && detail.settings) {
@@ -1070,6 +1072,7 @@ function fmtBytes(n) {
 function drawStats(st, id) {
   const pairs = $('stats-pairs');
   if (!pairs) return;
+  const diskLabel = ['wsl_shared','lima_vm'].includes(st?.resource_scope) ? '工作区文件系统' : '磁盘';
   const meters = $('dash-meters');
   if (meters) {
     $('dash-guest').textContent = !st?'—':st.running?'运行中':'已停止';
@@ -1088,7 +1091,7 @@ function drawStats(st, id) {
     const live = st?.running ? st : null;
     meters.replaceChildren(meter(shared?'WSL 共享 CPU':'CPU',live?.cpu,100,true),
       meter(shared?'WSL 共享内存':'内存',live?.mem_used_mb,live?.mem_total_mb),
-      meter(shared?'工作区文件系统':'磁盘',live?.disk_used_mb,live?.disk_total_mb));
+      meter(diskLabel,live?.disk_used_mb,live?.disk_total_mb));
   }
   if (!st || !st.running) {
     statsSample = null;
@@ -1100,7 +1103,7 @@ function drawStats(st, id) {
   pairs.replaceChildren(
     pair(st.resource_scope === 'wsl_shared'?'WSL 共享 CPU':'CPU', Number.isFinite(st.cpu)?st.cpu.toFixed(1)+'%':'—'),
     pair(st.resource_scope === 'wsl_shared'?'WSL 共享内存':'内存', st.mem_total_mb ? st.mem_used_mb+' / '+st.mem_total_mb+' MiB':'—'),
-    pair(st.resource_scope === 'wsl_shared'?'工作区文件系统':'磁盘', st.disk_total_mb?fmtBytes(st.disk_used_mb*1048576)+' / '+fmtBytes(st.disk_total_mb*1048576):'—'),
+    pair(diskLabel, st.disk_total_mb?fmtBytes(st.disk_used_mb*1048576)+' / '+fmtBytes(st.disk_total_mb*1048576):'—'),
     pair('实时下行', rx, '沙箱网卡接收速率'), pair('实时上行', tx, '沙箱网卡发送速率'),
     pair('代理累计', total, '当前宿主代理进程启动以来的上行与下行总量'),
   );
@@ -1215,13 +1218,30 @@ function renderMountsSection(body) {
   window.renderLeeMCP?.(body);
   const id = detail.sb.id;
   const mac = !!globalThis.leeOnMac;
-  const locked = mac && detail.sb.status !== 'stopped';
-  const box = loadingBox();
-  body.append(box);
+  const panel = el('div');
+  body.append(panel);
   const endpoint = `/api/sandboxes/${encodeURIComponent(id)}/mounts`;
-  loadFeature(box, endpoint, (data) => {
-    if (detail.sb?.id !== id) return;
-    let mounts = data.mounts.slice();
+  const hostInput = el('input', { type: 'text', readonly: mac, placeholder: mac ? '/Users/lee/work' : 'C:\\Users\\lee\\work' });
+  const guestInput = el('input', { type: 'text', placeholder: '/workspace/project' });
+  const roInput = el('input', { type: 'checkbox', checked:true });
+  let selectedIdentity = '', draft, initialized = false, displayed, revision = 0;
+  // While locked show the actual shares, never the uncommitted editor rows.
+  // Each load gets its own node so even a late error cannot replace a newer view.
+  function update(status) {
+    if (displayed === status) return;
+    displayed = status;
+    const turn = ++revision;
+    const current = () => turn === revision && panel.isConnected && detail.sb?.id === id &&
+      (!mac || (!detail.sb.web_only && detail.sb.status === status));
+    const box = loadingBox();
+    panel.replaceChildren(box);
+    loadFeature(box, endpoint, data => show(data, box, status, current));
+  }
+  function show(data, box, status, current) {
+    if (!current()) return;
+    const locked = mac && status !== 'stopped';
+    const mounts = !locked && draft ? draft : data.mounts.map(m => ({...m}));
+    const edited = () => { if (mac) draft = mounts; };
     const rows = el('div', { class: 'rows' });
     const draw = () => {
       rows.replaceChildren();
@@ -1233,39 +1253,45 @@ function renderMountsSection(body) {
             el('div', { class: 'cell-main', text: `${m.host_path} → ${m.guest_path}` }),
             el('div', { class: 'cell-sub', text: state + (m.detail ? ' · ' + m.detail : '') })),
           el('label', { class: 'muted small' },
-            el('input', { type: 'checkbox', disabled: locked, checked: m.read_only, onchange: (e) => { mounts[i].read_only = e.target.checked; } }), ' 只读'),
-          locked ? null : el('button', { type: 'button', class: 'btn btn-small', text: '删除', onclick: () => { mounts.splice(i, 1); draw(); } })));
+            el('input', { type: 'checkbox', disabled: locked, checked: m.read_only, onchange: (e) => {
+              if (!current() || locked) return;
+              mounts[i].read_only = e.target.checked; edited();
+            } }), ' 只读'),
+          locked ? null : el('button', { type: 'button', class: 'btn btn-small', text: '删除', onclick: () => {
+            if (!current()) return;
+            mounts.splice(i, 1); edited(); draw();
+          } })));
       });
     };
     draw();
-    const hostInput = el('input', { type: 'text', readonly: mac, placeholder: mac ? '/Users/lee/work' : 'C:\\Users\\lee\\work' });
-    let selectedIdentity = '';
     const chooseFolder = mac ? actionButton('选择文件夹', async ev => {
+      if (!current() || locked) return;
       const button = ev.currentTarget;
       button.disabled = true;
       try {
         const picked = await postJSON(endpoint, { action: 'pick' });
-        if (picked.cancelled || !box.isConnected || detail.sb?.id !== id) return;
+        if (picked.cancelled || !current()) return;
         if (!picked.host_path || !picked.source_id) throw new Error('请重新选择项目文件夹');
         hostInput.value = hostInput.title = picked.host_path;
         selectedIdentity = picked.source_id;
-      } catch (err) { toast(err.message, true); }
+      } catch (err) { if (current()) toast(err.message, true); }
       finally { button.disabled = false; }
     }) : null;
-    const guestInput = el('input', { type: 'text', placeholder: '/workspace/project' });
-    const roInput = el('input', { type: 'checkbox' });
-    roInput.checked=true;
-    guestInput.value = mounts.length ? '' : '/workspace/project';
+    if (!initialized && !locked) {
+      guestInput.value = mounts.length ? '' : '/workspace/project';
+      initialized = true;
+    }
     box.replaceChildren(section('目录映射',
       rows,
-      ...(detail.sb.status==='running' && mounts.length ? [actionButton('重新连接目录', async ev=>{
+      ...(status==='running' && mounts.length ? [actionButton('重新连接目录', async ev=>{
+        if (!current()) return;
         const button=ev.currentTarget;button.disabled=true;
         try{
-          const result=await postJSON(`/api/sandboxes/${encodeURIComponent(id)}/mounts`,{action:'apply'});
-          if(!box.isConnected || detail.sb?.id!==id)return;
+          const result=await postJSON(endpoint,{action:'apply'});
+          if(!current())return;
           for(const m of mounts){const applied=result.mounts.find(x=>x.guest_path===m.guest_path&&x.host_path===m.host_path&&x.read_only===m.read_only);if(applied)Object.assign(m,applied)}
           draw();
-        }catch(e){toast(e.message,true)}finally{button.disabled=false}
+        }catch(e){if(current())toast(e.message,true)}finally{button.disabled=false}
       })]:[]),
       ...(locked ? [noteBox('停止沙箱后可修改共享目录')] : [
       noteBox('非只读目录的更改会同步到本机。每 30 秒检查并尝试恢复断开的映射。'),
@@ -1276,30 +1302,35 @@ function renderMountsSection(body) {
         el('label', {}, '只读', roInput)),
       el('div', { class: 'detail-actions' },
         actionButton('添加映射', () => {
+          if (!current()) return;
           const h = hostInput.value.trim(), g = guestInput.value.trim();
           if (!h || !g) { toast('宿主机目录和沙箱路径都要填', true); return; }
           if (mac && !selectedIdentity) { toast('请重新选择项目文件夹', true); return; }
           mounts.push({ host_path: h, guest_path: g, read_only: roInput.checked, ...(mac ? { source_id: selectedIdentity } : {}) });
+          edited();
           selectedIdentity = ''; hostInput.title = '';
           hostInput.value = ''; guestInput.value = ''; roInput.checked = true;
           draw();
         }),
         actionButton('保存', async ev => {
+          if (!current()) return;
           if (mac && selectedIdentity) { toast('请先添加已选择的映射', true); return; }
           const button = ev.currentTarget;
           button.disabled = true;
           try {
             const saved=await postJSON(endpoint, { action: 'save', mounts });
-            if (!box.isConnected || detail.sb?.id !== id) return;
+            if (!current()) return;
             const failed = saved?.mounts?.some(m=>m.status==='failed');
             toast(failed?'部分目录未挂载，请查看映射状态':'目录映射已保存',!!failed);
             renderDetail();
-          } catch (err) { toast(err.message, true); }
+          } catch (err) { if (current()) toast(err.message, true); }
           finally { button.disabled = false; }
         })),
       ]),
     ));
-  });
+  }
+  update(detail.sb.status);
+  return update;
 }
 
 function patchedRules(id, change) {
@@ -2371,9 +2402,115 @@ function renderMacSandboxMode(body) {
     el('strong',{text:webOnly ? '仅浏览器' : '完整沙箱'}),button,hint)));
 }
 
+// Lima VM allocations are independent of the startup checks in Lifecycle.
+function renderMacVMResources(body) {
+  if (!globalThis.leeOnMac || detail.sb.web_only) return;
+  const id = detail.sb.id, turn = detailSeq;
+  const url = '/api/sandboxes/' + encodeURIComponent(id) + '/vm-resources';
+  const number = () => el('input',{type:'number',min:1,step:1,disabled:true,inputmode:'numeric'});
+  const cpu = number(), memory = number();
+  const note = el('span',{class:'small muted',role:'status','aria-live':'polite'});
+  const save = actionButton('保存分配',submit,{primary:true});
+  const retry = actionButton('重新读取',load);
+  const box = section('虚拟机资源',el('div',{class:'fields vm-limits'},
+    el('label',{},'CPU 核数',cpu),el('label',{},'内存（GiB）',memory),save,retry,note));
+  box.id = 'vm-resources';
+  body.append(box);
+  let data, status, request = 0, saving = false;
+  const live = () => state.sandboxes.find(item=>item.id===id);
+  const current = seq => {
+    const sb = live();
+    return seq===request && turn===detailSeq && box.isConnected && $('detail-dialog').open &&
+      detail.sb?.id===id && detail.tab==='environment' && sb && !sb.web_only && status===sb.status;
+  };
+  const editable = () => data?.editable === true && status==='stopped' && !saving &&
+    !state.busy.has(id) && !detailActionsPending.has(id);
+  const positive = n => Number.isSafeInteger(n) && n>=1;
+  function controls() {
+    save.hidden = status!=='stopped' || !data?.editable;
+    save.disabled = cpu.disabled = memory.disabled = !editable();
+  }
+  function draw(vm) {
+    const running = status==='running';
+    const cpus = running ? vm?.active_cpus : vm?.cpus;
+    const gib = running ? vm?.active_memory_gib : vm?.memory_gib;
+    if (![cpus,gib,vm?.cpus,vm?.memory_gib,vm?.max_cpus,vm?.max_memory_gib].every(positive)) {
+      throw new Error('无法确认虚拟机资源，请重新读取。');
+    }
+    data = vm;
+    cpu.value = String(cpus); memory.value = String(gib);
+    cpu.max = String(vm.max_cpus); memory.max = String(vm.max_memory_gib);
+    const unconfirmed = status==='stopped' && vm.editable!==true;
+    note.textContent = unconfirmed ? '尚未确认虚拟机已停止' :
+      vm.pending ? '下次启动生效' + (running ? ' · ' + vm.cpus + ' CPU · ' + vm.memory_gib + ' GiB' : '') :
+      status==='stopped' ? '下次启动生效' : '停止后可调整资源';
+    retry.hidden = !unconfirmed;
+    controls();
+  }
+  async function load() {
+    if (saving) return;
+    const seq = ++request;
+    status = live()?.status;
+    data = null;
+    cpu.value = memory.value = '';
+    retry.hidden = true;
+    note.textContent = '正在读取虚拟机资源…';
+    controls();
+    try {
+      const response = await getJSON(url,15000);
+      if (current(seq)) draw(response.resources);
+    } catch {
+      if (current(seq)) { retry.hidden=false; note.textContent='无法确认虚拟机资源，请重新读取。'; }
+    }
+  }
+  async function submit() {
+    if (!current(request) || !editable()) return;
+    for (const field of [cpu,memory]) {
+      const val = Number(field.value);
+      if (!/^[0-9]+$/.test(field.value) || !positive(val) || val>Number(field.max)) {
+        note.textContent = '请输入范围内的整数' + ' · 1–' + field.max;
+        field.focus();
+        return;
+      }
+    }
+    const seq = ++request;
+    const payload = {cpus:Number(cpu.value), memory_gib:Number(memory.value)};
+    saving = true;
+    detailActionsPending.add(id);
+    controls();
+    syncDetailHeader();
+    renderSandboxes();
+    note.textContent = '正在保存…';
+    const abort = new AbortController(), timer=setTimeout(()=>abort.abort(),15000);
+    try {
+      const result = await fetch(url,{method:'PUT',headers:apiHeaders({'Content-Type':'application/json'}),
+        body:JSON.stringify(payload),signal:abort.signal});
+      if (!result.ok) throw new Error();
+      const {resources} = await result.json();
+      if (!current(seq)) return;
+      if (resources?.cpus!==payload.cpus || resources?.memory_gib!==payload.memory_gib) throw new Error();
+      draw(resources);
+      note.textContent = resources.pending ? '已保存，下次启动生效' : '已保存';
+    } catch {
+      if (current(seq)) { data=null; retry.hidden=false; note.textContent='未确认保存结果，请重新读取。'; }
+    } finally {
+      clearTimeout(timer);
+      saving = false;
+      detailActionsPending.delete(id);
+      renderSandboxes();
+      if (detail.sb?.id===id && $('detail-dialog').open) syncDetailHeader();
+    }
+  }
+  box.updateStatus = () => status!==live()?.status ? load() : controls();
+  return load();
+}
+
 function renderEnvironmentTab(body) {
   const s = detail.settings;
-  if (globalThis.leeOnMac) renderMacSandboxMode(body);
+  if (globalThis.leeOnMac) {
+    renderMacSandboxMode(body);
+    renderMacVMResources(body);
+  }
   const country = el('select', { id: 'env-country' });
   const timezone = el('select', { id: 'env-timezone' });
   const locale = el('select', { id: 'env-locale' });

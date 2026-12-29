@@ -26,7 +26,8 @@ RESOURCES = "LeeSandbox.app/Contents/Resources/"
 AGENT = "runtime-assets/guestd-linux-arm64"
 UNIT = "runtime-assets/sbx-guestd.service"
 STAGES = ("cloud-init", "verified", "veth", "heartbeat", "firewall", "dns",
-          "disconnected", "stopped", "restarted", "complete")
+          "resources", "login", "disconnected", "stopped", "restarted",
+          "reauthenticated", "closed", "complete")
 
 
 def require(ok, reason):
@@ -68,10 +69,45 @@ def payload(archive, commit, version):
     return agent, unit
 
 
+def fixture(work):
+    """Render the checkout's actual guest scripts. Do not launch host SSH."""
+    require(work.parent.samefile(tempfile.gettempdir()) and work.name.startswith("lee-arm-qa-")
+            and not work.is_symlink() and work.is_dir()
+            and (os.name == "nt" or stat.S_IMODE(work.stat().st_mode) == 0o700),
+            "Expected a private disposable QA directory")
+    path = work / "fixture.json"
+    require(not path.exists() and not path.is_symlink(), "Existing fixture")
+    env = {k: os.environ[k] for k in (
+        "PATH", "TMPDIR", "HOME", "GOPATH", "GOROOT", "GOCACHE", "GOMODCACHE",
+        "SDKROOT", "DEVELOPER_DIR", "SYSTEMROOT", "USERPROFILE", "LOCALAPPDATA",
+        "APPDATA", "TEMP", "TMP", "COMSPEC", "PATHEXT"
+    ) if k in os.environ}
+    env.update(LEE_ARM_QA_FIXTURE_DIR=str(work), GOPROXY="off", GOWORK="off",
+               GOVCS="*:off", GIT_TERMINAL_PROMPT="0")
+    subprocess.run(["go", "test", "-mod=readonly", "-count=1", "-timeout=30s", "-run",
+                    "^TestArmGuestQAFixture$", "./internal/sbx"], cwd=ROOT, env=env,
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL, timeout=180, check=True)
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size < 65536,
+            "Invalid guest fixture")
+    raw = path.read_bytes()
+    spec = json.loads(raw)
+    require(set(spec) == {"port", "login", "close", "ready", "hostname", "bootstrap",
+                          "resources", "challenge"} and spec["port"] == 23452
+            and spec["login"].count("'LEE_QA_WORKSPACE_PUB'") == 1
+            and "ListenAddress 127.0.0.1\n" in spec["login"]
+            and "PermitRootLogin no\n" in spec["login"]
+            and "PasswordAuthentication no\n" in spec["login"]
+            and "AllowUsers workspace\n" in spec["login"]
+            and "PRIVATE KEY" not in raw.decode(), "Unsafe login fixture")
+    return raw
+
+
 # Executed only inside the disposable Ubuntu guest. QEMU presents no network
 # adapter. Two actual listeners are in a separate netns, across a veth pair;
 # neither the management host nor the public Internet can answer these tests.
-GUEST = r'''import json, os, re, secrets, select, socket, subprocess, sys, time
+GUEST = r'''import json, os, re, secrets, select, socket, subprocess, sys, tempfile, time
 from pathlib import Path
 
 peer = "10.199.42.2"
@@ -80,6 +116,8 @@ base = Path("/run/lee-sandbox/guest-runtime")
 config = base / "config.json"
 state = Path("/var/lib/lee-sandbox/guest-runtime/state.json")
 service = "lee-sandbox-guestd.service"
+login = "lee-login.service"
+spec = json.loads(Path("/run/leeqa/fixture.json").read_bytes())
 
 def check(ok):
     if not ok:
@@ -91,19 +129,28 @@ def stage(name):
 def run(*args):
     return subprocess.check_output(args, timeout=90, text=True).strip()
 
+def script(body):
+    return subprocess.check_output(["/bin/bash", "--noprofile", "--norc", "-s"],
+                                   input=body, timeout=90, text=True).strip()
+
 def serve():
     endpoints = {}
-    for port in (proxy, other):
+    def listen(port):
         s = socket.socket()
         s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         s.bind((peer, port))
         s.listen(8)
         endpoints[port] = s
+    for port in (proxy, other):
+        listen(port)
     (base / "ready").touch()
     while True:
         if proxy in endpoints and (base / "disconnect").exists():
             endpoints.pop(proxy).close()
             (base / "offline").touch()
+        if proxy not in endpoints and (base / "reconnect").exists():
+            listen(proxy)
+            (base / "online").touch()
         for s in select.select(list(endpoints.values()), [], [], 0.2)[0]:
             c, _ = s.accept()
             with c:
@@ -112,10 +159,16 @@ def serve():
                     if (base / "guard").exists():
                         (base / "leaked").touch()
                     c.sendall(b"ok")
-                elif c.recv(3, socket.MSG_WAITALL) == b"\x05\x01\x02":
+                    continue
+                start = c.recv(3, socket.MSG_WAITALL)
+                if start == b"\x05\x01\x02":
                     # Reject the method before any credentials are transmitted.
                     (base / "socks").touch()
                     c.sendall(b"\x05\xff")
+                elif start == b"CON":
+                    rest = b"NECT example.invalid:443 HTTP/1.1\r\nHost: example.invalid:443\r\n\r\n"
+                    check(c.recv(len(rest), socket.MSG_WAITALL) == rest)
+                    c.sendall(b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n")
 
 def wait_for(predicate):
     for _ in range(60):
@@ -168,8 +221,120 @@ def dns_failure(s):
     check(reply[:2] == query[:2] and reply[2] & 128 and reply[3] & 15 == 2
           and reply[4:] == query[4:] and (base / "socks").exists())
 
+def prepare_workspace():
+    # The guest has no physical or virtual uplink. Stop Ubuntu's own SSH
+    # socket too, so the only login used here is the product's local daemon.
+    for unit in ("ssh.socket", "ssh.service"):
+        if run("systemctl", "show", "-p", "ActiveState", "--value", unit) == "active":
+            run("systemctl", "stop", unit)
+    run("ssh-keygen", "-A")
+    run("useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", "leeops")
+    script(spec["hostname"])
+    script(spec["bootstrap"])
+    check(run("id", "-u", "workspace") == "21001")
+    fields = script(spec["resources"]).split()
+    check(len(fields) == 10 and fields[:4] == ["LEE_RESOURCES", "cpu", "2", "mem_kib"]
+          and fields[6] == "disk_kib" and 1536*1024 <= int(fields[4]) <= 2048*1024
+          and 0 <= int(fields[5]) <= int(fields[4]) and int(fields[7]) > 0)
+
+def pin(key):
+    fields = key.split()
+    check(len(fields) >= 2 and fields[0] == "ssh-ed25519"
+          and re.fullmatch(r"[a-zA-Z0-9+/]{60,128}={0,2}", fields[1]))
+    return " ".join(fields[:2])
+
+def assert_closed():
+    wait_for(lambda: run("systemctl", "show", "-p", "ActiveState", "--value", login) == "inactive")
+    check(run("systemctl", "show", "-p", "MainPID", "--value", login) == "0")
+    check(not run("ss", "-H", "-lnt", "sport = :%d" % spec["port"]))
+    try:
+        with socket.create_connection(("127.0.0.1", spec["port"]), timeout=4):
+            raise RuntimeError("login was not withdrawn")
+    except ConnectionRefusedError:
+        pass
+
+def verify_login(key, known, host):
+    challenge = script(spec["challenge"]).splitlines()
+    check(len(challenge) == 3 and challenge[0].startswith(peer + " ")
+          and challenge[1:] == ["connected", "407"])
+    public = pin(key.with_suffix(".pub").read_text())
+    script(spec["login"].replace("LEE_QA_WORKSPACE_PUB", public))
+    wait_for(lambda: run("ss", "-H", "-lnt", "sport = :%d" % spec["port"]))
+    check(pin(script(spec["ready"])) == host)
+    cfg = run("/usr/sbin/sshd", "-T", "-f", "/etc/ssh/lee-sshd.conf").splitlines()
+    for setting in ("allowusers workspace", "permitrootlogin no",
+                    "passwordauthentication no", "pubkeyauthentication yes"):
+        check(setting in cfg)
+    cmd = ["/usr/bin/ssh", "-F", "/dev/null", "-T", "-oBatchMode=yes",
+               "-oStrictHostKeyChecking=yes", "-oUserKnownHostsFile=" + str(known),
+               "-oGlobalKnownHostsFile=/dev/null", "-oUpdateHostKeys=no",
+               "-oIdentitiesOnly=yes", "-oIdentityAgent=none", "-oPreferredAuthentications=publickey",
+               "-oHostKeyAlgorithms=ssh-ed25519", "-oConnectTimeout=20",
+               "-i", str(key), "-p", str(spec["port"]), "workspace@127.0.0.1",
+               'printf "%s:%s\\n" "$(id -un)" "$PWD"; read -r pending']
+    # Keep stdin open until the service withdraws access. A closed listener
+    # alone says nothing about a shell that was authenticated before stop.
+    client = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    check(select.select([client.stdout], [], [], 45)[0])
+    check(client.stdout.readline().strip() == b"workspace:/workspace")
+    check(client.poll() is None)
+    return client
+
+def disconnected(client):
+    try:
+        check(client.wait(timeout=25) != 0)
+    finally:
+        if client.poll() is None:
+            client.terminate()
+            client.wait(timeout=8)
+        client.stdin.close()
+        client.stdout.close()
+
+def lifecycle(proc, initial, secret_dir):
+    key, known = secret_dir / "login", secret_dir / "known"
+    run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "qa", "-f", str(key))
+    host = pin(Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text())
+    known.write_text("[127.0.0.1]:%d %s\n" % (spec["port"], host))
+    client = verify_login(key, known, host)
+    stage("login")
+    (base / "disconnect").touch()
+    wait_for((base / "offline").exists)
+    try:
+        with socket.create_connection((peer, proxy), timeout=5):
+            raise RuntimeError("proxy still running")
+    except ConnectionRefusedError:
+        pass
+    assert_drop()
+    heartbeat()
+    stage("disconnected")
+    check(client.poll() is None)
+    run("systemctl", "stop", service)
+    disconnected(client)
+    check(run("systemctl", "show", "-p", "ActiveState", "--value", service) == "inactive")
+    # Do not shut down login ourselves: exercise production BindsTo/PartOf.
+    assert_closed()
+    assert_drop()
+    stage("stopped")
+    (base / "disconnect").unlink()
+    (base / "reconnect").touch()
+    wait_for((base / "online").exists)
+    run("systemctl", "start", service)
+    check(heartbeat()["pid"] != initial["pid"])
+    assert_closed()
+    assert_drop()
+    check(proc.poll() is None)
+    stage("restarted")
+    client = verify_login(key, known, host)
+    stage("reauthenticated")
+    script(spec["close"])
+    disconnected(client)
+    assert_closed()
+    assert_drop()
+    Path("/etc/ssh/lee-keys/workspace").unlink()
+
 def main():
     check(os.uname().machine == "aarch64")
+    check(os.geteuid() == 0 and set(os.listdir("/sys/class/net")) == {"lo"})
     base.mkdir(mode=0o700, parents=True)
     config.write_text(json.dumps(dict(schema_version=1, sandbox_id="arm-qa",
         workspace_user="workspace", heartbeat_interval_ms=2000, proxy_host=peer,
@@ -200,25 +365,12 @@ def main():
         stage("firewall")
         dns_failure(initial)
         stage("dns")
-        (base / "disconnect").touch()
-        wait_for((base / "offline").exists)
-        try:
-            with socket.create_connection((peer, proxy), timeout=5):
-                raise RuntimeError("proxy still running")
-        except ConnectionRefusedError:
-            pass
-        assert_drop()
-        heartbeat()
-        stage("disconnected")
-        run("systemctl", "stop", service)
-        check(run("systemctl", "show", "-p", "ActiveState", "--value", service) == "inactive")
-        assert_drop()
-        stage("stopped")
-        run("systemctl", "start", service)
-        check(heartbeat()["pid"] != initial["pid"])
-        assert_drop()
-        check(proc.poll() is None)
-        stage("restarted")
+        prepare_workspace()
+        stage("resources")
+        with tempfile.TemporaryDirectory(dir="/run", prefix="lee-keys-") as tmp:
+            lifecycle(proc, initial, Path(tmp))
+        check(not Path(tmp).exists())
+        stage("closed")
     finally:
         proc.terminate()
         proc.wait(timeout=10)
@@ -230,9 +382,9 @@ else:
 '''
 
 
-def seed_files(agent, unit, token):
+def seed_files(agent, unit, token, scripts):
     require(re.fullmatch(r"[0-9a-f]{32}", token), "Invalid QA identifier")
-    files = {"guestd": agent, "unit": unit, "check.py": GUEST.encode()}
+    files = {"guestd": agent, "unit": unit, "check.py": GUEST.encode(), "fixture.json": scripts}
     hashes = "\n".join(f"{digest(data)}  {name}" for name, data in files.items())
     script = """#!/bin/bash
 set -eu
@@ -385,6 +537,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="lee-arm-qa-") as tmp:
         work = Path(tmp).resolve()
         require(shutil.disk_usage(work).free >= 5 << 30, "Need at least 5 GiB temporary space")
+        scripts = fixture(work)
         prepare_firmware(work, code, nvram)
         prepare_base(work)
         info = json.loads(subprocess.check_output(
@@ -395,7 +548,7 @@ def main():
                         "guest.qcow2", "8G"], cwd=work, check=True, timeout=30)
         seed = work / "seed"
         seed.mkdir()
-        for name, data in seed_files(agent, unit, token).items():
+        for name, data in seed_files(agent, unit, token, scripts).items():
             write_new(seed / name, data)
         subprocess.run(["/usr/bin/hdiutil", "makehybrid", "-quiet", "-iso", "-joliet",
                         "-default-volume-name", "CIDATA", "-o", "seed.iso", "seed"],

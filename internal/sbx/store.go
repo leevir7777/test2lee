@@ -344,12 +344,13 @@ func (s *Store) updateRow(table string, fields []field, row any, id string) erro
 	// A full-row background save must not undo a newer, transactional
 	// Mac mode change. Legacy modes and the Windows store remain unchanged.
 	if sb, ok := row.(*Sandbox); usesLima && ok && table == "sandboxes" && (sb.Mode == ModeSandbox || sb.Mode == ModeWebOnly) {
-		res, err := s.db.Exec("UPDATE sandboxes SET "+set+" WHERE id = ? AND mode = ?", append(vals, sb.Mode)...)
+		res, err := s.db.Exec("UPDATE sandboxes SET "+set+" WHERE id = ? AND mode = ? AND lima_resources_json = ?",
+			append(vals, sb.Mode, sb.LimaResourcesJSON)...)
 		if err != nil {
 			return err
 		}
 		if n, err := res.RowsAffected(); err != nil || n != 1 {
-			return fmt.Errorf("%w: 沙箱模式已变化，请刷新后重试", ErrInvalid)
+			return fmt.Errorf("%w: 沙箱模式或资源设置已变化，请刷新后重试", ErrInvalid)
 		}
 		return nil
 	}

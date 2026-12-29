@@ -13,6 +13,28 @@ import (
 	"github.com/leevir7777/Lee-sandbox/internal/wsl2"
 )
 
+// Read the installed file, not just the saved workbench preference. A
+// previous release stored a placeholder for every sandbox, so only an
+// explicit request can invalidate an otherwise valid existing allocation.
+func (r *Runtime) verifyLimaAllocation(sb *Sandbox) error {
+	request, explicit, err := desiredLimaResources(sb)
+	if err != nil {
+		return err
+	}
+	if !explicit {
+		_, err := r.limaPlacement(sb)
+		return err
+	}
+	active, err := r.installedLimaResources(sb)
+	if err != nil {
+		return err
+	}
+	if active != request {
+		return errors.New("虚拟机资源设置尚未生效，请停止后重新启动")
+	}
+	return nil
+}
+
 func (r *Runtime) startLima(ctx context.Context, sb *Sandbox, log io.Writer, a *startAttempt, beforeLogin func(context.Context, *Sandbox) error) error {
 	if r.limaService == nil || beforeLogin == nil {
 		return ErrDesktopRequired
@@ -21,7 +43,7 @@ func (r *Runtime) startLima(ctx context.Context, sb *Sandbox, log io.Writer, a *
 	if err != nil {
 		return err
 	}
-	live, err := limaList(ctx)
+	live, err := limaTarget(ctx, sb)
 	if err != nil {
 		return err
 	}
@@ -33,6 +55,9 @@ func (r *Runtime) startLima(ctx context.Context, sb *Sandbox, log io.Writer, a *
 	if err = r.refreshLimaMounts(sb, up); err != nil {
 		return err
 	}
+	if err = r.verifyLimaAllocation(sb); err != nil {
+		return err
+	}
 	if !up {
 		if log != nil {
 			fmt.Fprintln(log, "正在启动 Ubuntu 虚拟机…")
@@ -42,7 +67,7 @@ func (r *Runtime) startLima(ctx context.Context, sb *Sandbox, log io.Writer, a *
 			return err
 		}
 	}
-	if _, err = r.limaPlacement(sb); err != nil {
+	if err = r.verifyLimaAllocation(sb); err != nil {
 		return err
 	}
 	// Keep Lima's SSH service intact. Public login gets a separate daemon,
@@ -99,7 +124,7 @@ func (s *Service) verifyLimaResumption(parent context.Context, sb *Sandbox, port
 	ctx, cancel := context.WithTimeout(parent, 35*time.Second)
 	defer cancel()
 	r := s.runtime
-	if _, err := r.limaPlacement(sb); err != nil {
+	if err := r.verifyLimaAllocation(sb); err != nil {
 		return err
 	}
 	if err := r.checkLimaNetwork(ctx, sb, ports); err != nil {
@@ -222,7 +247,7 @@ func (r *Runtime) stopLima(sb *Sandbox) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	live, err := limaList(ctx)
+	live, err := limaTarget(ctx, sb)
 	if err != nil {
 		return err
 	}
@@ -236,7 +261,7 @@ func (r *Runtime) stopLima(sb *Sandbox) error {
 	if err = limaRun(ctx, "", "stop", "--tty=false", sb.DistroName()); err != nil {
 		return err
 	}
-	live, err = limaList(ctx)
+	live, err = limaTarget(ctx, sb)
 	if err != nil {
 		return err
 	}

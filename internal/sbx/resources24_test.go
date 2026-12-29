@@ -88,11 +88,15 @@ func TestWSLResources24Samples(t *testing.T) {
 
 func TestWSLResources24Recovery(t *testing.T) {
 	s, sb := resourceFixture24(t, StatusStopped)
+	wantNote := "WSL2"
+	if usesLima {
+		wantNote = "虚拟机"
+	}
 	probe := func(ctx context.Context, want string) SandboxResources {
 		t.Helper()
 		res, err := s.Resources(ctx, sb.ID)
 		if err != nil || res.ProbeStatus != want || res.ActualAvailable != (want == "available") ||
-			strings.Contains(res.Note, "private-fixture") || !strings.Contains(res.ConfiguredNote, "WSL2") {
+			strings.Contains(res.Note, "private-fixture") || !strings.Contains(res.ConfiguredNote, wantNote) {
 			t.Fatalf("resource status %q, want %q", res.ProbeStatus, want)
 		}
 		return res
@@ -129,6 +133,76 @@ func TestWSLResources24Recovery(t *testing.T) {
 	stored, err := s.Store.GetSandbox(sb.ID)
 	if err != nil || stored.Status != StatusStopped || stored.LimaResourcesJSON != sb.LimaResourcesJSON {
 		t.Fatal("read-only resource refresh modified the stored lifecycle or Lima settings")
+	}
+}
+
+func TestLimaGuestResourceScope(t *testing.T) {
+	s, sb := resourceFixture24(t, StatusRunning)
+	scope, platform := "wsl_shared", "WSL"
+	if usesLima {
+		scope, platform = "lima_vm", "虚拟机"
+	}
+	// Use different values for each counter, independent of the VM template.
+	s.runtime.scriptFn = func(_ *Sandbox, script string) (string, error) {
+		switch script {
+		case wrapGuestLocaleScript(sb, guestStatsScript):
+			return "cpu_first=cpu 1 0 0 99\ncpu_second=cpu 26 0 0 174\n" +
+				"MemTotal=3686400kB\nMemAvailable=1572864kB\n" +
+				"disk_total_kb=31457280\ndisk_used_kb=6291456\n", nil
+		case wrapGuestLocaleScript(sb, wslResourceProbe):
+			return "LEE_RESOURCES cpu 3 mem_kib 3686400 1572864 disk_kib 31457280 6291456 24000000", nil
+		default:
+			t.Fatal("unexpected guest command")
+			return "", nil
+		}
+	}
+	st, err := s.Stats(sb.ID)
+	if err != nil || !st.Running || st.ResourceScope != scope || st.CPU != 25 ||
+		st.MemTotalMB != 3600 || st.MemUsedMB != 2064 || st.DiskTotalMB != 30720 || st.DiskUsedMB != 6144 {
+		t.Fatalf("overview counters: %+v, %v", st, err)
+	}
+	res, err := s.Resources(t.Context(), sb.ID)
+	if err != nil || !res.ActualAvailable || res.ResourceScope != scope || res.CPUs != 3 ||
+		res.MemoryMB != 3600 || res.MemoryAvailable != 1536 || res.DiskTotalMB != 30720 || res.DiskUsedMB != 6144 ||
+		res.Configured != "{}" || res.HostTotalMB != 0 || !strings.Contains(res.Note, platform) {
+		t.Fatalf("settings counters: %+v, %v", res, err)
+	}
+	res.Admission = ResourceAdmission{MinCPUs: 4, MinMemoryMB: 1537}
+	res.evaluateAdmission()
+	if res.AdmissionStatus != "blocked" || !strings.Contains(res.AdmissionNote, platform) {
+		t.Fatalf("expected CPU and free-memory rejection: %s", res.AdmissionNote)
+	}
+	s.runtime.runningFn = func(string) (bool, error) { return false, errors.New("private-fixture") }
+	unknown, err := s.Resources(t.Context(), sb.ID)
+	if err != nil || unknown.ActualAvailable || unknown.ProbeStatus != "unknown" || !strings.Contains(unknown.Note, platform) {
+		t.Fatalf("unknown state: %+v, %v", unknown, err)
+	}
+	if usesLima && strings.Contains(res.Note+res.AdmissionNote+unknown.Note+errResourceOwner.Error(), "WSL") {
+		t.Fatal("WSL diagnostics leaked into a Lima VM")
+	}
+}
+
+func TestLimaBrowserOnlySkipsGuestResources(t *testing.T) {
+	s := newV030Service(t)
+	sb := NewSandbox("browser-resources")
+	sb.Mode, sb.Status = ModeWebOnly, StatusRunning
+	if err := s.Store.CreateSandbox(sb); err != nil {
+		t.Fatal(err)
+	}
+	s.runtime = &Runtime{
+		runningFn:      func(string) (bool, error) { t.Fatal("checked guest state"); return false, nil },
+		guestStatsHook: func(*Sandbox) (Stats, error) { t.Fatal("queried guest"); return Stats{}, nil },
+	}
+	if _, err := s.Stats(sb.ID); !errors.Is(err, errFullSandboxRequired) {
+		t.Fatalf("overview: %v", err)
+	}
+	if _, err := s.Resources(t.Context(), sb.ID); !errors.Is(err, errFullSandboxRequired) {
+		t.Fatalf("settings: %v", err)
+	}
+	if usesLima {
+		if _, err := s.SaveResourceAdmission(t.Context(), sb.ID, ResourceAdmission{MinCPUs: 1}); !errors.Is(err, errFullSandboxRequired) {
+			t.Fatalf("saved VM boot conditions for a browser-only sandbox: %v", err)
+		}
 	}
 }
 

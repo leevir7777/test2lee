@@ -385,10 +385,119 @@ test('Mac mode changes require stopped state and recheck selection after confirm
   assert.equal(terminal.disabled,false);
 });
 
-function mountForm(hostOs, status = 'stopped', mounts = []) {
+function resourcesFixture(status = 'stopped') {
+  const {ctx,sb,nodes}=browserOnlyFixture(status);
+  const limits={cpus:3,memory_gib:7,max_cpus:8,max_memory_gib:11,editable:true,pending:false,active_cpus:3,active_memory_gib:7};
+  const body=ctx.el('div',{}), requests=[];
+  sb.web_only=false;
+  ctx.detail.tab='environment';
+  ctx.AbortController=AbortController;
+  ctx.apiHeaders=extra=>({...extra,'X-Lee-Dialog':'required'});
+  ctx.getJSON=async path=>{ requests.push(path); return {resources:{...limits}}; };
+  ctx.fetch=async(path,options)=>{
+    const data=JSON.parse(options.body);
+    assert.equal(options.method,'PUT');
+    assert.equal(options.headers['X-Lee-Dialog'],'required');
+    assert.equal(options.headers['Content-Type'],'application/json');
+    requests.push([path,data]);
+    return {ok:true,json:async()=>({resources:{...limits,...data,pending:true}})};
+  };
+  const start=()=>{
+    const pending=ctx.renderMacVMResources(body);
+    nodes['vm-resources']=body.kids.at(-1);
+    return pending;
+  };
+  const controls=()=>{
+    const box=nodes['vm-resources'];
+    const [c,m,save,retry,note]=box.kids[1].kids;
+    const cpu=c.kids.at(-1),memory=m.kids.at(-1);
+    cpu.focus=memory.focus=()=>{};
+    return {box,cpu,memory,save,retry,note};
+  };
+  return {ctx,sb,body,requests,limits,start,controls};
+}
+
+test('Only a full Mac sandbox reads VM allocation and persists bounded integer values once',async()=>{
+  const {ctx,sb,body,requests,start,controls}=resourcesFixture();
+  const path='/api/sandboxes/existing/vm-resources';
+  ctx.leeOnMac=false;
+  await start();
+  ctx.leeOnMac=true;
+  sb.web_only=true;
+  await start();
+  assert.equal(body.kids.length,0);
+  assert.equal(requests.length,0);
+  sb.web_only=false;
+  await start();
+  const {cpu,memory,save,note}=controls();
+  assert.deepEqual([cpu.value,cpu.max,memory.value,memory.max],['3','8','7','11']);
+  assert.ok(!save.disabled && !save.hidden);
+  for (const [c,m] of [['0','4'],['1.5','4'],['1','0'],['9','4'],['1','12'],['1e0','4']]) {
+    cpu.value=c; memory.value=m;
+    await save.click();
+    assert.match(note.textContent,/整数/);
+  }
+  assert.deepEqual(requests,[path]);
+  cpu.value='1'; memory.value='11';
+  await Promise.all([save.click(),save.click()]);
+  assert.deepEqual(requests,[path,[path,{cpus:1,memory_gib:11}]]);
+  assert.match(note.textContent,/下次启动生效/);
+  assert.equal(ctx.detailActionsPending.size,0);
+});
+
+test('Running Mac virtual machines show actual CPU and memory, then reload the saved targets on stop',async()=>{
+  const {sb,limits,start,controls,requests}=resourcesFixture('running');
+  Object.assign(limits,{pending:true,active_cpus:2,active_memory_gib:5});
+  await start();
+  const {cpu,memory,save,note,box}=controls();
+  assert.deepEqual([cpu.value,memory.value],['2','5']);
+  assert.ok(cpu.disabled && memory.disabled && save.disabled && save.hidden);
+  assert.match(note.textContent,/3 CPU · 7 GiB/);
+  await save.click();
+  assert.equal(requests.length,1);
+  sb.status='stopped';
+  await box.updateStatus();
+  assert.deepEqual([cpu.value,memory.value],['3','7']);
+  assert.ok(!save.disabled && !save.hidden);
+  limits.editable=false;
+  sb.status='starting';
+  await box.updateStatus();
+  sb.status='stopped';
+  await box.updateStatus();
+  assert.ok(save.disabled && cpu.disabled && memory.disabled);
+});
+
+test('VM allocation rejects missing ownership, stale reads and unconfirmed saves',async()=>{
+  const {ctx,sb,start,controls,limits}=resourcesFixture();
+  let reply;
+  ctx.getJSON=()=>new Promise(resolve=>{reply=resolve;});
+  const stale=start();
+  const {cpu,save,retry,box,note}=controls();
+  ctx.getJSON=async()=>({resources:{...limits,active_cpus:0,active_memory_gib:0}});
+  sb.status='running';
+  await box.updateStatus();
+  reply({resources:limits});
+  await stale;
+  assert.ok(save.disabled && !retry.hidden);
+  assert.equal(cpu.value,'');
+  sb.status='stopped';
+  await box.updateStatus();
+  ctx.fetch=async()=>({ok:false,status:409});
+  await save.click();
+  assert.ok(save.disabled && !retry.hidden);
+  assert.match(note.textContent,/未确认保存/);
+  await retry.click();
+  assert.ok(!save.disabled);
+  ctx.state.sandboxes=[];
+  ctx.fetch=()=>assert.fail('detached form must not write');
+  await save.click();
+  assert.equal(ctx.detailActionsPending.size,0);
+});
+
+function mountForm(hostOs, status = 'stopped', mounts = [], assets = false) {
   function createElement(tag) {
     return {
-      tag, children:[], value:'', isConnected:true, disabled:false,
+      tag, children:[], value:'', isConnected:true, disabled:false, style:{},
       append(...nodes) { this.children.push(...nodes); },
       replaceChildren(...nodes) { this.children=nodes; },
       setAttribute(key, value) { this[key]=value; },
@@ -399,7 +508,7 @@ function mountForm(hostOs, status = 'stopped', mounts = []) {
   const endpoint='/api/sandboxes/alpha/mounts';
   const ctx=vm.createContext({
     window:{}, document:{createElement, documentElement:{dataset:{hostOs}}},
-    detail:{sb:{id:'alpha',status}}, renders:0,
+    detail:{sb:{id:'alpha',status},tab:'assets',settings:{}}, renders:0,
     loadingBox:()=>createElement('div'),
     loadFeature:(_, url, draw)=>{ assert.equal(url,endpoint); draw({mounts}); },
     section:(title,...children)=>({title,children}),
@@ -424,9 +533,31 @@ function mountForm(hostOs, status = 'stopped', mounts = []) {
     section('function actionButton(', 'async function startWorkspace('),
     detailScript.slice(start,end)
   ].join('\n'),ctx);
-  ctx.renderMountsSection(body);
   const flatten=node=>node && typeof node==='object'?[node,...node.children.flatMap(flatten)]:[];
   const nodes=()=>flatten(body);
+  if (assets) {
+    const admin=readFileSync(new URL('../../internal/sbx/web/admin.js',import.meta.url),'utf8');
+    const header={}, noop=()=>{};
+    Object.assign(ctx,{
+      D:()=>ctx.detail.sb, detailActionsPending:new Set(), state:{sandboxes:[ctx.detail.sb],busy:new Set()},
+      $:id=>nodes().find(n=>n.id===id) ?? (header[id]??=createElement(id)),
+      ICON:{}, svgIcon:noop, statusBadge:noop, hasFeature:()=>true, bindDesktopLaunch:noop, refreshBrowserCheck:noop,
+      input:(value,placeholder)=>ctx.el('input',{value,placeholder}), field:(_,field)=>field,
+      note:ctx.noteBox, pill:ctx.noteBox, btn:ctx.actionButton, busyBtn:(_,task)=>task,
+      row:(...children)=>ctx.el('row',{},...children), fmtBytes:n=>n+' B',
+      reads:[], copied:[], copyText:value=>ctx.copied.push(value),
+      jget:async path=>{ctx.reads.push(path);return ctx.response?.(path) ?? {files:[]}},
+      transition:status=>{ctx.state.sandboxes=[{...ctx.detail.sb,status}];ctx.syncDetailHeader();}
+    });
+    ctx.$('detail-dialog').open=true;
+    vm.runInContext([
+      detailScript.slice(detailScript.indexOf('function syncDetailHeader('),detailScript.indexOf('async function runDetailAction(')),
+      admin.slice(admin.indexOf('function renderAssets('),admin.indexOf('window.DETAIL_RENDERERS ='))
+    ].join('\n'),ctx);
+    ctx.renderAssets(body);
+  } else {
+    ctx.renderMountsSection(body);
+  }
   const button=label=>nodes().find(n=>n.tag==='button'&&n.textContent===label);
   const click=label=>{
     const target=button(label);
@@ -499,4 +630,88 @@ test('Windows retains manual folder entry and editing while running',async () =>
   assert.deepEqual(requests,[{action:'save',mounts:[
     {host_path:'C:\\Projects\\sample',guest_path:'/workspace/project',read_only:true}
   ]}]);
+});
+
+test('Mac assets updates in place, preserving drafts separately from the live mounts and files',async () => {
+  const saved={host_path:'/Users/lee/data',source_id:'data',guest_path:'/workspace/data',read_only:true};
+  const {ctx,nodes,button,click,requests}=mountForm('darwin','stopped',[saved],true);
+  const field=placeholder=>nodes().find(n=>n.placeholder===placeholder);
+  const picked={host_path:'/Users/lee/next',source_id:'next'};
+  ctx.pick=()=>picked;
+  await click('选择文件夹');
+  field('/workspace/project').value='/workspace/next';
+  await click('添加映射');
+  ctx.pick=()=>({host_path:'/Users/lee/extra',source_id:'extra'});
+  await click('选择文件夹');
+  field('/workspace/project').value='/workspace/extra';
+  ctx.transition('starting');
+  assert.equal(button('保存'),undefined);
+  assert.equal(button('重新连接目录'),undefined);
+  ctx.transition('running');
+  ctx.transition('running');
+  assert.equal(ctx.reads.length,1);
+  assert.equal(nodes().filter(n=>n.className==='line-row').length,1);
+  assert(button('重新连接目录'));
+  assert(!button('选择文件夹')&&!button('删除')&&!button('用 VS Code 打开')&&!button('复制宿主机路径'));
+  field('终端工作目录').value='/workspace/cwd';
+  field('沙箱内文件路径').value='/workspace/source';
+  field('沙箱内目录').value='/workspace/path';
+  ctx.response=()=>({host_path:'/workspace/source'});
+  await click('复制沙箱路径');
+  assert.deepEqual(ctx.copied,['/workspace/source']);
+  ctx.transition('stopped');
+  assert(!button('浏览')&&!button('重新连接目录'));
+  assert.equal(field('/workspace/project').value,'/workspace/extra');
+  assert.equal(field('/Users/lee/work').value,'/Users/lee/extra');
+  assert.equal(nodes().filter(n=>n.className==='line-row').length,2);
+  ctx.transition('running');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(field('终端工作目录').value,'/workspace/cwd');
+  assert.equal(field('沙箱内文件路径').value,'/workspace/source');
+  assert.equal(field('沙箱内目录').value,'/workspace/path');
+  ctx.transition('stopped');
+  await click('添加映射');
+  await click('保存');
+  assert.deepEqual(requests.map(r=>r.action),['pick','pick','save']);
+  assert.deepEqual(requests.at(-1).mounts.map(m=>m.source_id),['data','next','extra']);
+});
+
+test('Mac assets drops delayed selection, directory, and mount replies across a stop and restart',async () => {
+  const {ctx,nodes,button,click,host}=mountForm('darwin','stopped',[],true);
+  let picked, stale, copied;
+  const loads=[];
+  ctx.pick=()=>new Promise(resolve=>{picked=resolve});
+  const picking=click('选择文件夹');
+  ctx.loadFeature=(_,url,draw)=>loads.push(draw);
+  ctx.response=path=>new Promise(resolve=>{
+    if(path.includes('/host-path?')) copied=resolve;
+    else stale=resolve;
+  });
+  ctx.transition('running');
+  const copying=click('复制沙箱路径');
+  ctx.transition('stopped');
+  picked({host_path:'/Users/lee/late',source_id:'late'});
+  await picking;
+  loads[1]({mounts:[]});
+  assert.equal(host.value,'');
+  assert(button('保存'));
+  ctx.response=()=>({files:[{name:'current.txt',bytes:1}]});
+  ctx.transition('running');
+  loads[2]({mounts:[]});
+  loads[0]({mounts:[{host_path:'/old',guest_path:'/old'}]});
+  stale({files:[{name:'stale.txt',bytes:1}]});
+  copied({host_path:'/workspace/old'});
+  await copying;
+  assert.deepEqual(ctx.copied,[]);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(nodes().filter(n=>n.textContent==='current.txt').length,1);
+  assert(!nodes().some(n=>n.textContent?.includes('stale.txt')));
+  assert(!button('保存')&&!button('重新连接目录'));
+  assert.equal(ctx.renders,0);
+});
+
+test('Windows assets retains mount controls alongside the host editor and host path',()=>{
+  const {button}=mountForm('windows','running',[],true);
+  for(const label of ['保存','添加映射','用 VS Code 打开','复制宿主机路径']) assert(button(label),label);
+  assert(!button('复制沙箱路径'));
 });

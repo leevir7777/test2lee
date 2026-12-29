@@ -184,7 +184,8 @@ func TestLimaVendoredParser(t *testing.T) {
 	t.Setenv("LIMA_HOME", home)
 	for _, arch := range []string{"arm64", "amd64"} {
 		t.Run(arch, func(t *testing.T) {
-			config, err := limaTemplate(arch, 23789, "mounts: []")
+			requested := limaResources{CPUs: 3, MemoryGiB: 5}
+			config, err := limaTemplateFor(arch, 23789, "mounts: []", requested)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -200,6 +201,9 @@ func TestLimaVendoredParser(t *testing.T) {
 				}
 				if err := limayaml.Validate(doc, false); err != nil {
 					t.Fatal(err)
+				}
+				if *doc.CPUs != requested.CPUs || *doc.Memory != "5GiB" {
+					t.Fatal("resource settings lost on creation or SSH refresh")
 				}
 				if len(doc.Provision) != 1 || doc.Provision[0].Mode != "boot" || doc.Provision[0].Script == nil || *doc.Provision[0].Script != limaEarlyTracking {
 					t.Fatal("early conntrack hook missing or changed")
@@ -217,6 +221,118 @@ func TestLimaVendoredParser(t *testing.T) {
 				if !deny.Ignore || !deny.GuestIP.IsUnspecified() || *deny.GuestIPMustBeZero || deny.Proto != "any" || deny.GuestPortRange != [2]int{1, 65535} {
 					t.Fatal("fall-through to Lima automatic forwarding")
 				}
+			}
+		})
+	}
+}
+
+func TestLimaColdResourcesPreserveLegacy(t *testing.T) {
+	config, err := limaTemplateFor("arm64", 24241, "mounts: []", limaResources{CPUs: 3, MemoryGiB: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := []byte(strings.Replace(config, "5GiB", "5120MiB", 1))
+	const grant = `mounts: [{"location":"/Users/test/Project","mountPoint":"/mnt/lee/test","writable":false}]`
+	keep, err := changeLimaConfig(old, grant, 24444)
+	if err != nil || !bytes.Contains(keep, []byte("5120MiB")) {
+		t.Fatal("unrequested resize while changing a mount or SSH port", err)
+	}
+	if active, err := limaConfigResources(keep); err != nil || active != (limaResources{CPUs: 3, MemoryGiB: 5}) {
+		t.Fatal("legacy settings not preserved", active, err)
+	}
+	want := limaResources{CPUs: 1, MemoryGiB: 3}
+	next, err := changeLimaConfigFor(keep, grant, 24445, &want)
+	if err != nil || !bytes.Contains(next, []byte("guestPort: 24445")) || !bytes.Contains(next, []byte("/Users/test/Project")) {
+		t.Fatal("cold resize lost SSH or mount policy", err)
+	}
+	if active, err := limaConfigResources(next); err != nil || active != want {
+		t.Fatal("cold resize did not apply", active, err)
+	}
+	for _, invalid := range []string{
+		"vmType: qemu\ncpus: 1\nmemory: 4GiB",
+		"vmType: vz\ncpus: -1\nmemory: 4GiB",
+		"vmType: vz\ncpus: 1.5\nmemory: 4GiB",
+		"vmType: vz\ncpus: 1\nmemory: 1536MiB",
+		"vmType: vz\ncpus: 2\ncpus: 1\nmemory: 4GiB",
+		"vmType: vz\ncpus: 1",
+	} {
+		if _, err := limaConfigResources([]byte(invalid)); err == nil {
+			t.Fatal("accepted invalid allocation", invalid)
+		}
+	}
+	if _, err := changeLimaConfigFor(old, grant, 24445, &limaResources{CPUs: 1}); err == nil {
+		t.Fatal("accepted zero memory")
+	}
+}
+
+func TestLimaColdResourcesCommitRecovery(t *testing.T) {
+	for _, tc := range []string{"success", "first-write", "final-write", "interrupted", "changed"} {
+		t.Run(tc, func(t *testing.T) {
+			// Keep the host path physical for the directory identity checks.
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			sb := NewSandbox("test")
+			original := []byte("vmType: vz\ncpus: 2\nmemory: 4GiB\n")
+			path := filepath.Join(dir, "lima.yaml")
+			if err := os.WriteFile(path, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			next := []byte("vmType: vz\ncpus: 1\nmemory: 3GiB\n")
+			old, _, err := limaLeaseFor(dir, sb)
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved := old
+			writes := 0
+			sentinel := errors.New("simulated lease error")
+			save := func(l limaLease) error {
+				writes++
+				if tc == "first-write" && writes == 1 || tc == "final-write" && writes == 2 {
+					return sentinel
+				}
+				if tc == "changed" && writes == 2 {
+					if err := os.WriteFile(path, []byte("foreign"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					return sentinel
+				}
+				if tc == "interrupted" && writes == 2 {
+					// Simulate process termination after rename and before the
+					// final lease. Keep the staged record on disk.
+					return nil
+				}
+				saved = l
+				return nil
+			}
+			err = commitLimaConfig(dir, sb, old, original, next, save)
+			if errors.Is(err, sentinel) != (tc == "first-write" || tc == "final-write" || tc == "changed") {
+				t.Fatal("unexpected lease result", err)
+			}
+			current, content, err := limaLeaseFor(dir, sb)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc == "changed" {
+				if saved.matches(current) || string(content) != "foreign" {
+					t.Fatal("accepted or replaced unrelated data during rollback")
+				}
+				return
+			}
+			if !saved.matches(current) || (saved.Pending != "") != (tc == "interrupted") {
+				t.Fatal("orphaned VM configuration")
+			}
+			if tc == "success" || tc == "interrupted" {
+				if !bytes.Equal(content, next) || saved.matches(old) != (tc == "interrupted") {
+					t.Fatal("wrong post-commit configuration")
+				}
+			} else if !bytes.Equal(content, original) || saved != old {
+				t.Fatal("failed commit did not restore original data")
+			}
+			current.Created += "-different"
+			if saved.matches(current) {
+				t.Fatal("authorized another guest generation")
 			}
 		})
 	}

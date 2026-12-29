@@ -18,7 +18,7 @@ import (
 // how much left through the sandbox proxy in each direction. The totals grow
 // from the start; the page turns two samples into rates.
 type Stats struct {
-	ResourceScope     string  `json:"resource_scope,omitempty"` // CPU and memory are shared by WSL distributions.
+	ResourceScope     string  `json:"resource_scope,omitempty"` // Scope of Linux CPU and memory counters.
 	ProxySampled      bool    `json:"proxy_sampled"`
 	Running           bool    `json:"running"`
 	CPU               float64 `json:"cpu"` // percent of all cores, 0..100
@@ -31,6 +31,15 @@ type Stats struct {
 	GuestTxBytes      uint64  `json:"guest_tx_bytes"`
 	ProxyDownBytes    uint64  `json:"proxy_down_bytes"`
 	ProxyUpBytes      uint64  `json:"proxy_up_bytes"`
+}
+
+// WSL distributions share a kernel. Each Lima guest has its own kernel.
+// Disk counters always refer to the filesystem containing /workspace.
+func guestResourceScope() string {
+	if usesLima {
+		return "lima_vm"
+	}
+	return "wsl_shared"
 }
 
 // guestStatsScript samples the guest once a second apart for the CPU and
@@ -47,6 +56,9 @@ awk '$1 !~ /^(lo|docker|veth|br-)/ && $1 ~ /:/ {sub(":", "", $1); print "iface_r
 
 // GuestStats reads the resource counters of a running distribution.
 func (r *Runtime) GuestStats(sb *Sandbox) (Stats, error) {
+	if sb.webOnly() {
+		return Stats{}, errFullSandboxRequired
+	}
 	if r.guestStatsHook != nil {
 		return r.guestStatsHook(sb)
 	}
@@ -65,7 +77,7 @@ func (r *Runtime) GuestStats(sb *Sandbox) (Stats, error) {
 }
 
 func parseGuestStats(out string) (Stats, error) {
-	st := Stats{Running: true, ResourceScope: "wsl_shared"}
+	st := Stats{Running: true, ResourceScope: guestResourceScope()}
 	fields := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
 		key, value, ok := strings.Cut(strings.TrimSpace(line), "=")
@@ -182,9 +194,12 @@ func (*connectionRow) UnmarshalJSON(b []byte) error {
 // Stats reads the resource panel of a sandbox. A sandbox that is not running
 // reports zeroes.
 func (s *Service) Stats(id string) (Stats, error) {
-	sb, err := s.get(id)
+	sb, err := s.lookupSandbox(id)
 	if err != nil {
 		return Stats{}, err
+	}
+	if sb.webOnly() {
+		return Stats{}, errFullSandboxRequired
 	}
 	if sb.Status != StatusRunning {
 		return Stats{}, nil

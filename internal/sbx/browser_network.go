@@ -55,7 +55,7 @@ func (s *Service) startBrowserNetworkLocked(ctx context.Context, sb *Sandbox, lo
 		if _, err := s.runtime.limaPlacement(sb); err != nil {
 			return err
 		}
-		live, err := limaList(ctx)
+		live, err := limaTarget(ctx, sb)
 		if err != nil {
 			return err
 		}

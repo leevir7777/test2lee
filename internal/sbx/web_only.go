@@ -109,7 +109,7 @@ func (s *Service) checkBrowserModeSwitch(ctx context.Context, sb *Sandbox) error
 	if state, err := s.runtime.limaState(sb); err != nil || state != RuntimeInstalled {
 		return errors.New("无法确认原虚拟机归属，未切换模式")
 	}
-	live, err := limaList(ctx)
+	live, err := limaTarget(ctx, sb)
 	if err != nil {
 		return fmt.Errorf("未确认虚拟机状态，未切换模式：%w", err)
 	}
@@ -174,12 +174,8 @@ func (s *Service) provisionFirstLima(ctx context.Context, sb *Sandbox, log func(
 	if placement != "" || len(entries) != 0 {
 		return errors.New("存在原运行环境或备份记录，未创建空白虚拟机")
 	}
-	live, err := limaList(ctx)
-	if err != nil {
+	if err := verifyLimaVacant(ctx, sb.DistroName()); err != nil {
 		return err
-	}
-	if _, found := live[sb.DistroName()]; found || live == nil {
-		return errors.New("无法确认虚拟机名称可用，已保留原数据")
 	}
 	ports, err := s.Paths.EnsurePorts(sb.ID)
 	if err != nil {

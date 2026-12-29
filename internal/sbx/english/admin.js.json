@@ -708,6 +708,8 @@
   "导入/导出需要可靠的浏览器状态；导入还要求浏览器已关闭，仅接受 http/https 书签，且会先备份现有书签、合并去重。": "Import and export require a confirmed browser status. Close the browser before importing. Only HTTP and HTTPS bookmarks are accepted. Existing bookmarks are backed up, merged and deduplicated.",
   "导入书签 HTML": "Import bookmarks HTML",
   "沙箱内目录": "Sandbox directory",
+  "沙箱路径": "Sandbox paths",
+  "复制沙箱路径": "Copy sandbox path",
   "沙箱内文件路径": "File path in sandbox",
   "终端工作目录": "Terminal working directory",
   "目录为空或无法读取": "Directory empty or unreadable",

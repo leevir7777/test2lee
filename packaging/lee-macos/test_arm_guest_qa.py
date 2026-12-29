@@ -76,7 +76,7 @@ class ArmGuestQA(unittest.TestCase):
     def test_no_host_access(self):
         cmd = qa.qemu_command("qemu-system-aarch64")
         for key, value in (("-accel", "tcg"), ("-cpu", "max"), ("-nic", "none"),
-                           ("-monitor", "none"), ("-serial", "stdio")):
+                           ("-monitor", "none"), ("-serial", "stdio"), ("-smp", "2"), ("-m", "2048")):
             self.assertEqual(cmd[cmd.index(key) + 1], value)
         line = " ".join(cmd)
         for forbidden in ("hostfwd", "guestfwd", "-netdev", "-virtfs", "-fsdev",
@@ -91,17 +91,60 @@ class ArmGuestQA(unittest.TestCase):
                 self.assertIn("readonly=on", drive)
 
     def test_cloud_init(self):
-        files = qa.seed_files(ELF, UNIT, TOKEN)
+        with tempfile.TemporaryDirectory(prefix="lee-arm-qa-") as tmp:
+            work = Path(tmp).resolve()
+            scripts = qa.fixture(work)
+            with self.assertRaisesRegex(ValueError, "Existing fixture"):
+                qa.fixture(work)
+            self.assertEqual((work / "fixture.json").read_bytes(), scripts)
+        self.assertFalse(work.exists())
+        spec = json.loads(scripts)
+        for text in ("PermitRootLogin no", "PasswordAuthentication no", "AllowUsers workspace",
+                     "BindsTo=lee-sandbox-guestd.service", "PartOf=lee-sandbox-guestd.service",
+                     "ListenAddress 127.0.0.1", "LEE_QA_WORKSPACE_PUB"):
+            self.assertIn(text, spec["login"])
+        self.assertIn("ssh_host_ed25519_key.pub", spec["ready"])
+        self.assertIn('systemctl stop lee-login.service', spec["close"])
+        self.assertIn("nproc", spec["resources"])
+        self.assertIn("MemTotal:", spec["resources"])
+        self.assertIn("CONNECT example.invalid", spec["challenge"])
+        self.assertNotIn(b"PRIVATE KEY", scripts)
+        self.assertNotIn(b"ssh-ed25519 AAAA", scripts)
+        files = qa.seed_files(ELF, UNIT, TOKEN, scripts)
         script = files["user-data"].decode()
-        for name in ("guestd", "unit", "check.py"):
+        for name in ("guestd", "unit", "check.py", "fixture.json"):
             self.assertIn(qa.digest(files[name]) + "  " + name, script)
         self.assertLess(script.index("sha256sum"), script.index("install -D"))
         self.assertIn("ro,nodev,nosuid,noexec", script)
         compile(files["check.py"], "check.py", "exec")
         if os.name == "posix":
             subprocess.run(["/bin/bash", "-n"], input=files["user-data"], check=True)
+            for name, content in spec.items():
+                if name != "port":
+                    subprocess.run(["/bin/bash", "-n"], input=content.encode(), check=True)
         with self.assertRaises(ValueError):
-            qa.seed_files(ELF, UNIT, "'bad")
+            qa.seed_files(ELF, UNIT, "'bad", scripts)
+
+    def test_private_fixture_directory_and_login_checks(self):
+        with tempfile.TemporaryDirectory(prefix="other-") as tmp, mock.patch("subprocess.run") as go:
+            with self.assertRaises(ValueError):
+                qa.fixture(Path(tmp).resolve())
+            go.assert_not_called()
+        for text in ("workspace@127.0.0.1", "StrictHostKeyChecking=yes", "IdentityAgent=none",
+                     "PreferredAuthentications=publickey", "IdentitiesOnly=yes",
+                     "UserKnownHostsFile=", '"/dev/null"', 'dir="/run"',
+                     'script(spec["ready"])', 'script(spec["challenge"])',
+                     'script(spec["close"])', 'not Path(tmp).exists()'):
+            self.assertIn(text, qa.GUEST)
+        self.assertNotIn("StrictHostKeyChecking=no", qa.GUEST)
+        self.assertEqual(qa.GUEST.count("verify_login(key, known, host)"), 3)
+        self.assertEqual(qa.GUEST.count("disconnected(client)"), 3)
+        self.assertIn("client.wait(timeout=25)", qa.GUEST)
+        self.assertIn("workspace:/workspace", qa.GUEST)
+        self.assertIn("stdin=subprocess.PIPE", qa.GUEST)
+        self.assertLess(qa.STAGES.index("login"), qa.STAGES.index("stopped"))
+        self.assertLess(qa.STAGES.index("restarted"), qa.STAGES.index("reauthenticated"))
+        self.assertLess(qa.STAGES.index("reauthenticated"), qa.STAGES.index("closed"))
 
     def test_serial_requires_all_stages_in_order(self):
         prefix = ("LEEARM_" + TOKEN + "_").encode()

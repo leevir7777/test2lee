@@ -2,4 +2,5 @@
 
 package sbx
 
-func vzSupported() bool { return false }
+func vzSupported() bool               { return false }
+func nativeLimaLimits() limaResources { return limaResources{} }

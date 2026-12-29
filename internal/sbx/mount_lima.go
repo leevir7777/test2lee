@@ -40,8 +40,12 @@ func (r *Runtime) checkLimaMountEdit(ctx context.Context, sb *Sandbox) error {
 		if _, err := os.Lstat(r.limaLeasePath(sb)); !os.IsNotExist(err) {
 			return errors.New("虚拟机目录丢失或归属不明，未修改 Mac 共享目录")
 		}
+		if err := verifyLimaVacant(ctx, sb.DistroName()); err != nil {
+			return err
+		}
+		return limaMountEditAllowed(sb, state, map[string]bool{})
 	}
-	live, err := limaList(ctx)
+	live, err := limaTarget(ctx, sb)
 	if err != nil {
 		return fmt.Errorf("未确认虚拟机运行状态，映射未更改：%w", err)
 	}

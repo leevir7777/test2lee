@@ -44,6 +44,52 @@ func TestLimaConfigurationAndShares(t *testing.T) {
 		t.Fatal("invalid host port")
 	}
 }
+func limaInventory(data []byte, home string) (map[string]bool, error) {
+	states, err := parseLimaObservations(data, home)
+	if err != nil {
+		return nil, err
+	}
+	return states.checked("")
+}
+
+func TestLimaInventoryIsolatesDamagedPeer(t *testing.T) {
+	home := t.TempDir()
+	const a, b = "lee-sandbox-sbx-0123456789abcdef", "lee-sandbox-sbx-0123456789abcdee"
+	record := func(name, status string) string {
+		return fmt.Sprintf(`{"name":%q,"dir":%q,"vmType":"vz","status":%q}`, name, filepath.Join(home, name), status)
+	}
+	good := record(b, "Running")
+	for _, bad := range []string{record(a, "Broken"), record(a, "Unknown"), strings.Replace(record(a, "Stopped"), "vz", "qemu", 1),
+		record(a, "Running") + "\n" + record(a, "Stopped"), fmt.Sprintf(`{"name":%q,"dir":%q,"vmType":"vz","status":"Stopped"}`, a, home)} {
+		states, err := parseLimaObservations([]byte(bad+"\n"+good), home)
+		if err != nil || states[a].err == nil || states[b].err != nil || !states[b].running {
+			t.Fatal("damaged peer must remain unknown without hiding healthy VM", states, err)
+		}
+		if _, err := states.checked(""); err == nil {
+			t.Fatal("incomplete inventory accepted for whole-workbench exit")
+		}
+	}
+	for _, raw := range []string{"", record(a, "Stopped"), good + "\n" + record(a, "Running"), record(b, "Broken")} {
+		states, err := parseLimaObservations([]byte(raw), home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = states.checked(b); err == nil {
+			t.Fatal("mismatched target observation accepted")
+		}
+	}
+	states, err := parseLimaObservations([]byte(record(b, "Stopped")), home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if valid, e := states.checked(b); e != nil || len(valid) != 1 || valid[b] {
+		t.Fatal("stopped VM unavailable", valid, e)
+	}
+	if _, e := parseLimaObservations([]byte(good+"\n{"), home); e == nil {
+		t.Fatal("truncated inventory treated as complete")
+	}
+}
+
 func TestLimaInventoryAndPorts(t *testing.T) {
 	name := "lee-sandbox-sbx-0123456789abcdef"
 	home := t.TempDir()

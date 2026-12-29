@@ -1911,23 +1911,31 @@
 
   function renderAssets(body) {
     const id = D().id;
-    renderMountsSection(body);
-    if (D().status !== 'running') {
-      body.append(section('沙箱文件', note('启动沙箱后即可浏览文件。')));
-      return;
+    const mac = !!globalThis.leeOnMac;
+    const updateMounts = renderMountsSection(body);
+    const panel = mac ? el('div', {id:'detail-assets'}) : body;
+    if (mac) {
+      panel.style.display = 'contents';
+      body.append(panel);
     }
     const dirIn = input('/workspace', '沙箱内目录');
     const fileIn = input('/workspace', '沙箱内文件路径');
     const cwdIn = hasFeature(D(),'terminal') ? input('/workspace', '终端工作目录') : null;
     const view = el('div', {});
-    let request = 0;
-    const listDir = (dir) => {
+    let request = 0, status, lastDir = '/workspace';
+    const active = () => !mac || (panel.isConnected && D()?.id === id && !D().web_only && D().status === 'running' && status === 'running');
+    const listDir = (dir, refresh = false) => {
+      if (!active()) return;
       const current = ++request;
+      const previous = [dirIn.value, fileIn.value, cwdIn?.value];
       jget(`/api/sandboxes/${encodeURIComponent(id)}/files?dir=${encodeURIComponent(dir || '/workspace')}`).then((d) => {
-        if (current !== request) return;
-        dirIn.value = dir;
-        if (cwdIn) cwdIn.value = dir;
-        fileIn.value = dir;
+        if (!active() || current !== request) return;
+        lastDir = dir;
+        if (!refresh) {
+          if (dirIn.value === previous[0]) dirIn.value = dir;
+          if (fileIn.value === previous[1]) fileIn.value = dir;
+          if (cwdIn && cwdIn.value === previous[2]) cwdIn.value = dir;
+        }
         const files = d.files || [];
         const rows = el('div', { class: 'rows ad-scroll' });
         if (dir !== '/workspace') rows.append(btn('上一级', () => listDir(dir.replace(/\/+$/, '').replace(/\/[^/]+$/, '') || '/workspace')));
@@ -1940,25 +1948,48 @@
             isDir ? btn('进入', () => listDir(p)) : btn('查看', () => readFile(p, dir))));
         }
         view.replaceChildren(rows);
-      }).catch((e) => { if (current === request) view.replaceChildren(note('读取目录失败：' + e.message, 'warn')); });
+      }).catch((e) => { if (active() && current === request) view.replaceChildren(note('读取目录失败：' + e.message, 'warn')); });
     };
     const readFile = (path, dir) => {
+      if (!active()) return;
       const current = ++request;
       fileIn.value = path;
       const back = btn('返回目录', () => listDir(dir));
       jget(`/api/sandboxes/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`).then((d) => {
-        if (current !== request) return;
+        if (!active() || current !== request) return;
         view.replaceChildren(back, el('div', { class: 'ad-card-head' }, el('strong', { text: path }), el('span', { class: 'muted small', text: '只读（≤512KiB，拒绝会话 jsonl 与凭据文件）' })), el('pre', { class: 'ad-pre', text: d.content || '' }));
-      }).catch((e) => { if (current === request) view.replaceChildren(back, note('读取文件失败：' + e.message, 'warn')); });
+      }).catch((e) => { if (active() && current === request) view.replaceChildren(back, note('读取文件失败：' + e.message, 'warn')); });
     };
-    body.append(section(cwdIn ? '隔离终端与编辑器' : '编辑器',
-      el('div', { class: 'ad-form-grid' }, cwdIn && field('终端工作目录', cwdIn), field('在 VS Code 打开（沙箱路径）', fileIn)),
+    const copyPath = ev => {
+      if (!active()) return;
+      const current = request, path = fileIn.value;
+      return busyBtn(ev.currentTarget, jget(`/api/sandboxes/${encodeURIComponent(id)}/host-path?path=${encodeURIComponent(path)}`).then(d => {
+        if (active() && current === request && fileIn.value === path) return copyText(d.host_path || '');
+      }));
+    };
+    const tools = section(mac ? '沙箱路径' : cwdIn ? '隔离终端与编辑器' : '编辑器',
+      el('div', { class: 'ad-form-grid' }, cwdIn && field('终端工作目录', cwdIn), field(mac ? '沙箱内文件路径' : '在 VS Code 打开（沙箱路径）', fileIn)),
       el('div', { class: 'detail-actions' },
-        cwdIn && btn('打开隔离终端', (ev) => busyBtn(ev.currentTarget, jpost(`/api/sandboxes/${encodeURIComponent(id)}/terminal`, { cwd: cwdIn.value.trim() }).then((d) => toast(d.message || '已打开')).catch((e) => toast(e.message, true))), { primary: true }),
-        btn('用 VS Code 打开', (ev) => busyBtn(ev.currentTarget, jpost(`/api/sandboxes/${encodeURIComponent(id)}/editor`, { path: fileIn.value }).then(() => toast('已请求 VS Code 打开。首次访问时，请在编辑器中核对 wsl.localhost 的访问提示。')).catch((e) => toast(e.message, true)))),
-        btn('复制宿主机路径', (ev) => busyBtn(ev.currentTarget, jget(`/api/sandboxes/${encodeURIComponent(id)}/host-path?path=${encodeURIComponent(fileIn.value)}`).then((d) => copyText(d.host_path || '')))))),
-      section('沙箱文件', el('div', { class: 'form-row' }, field('目录', dirIn), btn('浏览', () => listDir(dirIn.value.trim() || '/workspace'))), view));
-    listDir('/workspace');
+        cwdIn && btn('打开隔离终端', (ev) => active() && busyBtn(ev.currentTarget, jpost(`/api/sandboxes/${encodeURIComponent(id)}/terminal`, { cwd: cwdIn.value.trim() }).then((d) => toast(d.message || '已打开')).catch((e) => toast(e.message, true))), { primary: true }),
+        mac ? null : btn('用 VS Code 打开', (ev) => busyBtn(ev.currentTarget, jpost(`/api/sandboxes/${encodeURIComponent(id)}/editor`, { path: fileIn.value }).then(() => toast('已请求 VS Code 打开。首次访问时，请在编辑器中核对 wsl.localhost 的访问提示。')).catch((e) => toast(e.message, true)))),
+        btn(mac ? '复制沙箱路径' : '复制宿主机路径', copyPath)));
+    const files = section('沙箱文件', el('div', { class: 'form-row' }, field('目录', dirIn), btn('浏览', () => listDir(dirIn.value.trim() || '/workspace'))), view);
+    function update(next) {
+      if (status === next) return;
+      status = next;
+      request++;
+      updateMounts?.(status);
+      view.replaceChildren();
+      if (mac) panel.replaceChildren();
+      if (status !== 'running') {
+        panel.append(section('沙箱文件', note('启动沙箱后即可浏览文件。')));
+        return;
+      }
+      panel.append(tools, files);
+      listDir(lastDir, true);
+    }
+    if (mac) panel.updateStatus = update;
+    update(D().status);
   }
 
   window.DETAIL_RENDERERS = {

@@ -800,9 +800,11 @@ func (s *Service) CreateFromTemplate(ctx context.Context, templateID, name, egre
 	return sb, nil
 }
 
-// SandboxResources reports configured vs actual CPU/RAM/disk inside the guest.
+// SandboxResources reports measured capacity and startup minimums. Configured
+// is a legacy field. Never fill a missing measurement with a VM allocation.
 type SandboxResources struct {
 	SandboxID       string            `json:"sandbox_id"`
+	ResourceScope   string            `json:"resource_scope"`
 	Admission       ResourceAdmission `json:"admission"`
 	AdmissionStatus string            `json:"admission_status"`
 	AdmissionNote   string            `json:"admission_note"`
@@ -871,28 +873,40 @@ func (res *SandboxResources) acceptProbe(out string) bool {
 	return true
 }
 
-// Resources measures the live distribution on every refresh. The database
-// status can lag WSL after a restart. This read does not change the lifecycle
-// state or apply the stored Lima configuration to a Windows sandbox.
+func resourceRuntimeName() string {
+	if usesLima {
+		return "Lima 虚拟机"
+	}
+	return "WSL"
+}
+
+// Resources measures the live guest on every refresh. A stopped guest can
+// report host disk space, but not the Linux counters or workspace capacity.
 func (s *Service) Resources(ctx context.Context, id string) (SandboxResources, error) {
 	sb, err := s.Store.GetSandbox(id)
 	if err != nil {
 		return SandboxResources{}, err
+	}
+	if sb.webOnly() {
+		return SandboxResources{}, errFullSandboxRequired
 	}
 	a, _, err := s.Store.resourceAdmission(sb.ID)
 	if err != nil {
 		return SandboxResources{}, err
 	}
 	res := SandboxResources{
-		SandboxID: sb.ID, Configured: "{}", Admission: a,
+		SandboxID: sb.ID, ResourceScope: guestResourceScope(), Configured: "{}", Admission: a,
 		ConfiguredNote: "WSL2 各发行版共享 CPU 和内存。磁盘数据来自 /workspace 所在文件系统。Lee 未设置单个沙箱的资源配额。",
+	}
+	if usesLima {
+		res.ConfiguredNote = "CPU 和内存为当前虚拟机内 Linux 的实测值。磁盘数据来自 /workspace 所在文件系统，可能与虚拟磁盘配置容量不同。"
 	}
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	running, err := s.runtime.ObserveContext(ctx, sb)
 	switch {
 	case err != nil:
-		res.ProbeStatus, res.Note = "unknown", "无法确认 WSL 运行状态，请检查访问权限后刷新。"
+		res.ProbeStatus, res.Note = "unknown", "无法确认 "+resourceRuntimeName()+" 运行状态，请检查访问权限后刷新。"
 	case !running:
 		res.HostVolume, res.HostDiskFreeMB = s.runtime.resourceHostDisk(sb)
 		res.ProbeStatus, res.Note = "stopped", "沙箱已停止，启动后可查看资源。"
@@ -903,7 +917,7 @@ func (s *Service) Resources(ctx context.Context, id string) (SandboxResources, e
 	return res, nil
 }
 
-var errResourceOwner = errors.New("无法核实 WSL 安装目录和注册身份，未采用资源数据，请核对安装位置后刷新。")
+var errResourceOwner = errors.New("无法核实 " + resourceRuntimeName() + " 安装目录和注册身份，未采用资源数据，请核对安装位置后刷新。")
 
 // Only injected, in-memory runtimes without a registry or a store have
 // nothing to pin. Real guest commands always require a registered owner.
@@ -915,6 +929,9 @@ func (r *Runtime) hasResourceOwner() bool {
 // directory on both sides of the one guest command, without issuing extra
 // WSL commands during panel refreshes. Never adopt a replacement by name.
 func (r *Runtime) resourceScript(ctx context.Context, sb *Sandbox, script string) (string, wslPlacement, error) {
+	if sb.webOnly() {
+		return "", wslPlacement{}, errFullSandboxRequired
+	}
 	if !r.hasResourceOwner() {
 		out, err := r.ScriptContext(ctx, sb, script)
 		return out, wslPlacement{}, err

@@ -197,6 +197,9 @@ func (s *Service) inspectWorkbench(ctx context.Context, boxes []*Sandbox) ([]wor
 		err = nil
 	}
 	if err != nil {
+		if usesLima && s.runtime.limaService != nil {
+			return nil, fmt.Errorf("无法核实虚拟机清单：%w", err)
+		}
 		return nil, fmt.Errorf("无法读取 WSL 注册信息：%w", err)
 	}
 	running := s.runtime.runningSnapshotContext(ctx)
@@ -234,6 +237,9 @@ func (s *Service) inspectWorkbench(ctx context.Context, boxes []*Sandbox) ([]wor
 				return nil, err
 			}
 			if held {
+				if usesLima && s.runtime.limaService != nil {
+					return nil, fmt.Errorf("%s 的虚拟机仍在运行，但无法确认登记信息", name)
+				}
 				return nil, fmt.Errorf("%s 的 WSL 保活进程仍在运行，但无法确认注册信息", name)
 			}
 			if box.webOnly() {
@@ -248,6 +254,9 @@ func (s *Service) inspectWorkbench(ctx context.Context, boxes []*Sandbox) ([]wor
 			}
 			if up {
 				if !registered {
+					if usesLima && s.runtime.limaService != nil {
+						return nil, fmt.Errorf("%s 的虚拟机仍在运行，但无法确认登记信息", name)
+					}
 					return nil, fmt.Errorf("%s 的 WSL 正在运行，但无法确认注册信息", name)
 				}
 				if _, err = s.runtime.registeredPlacement(box); err != nil {

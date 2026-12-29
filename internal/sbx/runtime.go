@@ -197,6 +197,7 @@ func (r *Runtime) runningSnapshotContext(ctx context.Context) func(string) (bool
 	}
 	var queried bool
 	var names []string
+	var limaStates limaObservations
 	var err error
 	return func(name string) (bool, error) {
 		if err := ctx.Err(); err != nil {
@@ -219,13 +220,7 @@ func (r *Runtime) runningSnapshotContext(ctx context.Context) func(string) (bool
 		}
 		if !queried {
 			if usesLima && r.limaService != nil {
-				var live map[string]bool
-				live, err = limaList(ctx)
-				for name, up := range live {
-					if up {
-						names = append(names, name)
-					}
-				}
+				limaStates, err = queryLima(ctx, "")
 			} else {
 				names, err = wsl2.RunningContext(ctx)
 			}
@@ -233,6 +228,17 @@ func (r *Runtime) runningSnapshotContext(ctx context.Context) func(string) (bool
 		}
 		if err != nil {
 			return false, err
+		}
+		if limaStates != nil {
+			state, found := limaStates[name]
+			if !found {
+				// A single missing result can also mean a concurrent
+				// removal or a skipped, damaged directory.
+				if vacant, e := wsl2.LimaInstanceVacant(name); e != nil || !vacant {
+					return false, errors.New("虚拟机目录与运行清单不一致")
+				}
+			}
+			return state.running, state.err
 		}
 		for _, n := range names {
 			if wsl2.SameWSLDistroName(n, name) {

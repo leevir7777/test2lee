@@ -177,7 +177,11 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 	if err != nil || strings.Count(mounts, "\"location\"") != 2 || strings.Count(mounts, "\"writable\":true") != 1 {
 		t.Fatal("incorrect shared directory permissions", err)
 	}
-	spec, err := limaTemplate(runtime.GOARCH, ports.SSH, mounts)
+	initial, explicit, err := desiredLimaResources(sb)
+	if err != nil || explicit {
+		t.Fatal("default allocation was unexpectedly explicit", err)
+	}
+	spec, err := limaTemplateFor(runtime.GOARCH, ports.SSH, mounts, initial)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,6 +202,41 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 		t.Fatal("unexpected Lima inventory", e)
 	}
 	t.Log("Packaged limactl validated the VZ template, private inventory and directory permissions")
+	t.Run("IsolateDamagedRegistration", func(t *testing.T) {
+		// Only fixture directories in this test's private Lima home. A
+		// directory without lima.yaml is a real Broken registration.
+		healthy, broken := NewSandbox("healthy"), NewSandbox("damaged")
+		for _, box := range []*Sandbox{healthy, broken} {
+			dir, err := limaDir(box)
+			if err != nil || !strings.HasPrefix(dir, home+string(os.PathSeparator)) {
+				t.Fatal("not an isolated inventory fixture", err)
+			}
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(dir)
+			if box == healthy {
+				if err := os.WriteFile(filepath.Join(dir, "lima.yaml"), []byte(spec), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if _, err := limaList(ctx); err == nil {
+			t.Fatal("accepted an incomplete inventory during exit")
+		}
+		if _, err := limaTarget(ctx, broken); err == nil {
+			t.Fatal("damaged VM treated as stopped")
+		}
+		if live, err := limaTarget(ctx, healthy); err != nil || len(live) != 1 || live[healthy.DistroName()] {
+			t.Fatal("damaged registration blocked the healthy VM", err)
+		}
+		if err := verifyLimaVacant(ctx, healthy.DistroName()); err == nil {
+			t.Fatal("existing guest reported vacant")
+		}
+		if err := verifyLimaVacant(ctx, sb.DistroName()); err != nil {
+			t.Fatal("unrelated guest cannot be created", err)
+		}
+	})
 	t.Run("LiveBoot", func(t *testing.T) {
 		if os.Getenv("LEE_TEST_VZ") == "0" {
 			t.Skip("VZVirtualMachine.isSupported is false on this runner")
@@ -254,6 +293,15 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 				t.Error(err)
 			}
 		}()
+		if current, err := r.installedLimaResources(sb); err != nil || current != initial {
+			t.Fatal("initial VZ allocation mismatch", current, err)
+		}
+		// Redistribute resources between cold boots without introducing
+		// a second VM. This runner has room for the default 2/4 allocation.
+		resized := limaResources{CPUs: initial.CPUs, MemoryGiB: initial.MemoryGiB - 1}
+		if resized.MemoryGiB < 2 {
+			t.Fatal("insufficient memory for the two-boot resize check")
+		}
 		// startLima intentionally leaves the database status untouched. This
 		// simulates a workbench crash before StatusRunning was persisted.
 		saved, err := s.Store.Setting(mountsKey + sb.ID)
@@ -261,6 +309,10 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 			t.Fatal("missing mapping record")
 		}
 		for i := 1; i <= 2; i++ {
+			expected := initial
+			if i == 2 {
+				expected = resized
+			}
 			t.Logf("Starting VZ instance for boot %d", i)
 			bootCtx, cancelBoot := context.WithTimeout(ctx, 7*time.Minute)
 			defer cancelBoot()
@@ -280,6 +332,21 @@ func TestMacLimaInstalledRuntime(t *testing.T) {
 			}
 			if cached, err := s.Store.GetSandbox(sb.ID); err != nil || cached.Status != StatusStopped {
 				t.Fatal("test requires a stale stopped database row")
+			}
+			if current, err := r.installedLimaResources(sb); err != nil || current != expected {
+				t.Fatal("installed VZ resource request mismatch", current, err)
+			}
+			// The guest kernel reserves part of the assigned RAM. Check its
+			// report independently of the exact, byte-based host allocation.
+			res, err := s.Resources(bootCtx, sb.ID)
+			assignedMB := int64(expected.MemoryGiB) * 1024
+			if err != nil || !res.ActualAvailable || res.ResourceScope != "lima_vm" || res.DiskTotalMB <= 0 || res.CPUs != expected.CPUs ||
+				res.MemoryMB > assignedMB || res.MemoryMB < assignedMB*3/4 {
+				t.Fatalf("guest allocation mismatch: scope=%q, CPUs=%d, RAM=%d MiB, disk=%d MiB, expected %d/%d, err=%v", res.ResourceScope, res.CPUs, res.MemoryMB, res.DiskTotalMB, expected.CPUs, assignedMB, err)
+			}
+			t.Logf("VZ boot %d: %d CPUs, %d GiB assigned, Ubuntu reports %d MiB and %d MiB workspace", i, res.CPUs, expected.MemoryGiB, res.MemoryMB, res.DiskTotalMB)
+			if _, err := s.saveLimaResources(bootCtx, sb.ID, resized); err == nil {
+				t.Fatal("live resize accepted from a stale stopped row")
 			}
 			if _, err := s.SetDirMounts(sb.ID, nil); err == nil {
 				t.Fatal("accepted revocation while VZ was still sharing directories")
@@ -426,6 +493,22 @@ case "$rc" in 7|28|52|56) ;; *) exit 1 ;; esac`, limaGateway, target.Addr().(*ne
 				}
 				if err := os.Rename(original, ro); err != nil {
 					t.Fatal(err)
+				}
+				view, err := s.saveLimaResources(ctx, sb.ID, resized)
+				if err != nil || !view.Editable || !view.Pending || view.limaResources != resized ||
+					view.ActiveCPUs != initial.CPUs || view.ActiveMemoryGiB != initial.MemoryGiB {
+					t.Fatal("stopped allocation change was not staged", view, err)
+				}
+				current, err := s.Store.GetSandbox(sb.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sb = current
+				if err := r.refreshLimaMounts(sb, true); err == nil {
+					t.Fatal("in-place resource change should require a cold boot")
+				}
+				if current, err := r.installedLimaResources(sb); err != nil || current != initial {
+					t.Fatal("changing a setting rewrote the active VM before cold boot", current, err)
 				}
 			}
 			t.Logf("boot %d, guestd, SSH, HTTP proxy and VirtioFS read/write permissions verified", i)

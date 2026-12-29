@@ -2,6 +2,7 @@ package sbx
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -241,6 +242,9 @@ func (s *Service) createSandboxRecordFrom(ctx context.Context, sb *Sandbox, sour
 	if sourceID != "" {
 		var sourceMode string
 		if err := tx.QueryRowContext(ctx, "SELECT mode FROM sandboxes WHERE id=?", sourceID).Scan(&sourceMode); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrNotFound
+			}
 			return err
 		}
 		if (sourceMode == ModeWebOnly) != sb.webOnly() {
