@@ -65,6 +65,20 @@ func (s *Service) reviewDesktopSample(ctx context.Context, sb *Sandbox, st ExitS
 	stats := *st.ClientRoute
 	stats.WindowState = window
 	st.ClientRoute = &stats
+	if limaARMGuest && (st.OK || stats.Verified || st.LaunchSample != nil) {
+		s.desktopMu.Lock()
+		current := s.desktops[sb.ID].relaySampleCurrent(st.ClientPID, st.ClientStartedMS)
+		s.desktopMu.Unlock()
+		if !current {
+			st.ClientRoute, st.LaunchSample, st.MatchedConnections, st.OK = nil, nil, 0, false
+			if !st.Degraded {
+				st.Status = rc7StatusNotVerified
+			}
+			st.ErrorClass = ErrClassProxyUnverified
+			st.Error = s.restartMessage("无法确认桌面版的代理连接，请重新打开 Claude Desktop。", "Desktop proxy connection unverified. Reopen Claude Desktop.")
+			return st, true
+		}
+	}
 	if stats.RouteEpoch != "" {
 		ports, err := s.Paths.LookupPorts(sb.ID)
 		route, ok := s.desktopRouteKey(ctx, sb, ports)

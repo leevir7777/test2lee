@@ -33,6 +33,15 @@ type VerifyCheck struct {
 	ErrorClass string `json:"error_class,omitempty"`
 }
 
+// Lima usernet forwards the pinned guest gateway to the host's loopback.
+// Keep the listener check on the Mac and the TCP probe inside the VM.
+func verifyGuestProxyHost(hosts []string, host string, armLima bool) bool {
+	if armLima {
+		return host == limaGateway && slices.Contains(hosts, "127.0.0.1")
+	}
+	return slices.Contains(hosts, host)
+}
+
 // reachability parses the guest probe output strictly. The old code used
 // strings.Contains(out, "reachable"), which also matched "unreachable" and
 // reported a broken link as healthy. Anything other than exactly one known
@@ -139,6 +148,7 @@ func (s *Service) Verify(id string) (VerifyReport, error) {
 
 	// 只接受当前 systemd 主进程和这次启动产生的心跳。
 	cfg, cfgErr := s.runtime.readGuestConfig(sb)
+	hostMatches := verifyGuestProxyHost(hosts, cfg.ProxyHost, usesArmLima)
 	switch {
 	case errors.Is(cfgErr, errGuestConfigMismatch):
 		add("guest-agent", false, "来宾配置中的沙箱标识或代理凭据与当前沙箱不一致，请重新启动沙箱")
@@ -146,7 +156,7 @@ func (s *Service) Verify(id string) (VerifyReport, error) {
 		addStatus("guest-agent", false, ProbeUnknown, "无法确认当前沙箱的来宾配置")
 	case cfg.ProxyPort != ports.VMSocks:
 		add("guest-agent", false, "来宾配置与当前沙箱的代理端口不一致")
-	case !slices.Contains(hosts, cfg.ProxyHost):
+	case !hostMatches:
 		add("guest-agent", false, "来宾配置中的代理地址不属于当前宿主的来宾监听地址")
 	default:
 		st, stateErr := s.runtime.liveGuestState(sb, cfg)
@@ -168,7 +178,7 @@ func (s *Service) Verify(id string) (VerifyReport, error) {
 	}
 
 	// 4) guest 真的能连到宿主代理口（不是只听配置说）
-	if cfgErr == nil && cfg.ProxyPort == ports.VMSocks && slices.Contains(hosts, cfg.ProxyHost) && binding == ProbeOK {
+	if cfgErr == nil && cfg.ProxyPort == ports.VMSocks && hostMatches && binding == ProbeOK {
 		addr := net.JoinHostPort(cfg.ProxyHost, strconv.Itoa(cfg.ProxyPort))
 		script := fmt.Sprintf("timeout 3 bash -c 'exec 3<>/dev/tcp/%s/%s' >/dev/null 2>&1 && echo reachable || { rc=$?; if [ \"$rc\" = \"124\" ]; then echo timeout; else echo unreachable; fi; }\n", cfg.ProxyHost, strconv.Itoa(cfg.ProxyPort))
 		out, err := s.runtime.Script(sb, script)

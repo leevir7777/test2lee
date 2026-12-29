@@ -22,7 +22,7 @@ func macDesktopRoot(local string) string {
 	return filepath.Join(local, "desktop-assets", "mac-"+macDesktopVersion)
 }
 
-func macDesktopStatus(stage string) DesktopStatus {
+func macDesktopStatus(parent context.Context, stage string) DesktopStatus {
 	local := filepath.Dir(stage)
 	if stage == "" {
 		p, e := DefaultPaths()
@@ -31,8 +31,17 @@ func macDesktopStatus(stage string) DesktopStatus {
 		}
 		local = p.Local
 	}
-	st := auditMacDesktop(context.Background(), macDesktopRoot(local))
-	switch macDesktopIsolation() {
+	st := auditMacDesktop(parent, macDesktopRoot(local))
+	if limaARMGuest && macAuditMessage(st.Issue, false) != "" {
+		return st
+	}
+	isolation := desktopIsolationCache.check(time.Now, func() macIsolationResult {
+		return probeMacDesktopIsolationContext(parent)
+	})
+	if limaARMGuest && parent.Err() != nil {
+		return interruptedMacAudit(st, parent.Err())
+	}
+	switch isolation {
 	case macIsolationOK:
 	case macIsolationDenied:
 		st.Ready, st.Issue, st.Error = false, "isolation_unavailable", macDesktopIsolationMessage
@@ -42,10 +51,33 @@ func macDesktopStatus(stage string) DesktopStatus {
 	return st
 }
 
-func auditMacDesktop(parent context.Context, root string) DesktopStatus {
+func interruptedMacAudit(st DesktopStatus, err error) DesktopStatus {
+	issue := "audit_failed"
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		issue = "audit_timeout"
+	case errors.Is(err, context.Canceled):
+		issue = "audit_cancelled"
+	}
+	return DesktopStatus{StageRoot: st.StageRoot, Installed: st.Installed, Issue: issue}
+}
+
+func auditMacDesktop(parent context.Context, root string) (st DesktopStatus) {
 	ctx, cancel := context.WithTimeout(parent, 60*time.Second)
 	defer cancel()
-	st := DesktopStatus{StageRoot: root, Issue: "not_installed"}
+	st = DesktopStatus{StageRoot: root, Issue: "not_installed"}
+	if limaARMGuest {
+		// Never classify a killed codesign or plutil as a publisher,
+		// version or signature mismatch. Drop any partial success too.
+		defer func() {
+			if err := ctx.Err(); err != nil {
+				st = interruptedMacAudit(st, err)
+			}
+		}()
+		if ctx.Err() != nil {
+			return st
+		}
+	}
 	app := filepath.Join(root, "Claude.app")
 	exe := filepath.Join(app, "Contents", "MacOS", "Claude")
 	if _, e := os.Lstat(app); os.IsNotExist(e) {
@@ -68,11 +100,17 @@ func auditMacDesktop(parent context.Context, root string) DesktopStatus {
 	// The publisher requirement applies only to the outer app. Nested code
 	// has separate identifiers and is verified recursively by the first pass.
 	st.Issue = "signature_invalid"
-	if exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "--deep", "--strict", app).Run() != nil {
+	if err := exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "--deep", "--strict", app).Run(); err != nil {
+		if macAuditToolUnavailable(err) {
+			return interruptedMacAudit(st, err)
+		}
 		return st
 	}
 	st.Issue = "publisher_mismatch"
-	if exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "-R="+macDesktopRequirement, app).Run() != nil {
+	if err := exec.CommandContext(ctx, "/usr/bin/codesign", "--verify", "-R="+macDesktopRequirement, app).Run(); err != nil {
+		if macAuditToolUnavailable(err) {
+			return interruptedMacAudit(st, err)
+		}
 		return st
 	}
 	st.SignatureValid = true
@@ -81,12 +119,20 @@ func auditMacDesktop(parent context.Context, root string) DesktopStatus {
 	plist := filepath.Join(app, "Contents", "Info.plist")
 	for k, expected := range map[string]string{"CFBundleShortVersionString": macDesktopVersion, "CFBundleExecutable": "Claude"} {
 		out, e := exec.CommandContext(ctx, "/usr/bin/plutil", "-extract", k, "raw", "-o", "-", plist).Output()
+		if limaARMGuest && e != nil {
+			return interruptedMacAudit(st, e)
+		}
 		if e != nil || strings.TrimSpace(string(out)) != expected {
 			return st
 		}
 	}
 	st.Version, st.Ready, st.Issue, st.Exe = macDesktopVersion, true, "", exe
 	return st
+}
+
+func macAuditToolUnavailable(err error) bool {
+	var exit *exec.ExitError
+	return limaARMGuest && (!errors.As(err, &exit) || !exit.Exited())
 }
 
 func verifyMacDesktopArchive(ctx context.Context, path string) error {
@@ -188,6 +234,8 @@ func (s *Server) installMacDesktop(ctx context.Context, id string, log func(stri
 	if st := auditMacDesktop(ctx, root); st.packageReady() {
 		log("已核验 Claude Desktop " + macDesktopVersion + "，直接复用")
 		return map[string]any{"desktop": st.publicDesktopStatus()}, nil
+	} else if limaARMGuest && macAuditMessage(st.Issue, false) != "" {
+		return nil, errors.New(macAuditMessage(st.Issue, s.dialogEnglish()))
 	} else if st.Installed {
 		return nil, errDesktopInventoryChanged
 	}
@@ -216,6 +264,9 @@ func (s *Server) installMacDesktop(ctx context.Context, id string, log func(stri
 	}
 	st, e := importMacDesktop(ctx, source, root)
 	if e != nil {
+		if limaARMGuest && macAuditMessage(st.Issue, false) != "" {
+			return nil, errors.New(macAuditMessage(st.Issue, s.dialogEnglish()))
+		}
 		return nil, e
 	}
 	log("Claude Desktop " + macDesktopVersion + " 已就绪")

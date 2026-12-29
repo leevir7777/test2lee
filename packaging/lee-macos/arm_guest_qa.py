@@ -29,9 +29,12 @@ TUNNEL = "runtime-assets/sing-box-linux-arm64"
 TUNNEL_SHA = "0bd9f22cd677d7fe70324944b3dfaf967971607ac3f713d1b754248d8b0d702d"
 LOGIN_CHECKS = ("proxy-challenge", "service-listening", "host-key", "login-policy")
 STAGES = ("cloud-init", "verified", "veth", "heartbeat", "firewall", "reconciled", "dns",
-          "resources", "mount-access", "tunnel-ready", "workspace-tcp", "proxy-refused", "key-ready",
-          *LOGIN_CHECKS, "login", "disconnected", "stopped", "tunnel-restored",
-          "restarted", *LOGIN_CHECKS, "reauthenticated", "closed", "complete")
+          "resources", "mount-access", "tunnel-ready", "workspace-tcp", "dns-online",
+          "proxy-refused", "key-ready", *LOGIN_CHECKS, "login", "disconnected", "dns-offline",
+          "stopped", "tunnel-restored", "dns-restored", "restarted", *LOGIN_CHECKS,
+          "reauthenticated", "closed", "rebooting", "second-boot", "boot-guard",
+          "old-listener", "old-blocked", "new-config", "new-heartbeat", "new-tunnel",
+          "new-dns", *LOGIN_CHECKS, "new-login", "final-stop", "complete")
 
 
 def require(ok, reason):
@@ -100,7 +103,11 @@ def fixture(work):
     raw = path.read_bytes()
     spec = json.loads(raw)
     require(set(spec) == {"port", "login", "close", "ready", "hostname", "bootstrap", "check_image",
-                          "resources", "mount_access", "challenge", "tunnel", "verify_tunnel"} and spec["port"] == 23452
+                          "resources", "mount_access", "challenge", "tunnel", "verify_tunnel",
+                          "workspace_uid", "boot_guard"} and spec["port"] == 23452
+            and spec["workspace_uid"] == 501 and "uid=501\n" in spec["bootstrap"]
+            and "systemctl enable --quiet lee-boot-filter.service" in spec["boot_guard"]
+            and "policy drop" in spec["boot_guard"]
             and "lee-tun.service" in spec["tunnel"]
             and spec["login"].count("'LEE_QA_WORKSPACE_PUB'") == 1
             and "ListenAddress 127.0.0.1\n" in spec["login"]
@@ -125,7 +132,8 @@ state = Path("/var/lib/lee-sandbox/guest-runtime/state.json")
 service = "lee-sandbox-guestd.service"
 login = "lee-login.service"
 tunnel = "lee-tun.service"
-spec = json.loads(Path("/run/leeqa/fixture.json").read_bytes())
+spec = json.loads(Path(__file__).with_name("fixture.json").read_bytes())
+uid = spec["workspace_uid"]
 
 def check(ok):
     if not ok:
@@ -167,8 +175,8 @@ def read_frame(c, n):
     return bytes(data)
 
 def tunnel_request(c):
-    # Synthetic peer only. Accept the test credentials and one literal
-    # TEST-NET destination. No resolver, socket dial or forwarding here.
+    # Synthetic peer only. The resolver and TEST-NET destination are both
+    # local protocol fixtures. Never dial a socket or forward anything.
     methods = read_frame(c, read_frame(c, 1)[0])
     check(b"\x02" in methods)
     c.sendall(b"\x05\x02")
@@ -177,7 +185,22 @@ def tunnel_request(c):
     password = credentials["vm_password"].encode()
     expect_bytes(c, bytes([1, len(user)]) + user + bytes([len(password)]) + password)
     c.sendall(b"\x01\x00")
-    expect_bytes(c, b"\x05\x01\x00\x01" + socket.inet_aton("203.0.113.52") + b"\x01\xbb")
+    dest = read_frame(c, 10)
+    check(dest[:4] == b"\x05\x01\x00\x01")
+    if dest[4:] == socket.inet_aton(peer) + (5300).to_bytes(2, "big"):
+        c.sendall(b"\x05\x00\x00\x01" + bytes(6))
+        query = read_frame(c, int.from_bytes(read_frame(c, 2), "big"))
+        check(len(query) > 12 and query[2] & 0xf8 == 0 and query[4:10] == b"\x00\x01" + bytes(4))
+        label = query[13:13+query[12]]
+        check(re.fullmatch(rb"(tcp|udp|lib)-(initial|offline|restart|reboot)", label))
+        question = bytes([len(label)]) + label + b"\x03lee\x04test\x00\x00\x01\x00\x01"
+        check(query[12:12+len(question)] == question)
+        answer = (query[:2] + bytes.fromhex("81800001000100000000") + question
+                  + bytes.fromhex("c00c00010001000000000004") + socket.inet_aton("203.0.113.52"))
+        (base / ("dns-" + label.decode("ascii"))).write_bytes(query[:2])
+        c.sendall(len(answer).to_bytes(2, "big") + answer)
+        return
+    check(dest[4:] == socket.inet_aton("203.0.113.52") + b"\x01\xbb")
     if (base / "refuse").exists():
         (base / "refused").touch()
         c.sendall(b"\x05\x05\x00\x01" + bytes(6))
@@ -209,6 +232,9 @@ def serve():
             c, _ = s.accept()
             with c:
                 c.settimeout(5)
+                if (base / "boot-block").exists():
+                    (base / "leaked").touch()
+                    continue
                 if s is endpoints[other]:
                     if (base / "guard").exists():
                         (base / "leaked").touch()
@@ -284,6 +310,7 @@ def check_reconciliation(initial):
     assert_drop()
 
 def dns_failure(s):
+    (base / "socks").unlink(missing_ok=True)
     query = bytes.fromhex("ab1201000001000000000000") + b"\x03tcg\x07invalid\x00\x00\x01\x00\x01"
     host, port = s["dns_listen"].rsplit(":", 1)
     check(host.startswith("127."))
@@ -294,6 +321,66 @@ def dns_failure(s):
         reply = c.recv(512)
     check(reply[:2] == query[:2] and reply[2] & 128 and reply[3] & 15 == 2
           and reply[4:] == query[4:] and (base / "socks").exists())
+
+def resolve_workspace(phase):
+    # Distinct names make a cached/system response impossible to mistake for
+    # the raw TCP/UDP probes. The peer observes only authenticated DNS traffic.
+    online = phase != "offline"
+    records = [base / ("dns-" + kind + "-" + phase) for kind in ("tcp", "udp", "lib")]
+    check(not any(p.exists() for p in records) and not (base / "proxied").exists())
+    pair = secrets.token_bytes(2)
+    ids = [pair, bytes([pair[0] ^ 1, pair[1]])]
+    result = run("runuser", "-u", "workspace", "--", "/usr/bin/env", "-i",
+                 sys.executable, "-I", "-S", "-c", r"""
+import os, socket, sys
+def require(value):
+    if not value:
+        raise RuntimeError()
+phase = sys.argv[1]
+require(os.getuid() == int(sys.argv[2]))
+online = phase != "offline"
+local = ("127.0.0.1", 53)
+for transport, hexid in zip(("tcp", "udp"), sys.argv[3:]):
+    label = (transport + "-" + phase).encode("ascii")
+    question = bytes([len(label)]) + label + b"\x03lee\x04test\x00\x00\x01\x00\x01"
+    query = bytes.fromhex(hexid + "01000001000000000000") + question
+    if transport == "tcp":
+        with socket.create_connection(local, timeout=10) as c, c.makefile("rb") as f:
+            c.sendall(len(query).to_bytes(2, "big") + query)
+            size = int.from_bytes(f.read(2), "big")
+            require(12 < size <= 512)
+            reply = f.read(size)
+            require(len(reply) == size)
+    else:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as c:
+            c.settimeout(10)
+            c.connect(local)
+            c.send(query)
+            reply = c.recv(513)
+    if online:
+        require(reply == query[:2] + bytes.fromhex("81800001000100000000") + question
+                + bytes.fromhex("c00c00010001000000000004") + socket.inet_aton("203.0.113.52"))
+    else:
+        require(reply == query[:2] + b"\x81\x82" + query[4:])
+try:
+    dest = socket.getaddrinfo("lib-" + phase + ".lee.test.", 443, socket.AF_INET, socket.SOCK_STREAM)[0][4]
+except socket.gaierror as e:
+    require(not online and e.errno == socket.EAI_AGAIN)
+    print("blocked")
+else:
+    require(online and dest == ("203.0.113.52", 443))
+    with socket.create_connection(dest, timeout=12) as c, c.makefile("rb") as f:
+        c.sendall(b"lee-check")
+        require(f.read(6) == b"lee-ok")
+    print("ok")
+""", phase, str(uid), *(ident.hex() for ident in ids))
+    check(result == ("ok" if online else "blocked"))
+    check((base / "proxied").exists() == online and not (base / "leaked").exists())
+    if online:
+        check([p.read_bytes() for p in records[:2]] == ids and len(records[2].read_bytes()) == 2)
+        (base / "proxied").unlink()
+    else:
+        check(not any(p.exists() for p in records))
 
 def prepare_workspace():
     # The guest has no physical or virtual uplink. Stop Ubuntu's own SSH
@@ -306,7 +393,7 @@ def prepare_workspace():
     run("useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin", "leeops")
     script(spec["hostname"])
     script(spec["bootstrap"])
-    check(run("id", "-u", "workspace") == "21001")
+    check(run("id", "-u", "workspace") == str(uid))
     fields = script(spec["resources"]).split()
     check(len(fields) == 10 and fields[:4] == ["LEE_RESOURCES", "cpu", "2", "mem_kib"]
           and fields[6] == "disk_kib" and 1536*1024 <= int(fields[4]) <= 2048*1024
@@ -319,7 +406,7 @@ def check_mount_access():
         source, target = root / "source", root / "mount"
         source.mkdir(mode=0o700)
         target.mkdir(mode=0o700)
-        os.chown(source, 21001, -1)
+        os.chown(source, uid, -1)
         root.chmod(0o711)
         def verify(mode, ok):
             result = subprocess.run([sys.executable, "-I", "-S", "-B", "-", "check",
@@ -351,8 +438,8 @@ def workspace_probe(allow):
     # socket as the unprivileged workspace account, even on negative tests.
     result = run("runuser", "-u", "workspace", "--", "/usr/bin/env", "-i",
                  sys.executable, "-I", "-S", "-c", """
-import os, socket
-if os.getuid() != 21001:
+import os, socket, sys
+if os.getuid() != int(sys.argv[1]):
     raise RuntimeError()
 try:
     with socket.create_connection(("203.0.113.52", 443), timeout=12) as c:
@@ -361,7 +448,7 @@ try:
 except OSError:
     reply = b""
 print("success" if reply == b"lee-ok" else "unexpected" if reply else "blocked")
-""")
+""", str(uid))
     check(result == ("success" if allow else "blocked"))
     check((base / "proxied").exists() == allow and not (base / "leaked").exists())
     if allow:
@@ -377,7 +464,7 @@ def start_tunnel():
           == "/run/systemd/system/lee-tun.service")
     wait_for(lambda: Path("/sys/class/net/lee-tun0").is_dir())
     script(spec["verify_tunnel"])
-    check("dev qa0" in run("ip", "-4", "route", "get", peer, "uid", "21001"))
+    check("dev qa0" in run("ip", "-4", "route", "get", peer, "uid", str(uid)))
 
 def verify_tunnel():
     check(not run("ip", "route", "show", "default"))
@@ -393,6 +480,8 @@ def verify_tunnel():
     stage("tunnel-ready")
     workspace_probe(True)
     stage("workspace-tcp")
+    resolve_workspace("initial")
+    stage("dns-online")
     (base / "refuse").touch()
     workspace_probe(False)
     check((base / "refused").exists())
@@ -470,11 +559,15 @@ def stop_and_check(client, action):
                 control.sendall(b"ok")
                 expect_bytes(other, b"ok")
 
-def lifecycle(proc, initial, secret_dir):
+def login_material(secret_dir):
     key, known = secret_dir / "login", secret_dir / "known"
     run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "qa", "-f", str(key))
     host = pin(Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text())
     known.write_text("[127.0.0.1]:%d %s\n" % (spec["port"], host))
+    return key, known, host
+
+def lifecycle(proc, initial, secret_dir):
+    key, known, host = login_material(secret_dir)
     stage("key-ready")
     client = verify_login(key, known, host)
     stage("login")
@@ -489,6 +582,8 @@ def lifecycle(proc, initial, secret_dir):
     assert_drop()
     heartbeat()
     stage("disconnected")
+    resolve_workspace("offline")
+    stage("dns-offline")
     stop_and_check(client, lambda: run("systemctl", "stop", service))
     check(run("systemctl", "show", "-p", "ActiveState", "--value", service) == "inactive")
     wait_for(lambda: run("systemctl", "show", "-p", "ActiveState", "--value", tunnel) == "inactive")
@@ -508,6 +603,8 @@ def lifecycle(proc, initial, secret_dir):
     start_tunnel()
     workspace_probe(True)
     stage("tunnel-restored")
+    resolve_workspace("restart")
+    stage("dns-restored")
     assert_closed()
     assert_drop()
     check(proc.poll() is None)
@@ -519,15 +616,109 @@ def lifecycle(proc, initial, secret_dir):
     assert_drop()
     Path("/etc/ssh/lee-keys/workspace").unlink()
 
-def main():
-    check(os.uname().machine == "aarch64")
-    check(os.geteuid() == 0 and set(os.listdir("/sys/class/net")) == {"lo"})
-    base.mkdir(mode=0o700, parents=True)
+def new_config(user):
+    check(not config.exists())
     config.write_text(json.dumps(dict(schema_version=1, sandbox_id="arm-qa",
         workspace_user="workspace", heartbeat_interval_ms=2000, proxy_host=peer, dedicated_network=True,
-        proxy_port=proxy, vm_username="fixture", vm_password=secrets.token_hex(16), tun_interface="lee-tun0",
+        proxy_port=proxy, vm_username=user, vm_password=secrets.token_hex(16), tun_interface="lee-tun0",
         dns_resolvers=[peer+":5300"])))
     config.chmod(0o600)
+
+def verify_second_boot():
+    old = Path("/var/lib/lee-sandbox/qa-boot-id").read_text().strip()
+    current = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    check(old != current and all(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", v)
+                                 for v in (old, current)))
+    check(run("id", "-u", "workspace") == str(uid))
+    check(run("runuser", "-u", "workspace", "--", "cat", "/workspace/qa-marker") == old)
+    stage("second-boot")
+    run("systemctl", "is-enabled", "--quiet", "lee-boot-filter.service")
+    run("systemctl", "is-active", "--quiet", "lee-boot-filter.service")
+    rules = run("nft", "-nn", "list", "chain", "inet", "lee_sandbox", "output")
+    check("policy drop" in rules and "host-proxy-only" not in rules and peer not in rules)
+    check(run("systemctl", "show", "-p", "ActiveState", "--value", service) == "inactive")
+    check(not config.exists() and not Path("/run/systemd/system/lee-tun.service").exists())
+    check(not Path("/sys/class/net/lee-tun0").exists() and not Path("/run/lee-tun/config.json").exists())
+    assert_closed()
+    stage("boot-guard")
+
+def assert_old_endpoint_blocked(proc):
+    check("dev qa0" in run("ip", "-4", "route", "get", peer, "uid", str(uid)))
+    check(run("ip", "netns", "exec", "peer", "ss", "-H", "-lnt", "sport = :%d" % proxy))
+    stage("old-listener")
+    # Count only this UID and endpoint before the production drop hook. No
+    # test rule supplies a verdict, changes the route or opens an exception.
+    run("nft", "add", "table", "inet", "qa_observe")
+    try:
+        run("nft", "add", "chain", "inet", "qa_observe", "out",
+            "{ type filter hook output priority -5; }")
+        run("nft", "add", "rule", "inet", "qa_observe", "out", "meta", "skuid", str(uid),
+            "ip", "daddr", peer, "tcp", "dport", str(proxy), "tcp", "flags", "&", "syn", "==", "syn", "counter")
+        def attempts():
+            chain = run("nft", "-nn", "list", "chain", "inet", "qa_observe", "out")
+            return int(re.search(r"counter packets (\d+) bytes", chain)[1])
+        check(attempts() == 0)
+        result = run("runuser", "-u", "workspace", "--", "/usr/bin/env", "-i",
+                     sys.executable, "-I", "-S", "-c", """
+import os, socket, sys
+if os.getuid() != int(sys.argv[1]):
+    raise RuntimeError()
+try:
+    with socket.create_connection((sys.argv[2], int(sys.argv[3])), timeout=3):
+        raise RuntimeError()
+except TimeoutError:
+    print("blocked")
+""", str(uid), peer, str(proxy))
+        check(result == "blocked" and attempts() > 0 and proc.poll() is None)
+        check(not (base / "leaked").exists())
+    finally:
+        run("nft", "delete", "table", "inet", "qa_observe")
+    (base / "boot-block").unlink()
+    stage("old-blocked")
+
+def restore(proc):
+    assert_old_endpoint_blocked(proc)
+    script(spec["hostname"])
+    script(spec["bootstrap"])
+    new_config("fixture-reboot")
+    (base / "guard").touch()
+    (base / "tunnel").touch()
+    script(spec["tunnel"])
+    stage("new-config")
+    run("systemctl", "start", service)
+    heartbeat()
+    assert_closed()
+    assert_drop()
+    stage("new-heartbeat")
+    start_tunnel()
+    workspace_probe(True)
+    stage("new-tunnel")
+    resolve_workspace("reboot")
+    stage("new-dns")
+    with tempfile.TemporaryDirectory(dir="/run", prefix="lee-keys-") as tmp:
+        key, known, host = login_material(Path(tmp))
+        client = verify_login(key, known, host)
+        stage("new-login")
+        stop_and_check(client, lambda: run("systemctl", "stop", service))
+    check(not Path(tmp).exists())
+    Path("/etc/ssh/lee-keys/workspace").unlink()
+    assert_closed()
+    assert_drop()
+    check(proc.poll() is None and not Path("/sys/class/net/lee-tun0").exists())
+    check(run("systemctl", "show", "-p", "ActiveState", "--value", service) == "inactive")
+    check(run("systemctl", "show", "-p", "ActiveState", "--value", tunnel) == "inactive")
+    stage("final-stop")
+
+def main(reboot):
+    check(os.uname().machine == "aarch64")
+    check(os.geteuid() == 0 and set(os.listdir("/sys/class/net")) == {"lo"})
+    if reboot:
+        verify_second_boot()
+    base.mkdir(mode=0o700, parents=True)
+    if reboot:
+        (base / "boot-block").touch()
+    else:
+        new_config("fixture")
     run("ip", "netns", "add", "peer")
     run("ip", "link", "add", "qa0", "type", "veth", "peer", "name", "qa1")
     run("ip", "link", "set", "qa1", "netns", "peer")
@@ -539,6 +730,9 @@ def main():
     proc = subprocess.Popen(["ip", "netns", "exec", "peer", sys.executable, "-I", "-S", __file__, "peer"])
     try:
         wait_for((base / "ready").exists)
+        if reboot:
+            restore(proc)
+            return
         with socket.create_connection((peer, other), timeout=5) as c:
             expect_bytes(c, b"ok")
         stage("veth")
@@ -562,15 +756,20 @@ def main():
         with tempfile.TemporaryDirectory(dir="/run", prefix="lee-keys-") as tmp:
             lifecycle(proc, initial, Path(tmp))
         check(not Path(tmp).exists())
+        script(spec["boot_guard"])
+        run("runuser", "-u", "workspace", "--", "sh", "-c",
+            "cat /proc/sys/kernel/random/boot_id > /workspace/qa-marker")
+        Path("/var/lib/lee-sandbox/qa-boot-id").write_bytes(Path("/proc/sys/kernel/random/boot_id").read_bytes())
         stage("closed")
     finally:
         proc.terminate()
         proc.wait(timeout=10)
 
-if len(sys.argv) > 1:
+if sys.argv[1:] == ["peer"]:
     serve()
 else:
-    main()
+    check(sys.argv[1:] in ([], ["restore"]))
+    main(bool(sys.argv[1:]))
 '''
 
 
@@ -579,13 +778,22 @@ def seed_files(agent, unit, tunnel, token, scripts):
     files = {"guestd": agent, "unit": unit, "sing-box": tunnel,
              "check.py": GUEST.encode(), "fixture.json": scripts}
     hashes = "\n".join(f"{digest(data)}  {name}" for name, data in files.items())
-    script = """#!/bin/bash
+    # This once-per-instance cloud-init script is never re-executed on boot
+    # two. A root-only one-shot verifier remounts and rechecks the same CD.
+    # Never keep the login console open across getty's hangup at reboot.
+    # Only the test harness uses this port, with no host input or network.
+    common = """#!/bin/bash
 set -eu
 umask 077
-exec >/dev/ttyAMA0 2>/dev/null
+report=/dev/virtio-ports/org.lee.qa
+for i in {1..100}; do
+  if [[ -c "$report" ]]; then break; fi
+  sleep 0.2
+done
+[[ -c "$report" ]]
+exec >"$report" 2>/dev/null
 export LEE_QA='LEEARM_@TOKEN@_'
 trap 'printf "%sfailed!\\n" "$LEE_QA"' ERR
-printf '%scloud-init!\\n' "$LEE_QA"
 mkdir -p /run/leeqa
 dev=$(blkid -L CIDATA || blkid -L cidata)
 mount -t iso9660 -o ro,nodev,nosuid,noexec "$dev" /run/leeqa
@@ -593,12 +801,36 @@ cd /run/leeqa
 sha256sum --check --status - <<'CHECK'
 @HASHES@
 CHECK
+"""
+    script = common.replace("mkdir -p /run/leeqa", "printf '%scloud-init!\\n' \"$LEE_QA\"\nmkdir -p /run/leeqa") + """
 install -D -m 0755 guestd /usr/local/libexec/lee-sandbox/guestd
 install -m 0700 sing-box /usr/local/libexec/lee-sandbox/sing-box
 install -m 0644 unit /etc/systemd/system/lee-sandbox-guestd.service
 printf '%sverified!\\n' "$LEE_QA"
 /usr/bin/python3 -I -S /run/leeqa/check.py
+cat > /var/lib/lee-sandbox/qa-restore.sh <<'LEE_RESTORE'
+""" + common + """
+cmp guestd /usr/local/libexec/lee-sandbox/guestd
+cmp sing-box /usr/local/libexec/lee-sandbox/sing-box
+cmp unit /etc/systemd/system/lee-sandbox-guestd.service
+/usr/bin/python3 -I -S /run/leeqa/check.py restore
 printf '%scomplete!\\n' "$LEE_QA"
+LEE_RESTORE
+cat > /etc/systemd/system/lee-qa-restore.service <<'LEE_UNIT'
+[Unit]
+Description=Verify isolated guest on second boot
+After=network-pre.target lee-sandbox-guestd.service serial-getty@ttyAMA0.service
+[Service]
+Type=simple
+ExecStart=/bin/bash /var/lib/lee-sandbox/qa-restore.sh
+[Install]
+WantedBy=multi-user.target
+LEE_UNIT
+systemctl daemon-reload
+systemctl enable --quiet lee-qa-restore.service
+sync
+printf '%srebooting!\\n' "$LEE_QA"
+systemctl reboot --no-block
 """
     files["user-data"] = script.replace("@TOKEN@", token).replace("@HASHES@", hashes).encode()
     files["meta-data"] = b"instance-id: lee-arm-qa\nlocal-hostname: lee-arm-qa\n"
@@ -655,8 +887,10 @@ def qemu_command(binary):
     # All mutable files are fixed, relative names under a newly-created directory.
     return [str(binary), "-machine", "virt", "-accel", "tcg", "-cpu", "max",
             "-m", "2048", "-smp", "2", "-nodefaults", "-no-user-config",
-            "-display", "none", "-serial", "stdio", "-monitor", "none",
-            "-nic", "none", "-no-reboot", "-device", "virtio-rng-pci",
+            "-display", "none", "-serial", "null", "-monitor", "none",
+            "-chardev", "stdio,id=report,signal=off", "-device", "virtio-serial-pci",
+            "-device", "virtserialport,chardev=report,name=org.lee.qa",
+            "-nic", "none", "-device", "virtio-rng-pci",
             "-drive", "if=pflash,format=raw,unit=0,readonly=on,file=code.fd",
             "-drive", "if=pflash,format=raw,unit=1,file=vars.fd",
             "-drive", "if=none,id=os,format=qcow2,file=guest.qcow2",
@@ -718,7 +952,7 @@ def boot(work, binary, token, timeout):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
-    parser.add_argument("--timeout", type=int, default=900)
+    parser.add_argument("--timeout", type=int, default=1200)
     args = parser.parse_args()
     require(platform.system() == "Darwin" and platform.machine() in ("arm64", "x86_64") and os.getuid() != 0,
             "Requires a non-root macOS runner")

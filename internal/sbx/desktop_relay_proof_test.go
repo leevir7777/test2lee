@@ -51,6 +51,19 @@ func TestDesktopTunnelBoundariesArmStartAndIdle(t *testing.T) {
 	}
 }
 
+func TestDesktopTunnelBoundariesArmCachedRelay(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	session := &DesktopSession{State: DesktopStateRunning, PID: 12, StartedMS: 200, relay: &desktopTunnel{ctx: ctx}}
+	if !session.relaySampleCurrent(12, 200) || session.relaySampleCurrent(13, 200) || session.relaySampleCurrent(12, 201) {
+		t.Fatal("relay must belong to the sampled process")
+	}
+	cancel()
+	if session.relaySampleCurrent(12, 200) {
+		t.Fatal("cancelled relay retained proof while its app stayed alive")
+	}
+}
+
 func TestDesktopTunnelBoundariesArmOwner(t *testing.T) {
 	const profile = "/tmp/test/Owned"
 	const ep = "http://127.0.0.1:27272"

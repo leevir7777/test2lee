@@ -254,6 +254,9 @@ func TestLimaVendoredParser(t *testing.T) {
 				if err := limayaml.Validate(doc, false); err != nil {
 					t.Fatal(err)
 				}
+				if arch == "arm64" && (doc.SSH.OverVsock == nil || *doc.SSH.OverVsock) {
+					t.Fatal("management SSH must generate the TCP replies required by the ARM boot filter")
+				}
 				if *doc.CPUs != requested.CPUs || *doc.Memory != "5GiB" {
 					t.Fatal("resource settings lost on creation or SSH refresh")
 				}
@@ -275,6 +278,43 @@ func TestLimaVendoredParser(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLimaArmManagementTransport(t *testing.T) {
+	t.Setenv("LIMA_HOME", t.TempDir())
+	config, err := limaTemplateFor("arm64", 24121, "mounts: []", limaResources{CPUs: 2, MemoryGiB: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, old := range []string{"", "  overVsock: true\n"} {
+		legacy := []byte(strings.Replace(config, "  overVsock: false\n", old, 1))
+		live, err := updateLimaConfiguration(legacy, "mounts: []", 24121, nil, false)
+		if err != nil || bytes.Contains(live, []byte("overVsock: false")) {
+			t.Fatalf("changed a live or non-ARM session: %v", err)
+		}
+		next, err := updateLimaConfiguration(legacy, "mounts: []", 24121, nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc, err := limayaml.Load(t.Context(), next, filepath.Join(t.TempDir(), "lima.yaml"))
+		if err != nil || doc.SSH.OverVsock == nil || *doc.SSH.OverVsock || *doc.SSH.LoadDotSSHPubKeys || *doc.SSH.ForwardAgent {
+			t.Fatalf("unexpected control transport or key policy: %v", err)
+		}
+		twice, err := updateLimaConfiguration(next, "mounts: []", 24121, nil, true)
+		if err != nil || !bytes.Equal(twice, next) {
+			t.Fatalf("transport migration is not idempotent: %v", err)
+		}
+	}
+	for _, bad := range []string{
+		strings.Replace(config, "forwardAgent: false", "forwardAgent: true", 1),
+		strings.Replace(config, "loadDotSSHPubKeys: false", "loadDotSSHPubKeys: true", 1),
+		strings.Replace(config, "overVsock: false", "overVsock: broken", 1),
+		strings.Replace(config, "arch: aarch64", "arch: x86_64", 1),
+	} {
+		if _, err := updateLimaConfiguration([]byte(bad), "mounts: []", 24121, nil, true); err == nil {
+			t.Fatal("migrated incompatible or unverified SSH settings")
+		}
 	}
 }
 

@@ -7,14 +7,16 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/leevir7777/Lee-sandbox/internal/wsl2"
 )
 
-// Only the transaction that creates a new web-only record issues this
-// single-use entitlement. Neither an absent disk nor an old feature list
-// proves that it is safe to create an empty guest.
+const usesArmLima = usesLima && runtime.GOARCH == "arm64"
+
+// Only a new browser-only row or a fresh Apple Silicon full sandbox gets
+// this single-use entitlement. A missing disk alone is never sufficient.
 const firstLimaPrefix = "sandbox.first-lima."
 
 // Several lifecycle operations resolve a name before they take the
@@ -162,6 +164,60 @@ func (s *Service) provisionFirstLima(ctx context.Context, sb *Sandbox, log func(
 	if !usesLima || sb == nil || sb.Mode != ModeSandbox {
 		return ErrInvalid
 	}
+	var ports Ports
+	create := func() error {
+		if err := verifyLimaVacant(ctx, sb.DistroName()); err != nil {
+			return err
+		}
+		var err error
+		ports, err = s.Paths.EnsurePorts(sb.ID)
+		if err != nil {
+			return err
+		}
+		return s.runtime.Create(ctx, sb, ports, writer(log))
+	}
+	provision := s.createVacantLima
+	if usesArmLima {
+		provision = s.createInitialLima
+	}
+	if err := provision(sb, create); err != nil {
+		return err
+	}
+	return s.touchSandboxLeases(sb.ID, "", ports, LeaseActive)
+}
+
+// The marker survives a failed create. Never consume it until the new
+// instance's identity is verified against the lease. On interruption
+// ensureRuntimeForStart can finish this step for an installed, owned VM.
+func (s *Service) createInitialLima(sb *Sandbox, create func() error) error {
+	if sb == nil || sb.Mode != ModeSandbox {
+		return ErrInvalid
+	}
+	if _, err := limaDir(sb); err != nil {
+		return err
+	}
+	pending, err := s.firstLimaPending(sb)
+	if err != nil {
+		return err
+	}
+	if !pending {
+		return errors.New("没有首次创建记录，未创建空白虚拟机")
+	}
+	current, err := s.Store.GetSandbox(sb.ID)
+	if err != nil {
+		return err
+	}
+	if current.CreatedAt != sb.CreatedAt || current.Mode != sb.Mode {
+		return ErrLineRevisionConflict
+	}
+	dir := s.Paths.BackupsDir(sb.ID)
+	if info, e := os.Lstat(dir); !os.IsNotExist(e) && (e != nil || !info.IsDir()) {
+		return errors.New("无法确认原备份目录，未创建空白虚拟机")
+	}
+	return s.createVacantLima(sb, create)
+}
+
+func (s *Service) createVacantLima(sb *Sandbox, create func() error) error {
 	placement, err := s.Store.Setting(wslPlacementPrefix + sb.ID)
 	if err != nil {
 		return err
@@ -174,21 +230,11 @@ func (s *Service) provisionFirstLima(ctx context.Context, sb *Sandbox, log func(
 	if placement != "" || len(entries) != 0 {
 		return errors.New("存在原运行环境或备份记录，未创建空白虚拟机")
 	}
-	if err := verifyLimaVacant(ctx, sb.DistroName()); err != nil {
-		return err
-	}
-	ports, err := s.Paths.EnsurePorts(sb.ID)
-	if err != nil {
-		return err
-	}
-	if err := s.runtime.Create(ctx, sb, ports, writer(log)); err != nil {
+	if err := create(); err != nil {
 		return err
 	}
 	if _, err := s.runtime.limaPlacement(sb); err != nil {
 		return err
 	}
-	if err := s.Store.DeleteSetting(firstLimaPrefix + sb.ID); err != nil {
-		return err
-	}
-	return s.touchSandboxLeases(sb.ID, "", ports, LeaseActive)
+	return s.Store.DeleteSetting(firstLimaPrefix + sb.ID)
 }

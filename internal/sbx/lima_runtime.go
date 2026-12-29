@@ -218,13 +218,17 @@ func limaTemplateFor(arch string, ssh int, mounts string, resources limaResource
 	if ssh < 1024 || ssh > 65535 || !strings.HasPrefix(mounts, "mounts: ") || strings.ContainsAny(strings.TrimSuffix(mounts, "\n"), "\n\r") {
 		return "", ErrInvalid
 	}
-	var machine, hash string
+	var machine, hash, managementTransport string
 	switch arch {
 	case "amd64":
 		machine = "x86_64"
 		hash = "ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2"
 	case "arm64":
 		machine = "aarch64"
+		// VZ otherwise negotiates AF_VSOCK on guests that support it.
+		// Only usernet SSH produces the TCP/22 replies observed by
+		// activateAfterReply. The workspace login is a separate forward.
+		managementTransport = "  overVsock: false\n"
 		hash = "ea34206e23c020547e9545654f3ac9369bfd6e02b5d29e0686b143a14cbe73a7"
 	default:
 		return "", ErrInvalid
@@ -252,7 +256,7 @@ user:
 mountType: virtiofs
 %s
 ssh:
-  loadDotSSHPubKeys: false
+%s  loadDotSSHPubKeys: false
   forwardAgent: false
 containerd:
   system: false
@@ -272,7 +276,7 @@ portForwards:
   guestIPMustBeZero: false
   proto: any
   ignore: true
-`, machine, resources.CPUs, resources.MemoryGiB, arch, machine, hash, managementUID, strings.TrimSpace(mounts), strings.ReplaceAll(strings.TrimSpace(limaEarlyTracking), "\n", "\n    "), ssh, ssh), nil
+`, machine, resources.CPUs, resources.MemoryGiB, arch, machine, hash, managementUID, strings.TrimSpace(mounts), managementTransport, strings.ReplaceAll(strings.TrimSpace(limaEarlyTracking), "\n", "\n    "), ssh, ssh), nil
 }
 
 type limaLease struct {
@@ -449,6 +453,10 @@ func changeLimaConfig(original []byte, mounts string, ssh int) ([]byte, error) {
 }
 
 func changeLimaConfigFor(original []byte, mounts string, ssh int, resources *limaResources) ([]byte, error) {
+	return updateLimaConfiguration(original, mounts, ssh, resources, false)
+}
+
+func updateLimaConfiguration(original []byte, mounts string, ssh int, resources *limaResources, coldARM bool) ([]byte, error) {
 	var doc map[string]any
 	if err := yaml.Unmarshal(original, &doc); err != nil {
 		return nil, err
@@ -472,6 +480,26 @@ func changeLimaConfigFor(original []byte, mounts string, ssh int, resources *lim
 	if ssh != 0 {
 		if ssh < 1024 || ssh > 65535 {
 			return nil, ErrInvalid
+		}
+		if coldARM {
+			// Only upgrade an owned, stopped ARM guest. Do not replace
+			// its SSH settings, relax key policy, or alter live sessions.
+			control, ok := doc["ssh"].(map[string]any)
+			if !ok || doc["arch"] != "aarch64" {
+				return nil, ErrInvalid
+			}
+			for _, key := range []string{"loadDotSSHPubKeys", "forwardAgent"} {
+				if value, set := control[key]; set && value != false {
+					return nil, errors.New("无法核实虚拟机管理连接的密钥设置，请检查虚拟机配置")
+				}
+				control[key] = false
+			}
+			if _, set := control["overVsock"]; set {
+				if _, valid := control["overVsock"].(bool); !valid {
+					return nil, ErrInvalid
+				}
+			}
+			control["overVsock"] = false
 		}
 		if _, ok := doc["provision"]; !ok {
 			doc["provision"] = []any{map[string]any{"mode": "boot", "script": limaEarlyTracking}}
@@ -513,7 +541,7 @@ func (r *Runtime) refreshLimaMounts(sb *Sandbox, live bool) error {
 			resize = &configured
 		}
 	}
-	next, err := changeLimaConfigFor(b, mounts, ports.SSH, resize)
+	next, err := updateLimaConfiguration(b, mounts, ports.SSH, resize, limaARMGuest && !live)
 	if err != nil {
 		return err
 	}

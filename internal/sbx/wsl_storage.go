@@ -187,6 +187,12 @@ func (s *Service) createSandboxRecord(ctx context.Context, sb *Sandbox) error {
 }
 
 func (s *Service) createSandboxRecordFrom(ctx context.Context, sb *Sandbox, sourceID string) error {
+	return s.insertSandboxRecord(ctx, sb, sourceID, false)
+}
+
+// Only ordinary creation can opt a full guest into a first-boot retry.
+// Restore and clone also insert new rows but must never start an empty VM.
+func (s *Service) insertSandboxRecord(ctx context.Context, sb *Sandbox, sourceID string, firstFullLima bool) error {
 	features, _ := ctx.Value(sandboxFeaturesKey{}).([]string)
 	var err error
 	if sourceID == "" && features != nil {
@@ -217,7 +223,16 @@ func (s *Service) createSandboxRecordFrom(ctx context.Context, sb *Sandbox, sour
 		if err := wslDestinationVacant(s.Paths, root, sb.ID); err != nil {
 			return err
 		}
-		key, value = wslPlacementPrefix+sb.ID, jsonText(wslPlacement{Root: root})
+		if firstFullLima {
+			if sourceID != "" || sb.Mode != ModeSandbox || sb.CreatedAt == "" {
+				return ErrInvalid
+			}
+			// Lima keeps the actual placement in its owner lease. Until
+			// that exists, persist only the single-use creation marker.
+			key, value = firstLimaPrefix+sb.ID, proxyGeneration(sb)
+		} else {
+			key, value = wslPlacementPrefix+sb.ID, jsonText(wslPlacement{Root: root})
+		}
 	}
 	store := s.Store
 	safe, err := store.saveLoginCopy(sb)

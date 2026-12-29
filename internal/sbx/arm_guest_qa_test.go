@@ -34,7 +34,8 @@ func TestArmGuestQAFixture(t *testing.T) {
 	defer root.Close()
 	sb := &Sandbox{ID: "sbx_0123456789abcdef", Name: "ARM QA", SSHAccessJSON: jsonText(SSHAccess{Enabled: true})}
 	const port = 23452
-	bootstrap, err := limaBootstrapScript(21001)
+	const uid = 501 // Common macOS first-user UID, inside the disposable guest only.
+	bootstrap, err := limaBootstrapScript(uid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,8 +49,9 @@ func TestArmGuestQAFixture(t *testing.T) {
 	data, err := json.Marshal(map[string]any{
 		// Exercise the actual privilege transition and descriptor checks
 		// against an isolated Linux bind mount. No macOS shares are exposed.
-		"mount_access": strings.TrimSuffix(limaArmMountProgram(21001), guestMountInvoke) + "\nmounted(open_dir(dst))\n",
-		"port":         port, "bootstrap": bootstrap, "hostname": limaLocalHostname, "check_image": limaCheckImage,
+		"mount_access":  strings.TrimSuffix(limaArmMountProgram(uid), guestMountInvoke) + "\nmounted(open_dir(dst))\n",
+		"workspace_uid": uid, "boot_guard": limaBootGuard,
+		"port": port, "bootstrap": bootstrap, "hostname": limaLocalHostname, "check_image": limaCheckImage,
 		"tunnel": tunnel, "verify_tunnel": limaArmTunReady,
 		"login": renderLimaLogin(sb, port, "LEE_QA_WORKSPACE_PUB", ""),
 		"ready": limaLoginReadiness(port), "close": limaCloseLogin,

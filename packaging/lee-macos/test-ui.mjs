@@ -204,6 +204,42 @@ function mountDesktop(hostOs = 'darwin') {
   return {context, state, nodes, sb, posts, progress, ready, blocked};
 }
 
+test('Apple Silicon allows the native audit to finish and reports a local timeout', async()=>{
+  for(const [host,arch,ms] of [['darwin','arm64',70000],['darwin','amd64',45000],['windows','arm64',45000]]) {
+    const {context:ctx,state,posts,ready}=mountDesktop(host);
+    ctx.document.documentElement.dataset.hostArch=arch;
+    let budget;
+    Object.assign(ctx,{
+      AbortController,apiHeaders:()=>({}),clearTimeout(){},
+      setTimeout(fn,ms){ budget=ms; fn(); return 1; },
+      async fetch(url,init){
+        assert.equal(url,'/api/desktop/status');
+        assert.equal(init.signal.aborted,true);
+        throw Object.assign(new Error(),{name:'AbortError'});
+      }
+    });
+    vm.runInContext([
+      section('globalThis.leeOnMac =','// The native window supplies'),
+      section('async function getJSON(','async function nativeDialog(')
+    ].join('\n'),ctx);
+    await assert.rejects(ctx.readDesktopStatus(),ms===70000?/本机应用验证超时/:/出口节点/);
+    assert.equal(budget,ms);
+    assert.equal(state.desktopChecking,null);
+    assert.equal(posts.length,0);
+    if(ms===70000) {
+      assert.match(ctx.macDesktopRestriction(state.desktopStatus).hint,/本机应用验证超时/);
+      for (const issue of ['audit_timeout','audit_cancelled','audit_failed']) {
+        const restriction=ctx.macDesktopRestriction({...ready,issue,package_ready:false});
+        assert.equal(restriction.retry,true);
+        assert.match(restriction.hint,/本机应用验证/);
+        assert.doesNotMatch(restriction.hint,/出口|签名/);
+      }
+      ctx.getJSON=async()=>ready;
+      assert.equal(ctx.macDesktopRestriction(await ctx.readDesktopStatus()),null);
+    }
+  }
+});
+
 test('Mac legacy Desktop launch and cached wake recheck isolation before offering a download',async()=>{
   const {context:ctx,state,nodes,sb,posts,progress} = mountDesktop();
   const card = ctx.cardClaudeButtons(sb)[0], cli = ctx.desktopLaunchButton(sb);

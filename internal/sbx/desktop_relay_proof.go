@@ -22,6 +22,15 @@ type desktopRelayBaseline struct {
 	received int64
 }
 
+// The route epoch tracks the upstream proxy. The app's private tunnel
+// can stop independently while the process and upstream both stay alive.
+// Caller holds desktopMu.
+func (sess *DesktopSession) relaySampleCurrent(pid int, started int64) bool {
+	return sess != nil && sess.State == DesktopStateRunning && pid > 0 && started > 0 &&
+		sess.PID == pid && sess.StartedMS == started &&
+		sess.relay != nil && sess.relay.ctx != nil && sess.relay.ctx.Err() == nil
+}
+
 func (b *desktopRelayBaseline) begin(t *desktopTunnel) (int64, bool) {
 	if t == nil || t.ctx == nil || t.ctx.Err() != nil {
 		return 0, false

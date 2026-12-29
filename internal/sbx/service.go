@@ -380,7 +380,8 @@ func (s *Service) Create(ctx context.Context, name, egressID string, log func(st
 		return nil, err
 	}
 	sb.Status = StatusCreating
-	if err := s.createSandboxRecord(ctx, sb); err != nil {
+	firstFullLima := usesArmLima && s.runtime != nil && s.runtime.limaService == s
+	if err := s.insertSandboxRecord(ctx, sb, "", firstFullLima); err != nil {
 		if rerr := s.releaseCreatedPorts(sb.ID, generation, ports); rerr != nil {
 			log("端口租约/记录回滚失败：" + rerr.Error())
 		}
@@ -394,7 +395,13 @@ func (s *Service) Create(ctx context.Context, name, egressID string, log func(st
 		return nil, err
 	}
 	if !sb.webOnly() {
-		if err := s.runtime.Create(ctx, sb, ports, writer(log)); err != nil {
+		create := func() error { return s.runtime.Create(ctx, sb, ports, writer(log)) }
+		if firstFullLima {
+			err = s.createInitialLima(sb, create)
+		} else {
+			err = create()
+		}
+		if err != nil {
 			// The row, ports and leases are retained for diagnosis/retry; the
 			// explicit delete path is responsible for confirmed release.
 			s.fail(sb, "%s", err.Error())

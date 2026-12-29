@@ -65,8 +65,15 @@ func macDesktopIsolationAvailable() bool {
 // Exercise two inert commands before downloading or creating a profile.
 // A successful probe never replaces the real launch policy and peer checks.
 func probeMacDesktopIsolation() macIsolationResult {
-	ctx, stop := context.WithTimeout(context.Background(), 4*time.Second)
+	return probeMacDesktopIsolationContext(context.Background())
+}
+
+func probeMacDesktopIsolationContext(parent context.Context) macIsolationResult {
+	ctx, stop := context.WithTimeout(parent, 4*time.Second)
 	defer stop()
+	if ctx.Err() != nil {
+		return macIsolationFailed
+	}
 	// Identical nested profiles can succeed when the real policies cannot.
 	// Exercise the actual outer policy and an inert, distinct inner policy.
 	root, err := os.MkdirTemp("/private/tmp", "lee-isolation-")
@@ -450,6 +457,9 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	}
 	st := auditMacDesktop(ctx, macDesktopRoot(s.Paths.Local))
 	if !st.packageReady() {
+		if limaARMGuest && macAuditMessage(st.Issue, false) != "" {
+			return nil, errors.New(macAuditMessage(st.Issue, s.Prefs().Language == "en-US"))
+		}
 		return nil, errors.New(s.restartMessage("请先安装已核验的 macOS 版 Claude Desktop。", "Install the verified macOS Claude Desktop package first."))
 	}
 	if !s.verifyBrowserSOCKSDataPlane(ctx, sb, ports).OK() {

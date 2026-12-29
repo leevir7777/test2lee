@@ -110,6 +110,7 @@ func (s *Service) attachDesktopLaunchSamples(report *ExitMonitorReport) {
 		}
 		s.desktopMu.Lock()
 		if s.desktops[id] != session || session.State != DesktopStateRunning || session.launchSample == nil ||
+			limaARMGuest && !session.relaySampleCurrent(session.PID, session.StartedMS) ||
 			session.launchSample.epoch != desktopSampleEpoch(route, session.PID, session.StartedMS) {
 			s.desktopMu.Unlock()
 			continue

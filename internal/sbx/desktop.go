@@ -144,7 +144,7 @@ func (s *DesktopSession) status() DesktopInstanceStatus {
 // Staged readiness is reported for the default user stage root.
 func ClaudeDesktopStatus() DesktopStatus {
 	if runtime.GOOS == "darwin" {
-		return macDesktopStatus("")
+		return macDesktopStatus(context.Background(), "")
 	}
 	return claudeDesktopStatusForRoot(claudeinject.DefaultStageRoot(""))
 }
@@ -157,16 +157,23 @@ func ClaudeDesktopStatusForRoot(stageRoot string) DesktopStatus {
 // ClaudeDesktopStatus is the Service-aware status entry point. It uses the
 // sandbox-local managed root so the GUI and CLI see the same stage location.
 func (s *Service) ClaudeDesktopStatus() DesktopStatus {
+	return s.desktopStatusContext(context.Background())
+}
+
+func (s *Service) desktopStatusContext(ctx context.Context) DesktopStatus {
 	root := ""
 	if s != nil && s.Paths.Local != "" {
 		root = filepath.Join(s.Paths.Local, claudeinject.StageDirName)
+	}
+	if limaARMGuest {
+		return macDesktopStatus(ctx, root)
 	}
 	return claudeDesktopStatusForRoot(root)
 }
 
 func claudeDesktopStatusForRoot(stageRoot string) DesktopStatus {
 	if runtime.GOOS == "darwin" {
-		return macDesktopStatus(stageRoot)
+		return macDesktopStatus(context.Background(), stageRoot)
 	}
 	install, err := claudeinject.Locate()
 	if err != nil {
@@ -255,6 +262,28 @@ func (st DesktopStatus) packageReady() bool {
 	return st.Ready && (st.Version == claudeinject.OfficialMSIXVersion || st.Version+".0" == claudeinject.OfficialMSIXVersion)
 }
 
+// A timeout or an unavailable system tool provides no signature verdict.
+func macAuditMessage(issue string, english bool) string {
+	switch issue {
+	case "audit_timeout":
+		if english {
+			return "Local app verification timed out. Try again."
+		}
+		return "本机应用验证超时，请重试。"
+	case "audit_cancelled":
+		if english {
+			return "Local app verification was cancelled."
+		}
+		return "已取消本机应用验证。"
+	case "audit_failed":
+		if english {
+			return "Local app verification failed to finish. Try again."
+		}
+		return "本机应用验证未完成，请重试。"
+	}
+	return ""
+}
+
 // The local audit contains full file paths, OS errors and backup details.
 // Limit the web response to the fields used to describe the installation.
 // Never echo the raw lookup or signature error to the workbench.
@@ -273,6 +302,8 @@ func (st DesktopStatus) publicDesktopStatus() map[string]any {
 				out["error"] = "无法确认 Claude Desktop 版本或 Anthropic 签名。已阻止启动。"
 			}
 			switch st.Issue {
+			case "audit_timeout", "audit_cancelled", "audit_failed":
+				out["error"] = macAuditMessage(st.Issue, false)
 			case "isolation_unavailable":
 				out["error"] = macDesktopIsolationMessage
 			case "isolation_check_failed":

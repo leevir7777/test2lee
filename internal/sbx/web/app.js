@@ -7,6 +7,7 @@
 const $ = (id) => document.getElementById(id);
 // The embedded page, not the browser user agent, identifies the native host.
 globalThis.leeOnMac = globalThis.document?.documentElement?.dataset?.hostOs === 'darwin';
+globalThis.leeOnAppleSilicon = globalThis.leeOnMac && globalThis.document.documentElement.dataset.hostArch === 'arm64';
 // The native window supplies the desktop credential in memory only.
 const API_TOKEN = (() => {
   if (window.__leeDesktopKey) return window.__leeDesktopKey;
@@ -347,6 +348,9 @@ async function getJSON(url, timeoutMs) {
     if (!res.ok) throw new Error(body.error || `请求失败（HTTP ${res.status}）`);
     return body;
   } catch (err) {
+    if (err?.name === 'AbortError' && globalThis.leeOnAppleSilicon && url === '/api/desktop/status') {
+      throw Object.assign(new Error('本机应用验证超时，请重试。'), {issue:'audit_timeout'});
+    }
     if (err && err.name === 'AbortError') throw new Error(`请求超时（${Math.ceil(budget / 1000)} 秒），请检查出口节点或稍后重试`);
     throw err;
   } finally {
@@ -1919,6 +1923,11 @@ function macDesktopRestriction(st) {
   if (st.issue === 'isolation_unavailable') {
     return {label:'隔离不可用',hint:'当前系统无法同时启用桌面版防护和沙箱网络隔离，已阻止启动。'};
   }
+  if (globalThis.leeOnAppleSilicon) {
+    if (st.issue === 'audit_timeout') return {label:'检测失败',hint:'本机应用验证超时，请重试。',retry:true};
+    if (st.issue === 'audit_cancelled') return {label:'检测失败',hint:'已取消本机应用验证。',retry:true};
+    if (st.issue === 'audit_failed') return {label:'检测失败',hint:'本机应用验证未完成，请重试。',retry:true};
+  }
   if (st.unavailable || st.issue === 'inventory_unavailable' || st.issue === 'isolation_check_failed' || typeof st.package_ready !== 'boolean') {
     return {label:'检测失败',hint:'检测失败，请重新检测',retry:true};
   }
@@ -1972,13 +1981,16 @@ function desktopInstallError(message, st) {
 // discard any result that predates the installer's final audit.
 function readDesktopStatus() {
   if (state.desktopChecking) return state.desktopChecking;
-  const pending = getJSON('/api/desktop/status').then(st => {
+  // The native Apple Silicon audit allows 60 s for signatures and 4 s for isolation.
+  const pending = getJSON('/api/desktop/status', globalThis.leeOnAppleSilicon ? 70000 : undefined).then(st => {
     if (!st?.package_version || typeof st.package_ready !== 'boolean') throw new Error('检测失败，请重新检测');
     if (state.desktopChecking === pending) rememberDesktopStatus(st);
     else if (globalThis.leeOnMac) return state.desktopStatus;
     return st;
   }).catch(err => {
-    if (globalThis.leeOnMac && state.desktopChecking === pending) rememberDesktopStatus({unavailable:true});
+    if (globalThis.leeOnMac && state.desktopChecking === pending) {
+      rememberDesktopStatus(err?.issue === 'audit_timeout' ? {unavailable:true,issue:'audit_timeout'} : {unavailable:true});
+    }
     throw err;
   }).finally(() => {
     if (state.desktopChecking === pending) state.desktopChecking = null;

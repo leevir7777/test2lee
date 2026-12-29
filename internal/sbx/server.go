@@ -396,7 +396,15 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("GET /api/desktop/status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if svc, ok := s.backend.(*Service); usesLima && ok {
-			writeJSON(w, http.StatusOK, svc.ClaudeDesktopStatus().publicDesktopStatus())
+			st := svc.desktopStatusContext(r.Context())
+			if limaARMGuest && r.Context().Err() != nil {
+				return
+			}
+			status := st.publicDesktopStatus()
+			if limaARMGuest && macAuditMessage(st.Issue, false) != "" && s.dialogEnglish() {
+				status["error"] = macAuditMessage(st.Issue, true)
+			}
+			writeJSON(w, http.StatusOK, status)
 			return
 		}
 		writeJSON(w, http.StatusOK, ClaudeDesktopStatus().publicDesktopStatus())
@@ -479,7 +487,9 @@ func (s *Server) buildHandler() http.Handler {
 				return
 			}
 			b = bytes.ReplaceAll(b, []byte("{{VERSION}}"), []byte(BuildVersion))
-			if runtime.GOOS == "darwin" {
+			if limaARMGuest {
+				b = bytes.Replace(b, []byte("<html "), []byte(`<html data-host-os="darwin" data-host-arch="arm64" `), 1)
+			} else if runtime.GOOS == "darwin" {
 				b = bytes.Replace(b, []byte("<html "), []byte(`<html data-host-os="darwin" `), 1)
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")

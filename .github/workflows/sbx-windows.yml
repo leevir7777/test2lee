@@ -24,7 +24,7 @@ jobs:
     # ARM QA starts on macOS 15 and reruns on 26. Both use the same
     # architecture, assertions and package checks. Release jobs stay fixed.
     runs-on: ${{ github.ref_name == 'mac-arm-qa' && github.run_attempt == 1 && 'macos-15' || matrix.runner }}
-    timeout-minutes: 55
+    timeout-minutes: ${{ github.ref_name == 'mac-arm-qa' && 85 || 55 }}
     defaults:
       run:
         shell: bash
@@ -115,9 +115,29 @@ jobs:
           set -euo pipefail
           python3 -B packaging/lee-macos/test_upgrade.py
           python3 -Bu packaging/lee-macos/verify_upgrade.py "$PREVIOUS_MAC" "$PWD/dist" "$(go env GOARCH)" "$LEE_VERSION" "$GITHUB_SHA"
+      - name: Check native Apple Silicon client identity, isolation controls and window state
+        if: ${{ !cancelled() && github.ref_name == 'mac-arm-qa' && matrix.platform == 'macos-arm64' }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          log="$RUNNER_TEMP/lee-arm-checks.log"
+          go test -mod=readonly -count=1 -v -run '^Test(MacCheck.*|MacDesktop(Audit.*|IsolationControls|IsolationDiagnostic|RestoreNeedsWindow|RuntimeIdentity)|DesktopTunnelBoundariesArm.*|Lima(ConfirmedArm.*|FirstFull.*|Arm.*|ARMServiceDeadline|VerifyGuestProxyHost|VendoredParser))$' ./internal/sbx | tee "$log"
+          for test in MacCheckOfflineSignatures MacDesktopRuntimeIdentity MacDesktopIsolationControls MacDesktopRestoreNeedsWindow MacDesktopAuditInterrupted DesktopTunnelBoundariesArmRelayReview LimaFirstFullRetry LimaVerifyGuestProxyHost LimaArmManagementTransport; do
+            grep -Fq -- "--- PASS: Test$test " "$log"
+          done
+      - name: Official Claude Desktop installation and isolated launch
+        if: ${{ !cancelled() && runner.os == 'macOS' && env.LEE_VERSION != '' }}
+        run: |
+          set -euo pipefail
+          LEE_TEST_MAC_DESKTOP=1 go test -mod=readonly -count=1 -timeout 12m -v -run '^Test(MacDesktopOfficial(Login)?|MacDesktopProductionIsolation|MacDesktopIsolationCache|MacDesktopIdentityBoundaries|DesktopTunnel(Boundaries|DownloadPin))$' ./internal/sbx | tee "$RUNNER_TEMP/lee-desktop-test.log"
+          grep -q '^--- PASS: TestMacDesktopProductionIsolation ' "$RUNNER_TEMP/lee-desktop-test.log"
+          grep -q '^--- PASS: TestMacDesktopOfficial ' "$RUNNER_TEMP/lee-desktop-test.log"
+          for scenario in LocalSOCKS OfficialTLS; do
+            grep -Eq "^[[:space:]]*--- PASS: TestMacDesktopOfficial/$scenario " "$RUNNER_TEMP/lee-desktop-test.log"
+          done
       - name: Check packaged ARM Linux service in a separate offline software VM
         if: ${{ !cancelled() && steps.mac_package.outcome == 'success' && github.ref_name == 'mac-arm-qa' && matrix.platform == 'macos-arm64' }}
-        timeout-minutes: 25
+        timeout-minutes: 34
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
@@ -129,24 +149,8 @@ jobs:
             brew install qemu
           fi
           qemu-system-aarch64 --version
-          python3 -B packaging/lee-macos/arm_guest_qa.py "dist/LeeSandbox-$LEE_VERSION-macos-arm64.zip" --timeout 900
+          python3 -B packaging/lee-macos/arm_guest_qa.py "dist/LeeSandbox-$LEE_VERSION-macos-arm64.zip" --timeout 1200
           echo "Packaged arm64 guest tested under software emulation only. Does not verify Apple VZ or VirtioFS." >> "$GITHUB_STEP_SUMMARY"
-      - name: Check native Apple Silicon client identity, isolation controls and window state
-        if: ${{ !cancelled() && github.ref_name == 'mac-arm-qa' && matrix.platform == 'macos-arm64' }}
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = arm64
-          go test -mod=readonly -count=1 -v -run '^Test(MacDesktop(IsolationControls|IsolationDiagnostic|RestoreNeedsWindow|RuntimeIdentity)|DesktopTunnelBoundariesArm.*|Lima(ConfirmedArm.*|Arm.*|ARMServiceDeadline))$' ./internal/sbx
-      - name: Official Claude Desktop installation and isolated launch
-        if: ${{ !cancelled() && runner.os == 'macOS' && env.LEE_VERSION != '' }}
-        run: |
-          set -euo pipefail
-          LEE_TEST_MAC_DESKTOP=1 go test -mod=readonly -count=1 -timeout 12m -v -run '^Test(MacDesktopOfficial(Login)?|MacDesktopProductionIsolation|MacDesktopIsolationCache|MacDesktopIdentityBoundaries|DesktopTunnel(Boundaries|DownloadPin))$' ./internal/sbx | tee "$RUNNER_TEMP/lee-desktop-test.log"
-          grep -q '^--- PASS: TestMacDesktopProductionIsolation ' "$RUNNER_TEMP/lee-desktop-test.log"
-          grep -q '^--- PASS: TestMacDesktopOfficial ' "$RUNNER_TEMP/lee-desktop-test.log"
-          for scenario in LocalSOCKS OfficialTLS; do
-            grep -Eq "^[[:space:]]*--- PASS: TestMacDesktopOfficial/$scenario " "$RUNNER_TEMP/lee-desktop-test.log"
-          done
       - name: Verify both formats and hashes
         if: ${{ !cancelled() && (steps.mac_package.outcome == 'success' || (runner.os == 'Windows' && success())) }}
         run: |

@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import tempfile
@@ -101,7 +102,8 @@ class ArmGuestQA(unittest.TestCase):
             config.write_text(json.dumps(dict(vm_username="fixture", vm_password="test")))
             clock = mock.Mock()
             clock.monotonic.return_value = 1
-            scope = dict(base=base, config=config, socket=socket, time=clock, json=json)
+            scope = dict(base=base, config=config, socket=socket, time=clock, json=json,
+                         peer="10.199.42.2", re=re)
             exec(compile(ast.Module(body=helpers, type_ignores=[]), "<tunnel-test>", "exec"), scope)
             handle = scope["tunnel_request"]
             auth = b"\x01\x07fixture\x04test"
@@ -123,6 +125,23 @@ class ArmGuestQA(unittest.TestCase):
             self.assertEqual(c.replies[-1], b"\x05\x05\x00\x01" + bytes(6))
             self.assertTrue((base / "refused").exists())
             self.assertFalse((base / "proxied").exists())
+            resolver = b"\x05\x01\x00\x01" + socket.inet_aton(scope["peer"]) + (5300).to_bytes(2, "big")
+            def dns(dest, label, suffix=b"\x03lee\x04test\x00\x00\x01\x00\x01"):
+                question = bytes([len(label)]) + label + suffix
+                query = bytes.fromhex("12ef01000001000000000000") + question
+                conn = Peer(methods + auth + dest + len(query).to_bytes(2, "big") + query)
+                handle(conn)
+                expected = (bytes.fromhex("12ef81800001000100000000") + question
+                            + bytes.fromhex("c00c00010001000000000004") + socket.inet_aton("203.0.113.52"))
+                self.assertEqual(conn.replies[-1], len(expected).to_bytes(2, "big") + expected)
+            for label in (b"tcp-initial", b"udp-restart", b"lib-reboot"):
+                dns(resolver, label)
+                self.assertEqual((base / ("dns-" + label.decode())).read_bytes(), b"\x12\xef")
+            for bad in ((resolver, b"other"), (resolver, b"udp-initial", b"\0"),
+                        (resolver[:-1]+b"x", b"tcp-reboot"), (resolver, b"../dns-leak")):
+                with self.assertRaises(RuntimeError):
+                    dns(*bad)
+            self.assertEqual(len(list(base.glob("dns-*"))), 3)
 
     def test_image_matches_product_and_must_verify(self):
         template = (qa.ROOT / "internal/sbx/lima_runtime.go").read_text(encoding="utf-8")
@@ -154,11 +173,14 @@ class ArmGuestQA(unittest.TestCase):
     def test_no_host_access(self):
         cmd = qa.qemu_command("qemu-system-aarch64")
         for key, value in (("-accel", "tcg"), ("-cpu", "max"), ("-nic", "none"),
-                           ("-monitor", "none"), ("-serial", "stdio"), ("-smp", "2"), ("-m", "2048")):
+                           ("-monitor", "none"), ("-serial", "null"), ("-smp", "2"), ("-m", "2048")):
             self.assertEqual(cmd[cmd.index(key) + 1], value)
+        self.assertEqual([cmd[i+1] for i,s in enumerate(cmd) if s == "-chardev"],
+                         ["stdio,id=report,signal=off"])
+        self.assertIn("virtserialport,chardev=report,name=org.lee.qa", cmd)
         line = " ".join(cmd)
-        for forbidden in ("hostfwd", "guestfwd", "-netdev", "-virtfs", "-fsdev",
-                          "-chardev", "-enable-kvm", "hvf", "/dev/"):
+        for forbidden in ("hostfwd", "guestfwd", "-netdev", "-virtfs", "-fsdev", "-no-reboot",
+                          "socket,", "-enable-kvm", "hvf", "/dev/"):
             self.assertNotIn(forbidden, line)
         drives = [cmd[i+1] for i, s in enumerate(cmd) if s == "-drive"]
         self.assertEqual(len(drives), 4)
@@ -186,6 +208,10 @@ class ArmGuestQA(unittest.TestCase):
         self.assertIn("ExecStop=/bin/bash /etc/ssh/lee-login-stop 23452 stop", spec["login"])
         self.assertIn("ExecStopPost=/bin/bash /etc/ssh/lee-login-stop 23452 verify", spec["login"])
         self.assertIn("locale-gen", spec["check_image"])
+        self.assertEqual(spec["workspace_uid"], 501)
+        self.assertIn("uid=501\n", spec["bootstrap"])
+        self.assertIn("Before=network-pre.target", spec["boot_guard"])
+        self.assertIn("policy drop", spec["boot_guard"])
         self.assertIn("os.setuid(workspace.pw_uid)", spec["mount_access"])
         self.assertIn("mounted(open_dir(dst))", spec["mount_access"])
         compile(spec["mount_access"], "<arm-mount-probe>", "exec")
@@ -203,17 +229,30 @@ class ArmGuestQA(unittest.TestCase):
         files = qa.seed_files(ELF, UNIT, ELF, TOKEN, scripts)
         script = files["user-data"].decode()
         for name in ("guestd", "unit", "sing-box", "check.py", "fixture.json"):
-            self.assertIn(qa.digest(files[name]) + "  " + name, script)
+            self.assertEqual(script.count(qa.digest(files[name]) + "  " + name), 2)
         self.assertLess(script.index("sha256sum"), script.index("install -D"))
         self.assertIn("ro,nodev,nosuid,noexec", script)
+        self.assertNotIn("/dev/ttyAMA0", script)
+        self.assertEqual(script.count("report=/dev/virtio-ports/org.lee.qa"), 2)
+        restore = script.split("<<'LEE_RESTORE'\n", 1)[1].split("\nLEE_RESTORE", 1)[0]
+        self.assertIn("systemctl reboot --no-block", script)
+        self.assertNotIn("systemctl reboot", restore)
+        self.assertIn("cmp guestd", restore)
+        self.assertIn("cmp sing-box", restore)
+        self.assertEqual(script.count("%scomplete!"), 1)
+        self.assertLess(restore.index("check.py restore"), restore.index("%scomplete!"))
         compile(files["check.py"], "check.py", "exec")
+        for node in ast.walk(ast.parse(qa.GUEST)):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith("\nimport os,"):
+                compile(node.value, "<guest-workspace>", "exec")
         # The mount check runs via python3 -I, not via the guest shell.
         # Require every new fixture to declare its interpreter on all hosts.
         shell = {"login", "close", "ready", "hostname", "bootstrap", "check_image",
-                 "resources", "challenge", "tunnel", "verify_tunnel"}
-        self.assertEqual(set(spec), shell | {"port", "mount_access"})
+                 "resources", "challenge", "tunnel", "verify_tunnel", "boot_guard"}
+        self.assertEqual(set(spec), shell | {"port", "mount_access", "workspace_uid"})
         if os.name == "posix":
             subprocess.run(["/bin/bash", "-n"], input=files["user-data"], check=True)
+            subprocess.run(["/bin/bash", "-n"], input=restore.encode(), check=True)
             for name in sorted(shell):
                 with self.subTest(shell=name):
                     subprocess.run(["/bin/bash", "-n"], input=spec[name].encode(), check=True)
@@ -232,8 +271,8 @@ class ArmGuestQA(unittest.TestCase):
                      'script(spec["close"])', 'not Path(tmp).exists()'):
             self.assertIn(text, qa.GUEST)
         self.assertNotIn("StrictHostKeyChecking=no", qa.GUEST)
-        self.assertEqual(qa.GUEST.count("verify_login(key, known, host)"), 3)
-        self.assertEqual(qa.GUEST.count("stop_and_check(client,"), 3)
+        self.assertEqual(qa.GUEST.count("verify_login(key, known, host)"), 4)
+        self.assertEqual(qa.GUEST.count("stop_and_check(client,"), 4)
         self.assertIn('expect_bytes(other, b"ok")', qa.GUEST)
         self.assertIn("client.wait(timeout=25)", qa.GUEST)
         self.assertIn("workspace:/workspace", qa.GUEST)
@@ -242,7 +281,7 @@ class ArmGuestQA(unittest.TestCase):
         self.assertIn('tun_interface="lee-tun0"', qa.GUEST)
         self.assertIn('run("runuser", "-u", "workspace", "--", "/usr/bin/env", "-i"', qa.GUEST)
         self.assertIn('socket.create_connection(("203.0.113.52", 443)', qa.GUEST)
-        self.assertEqual(qa.GUEST.count("workspace_probe(True)"), 2)
+        self.assertEqual(qa.GUEST.count("workspace_probe(True)"), 3)
         self.assertEqual(qa.GUEST.count("workspace_probe(False)"), 4)
         self.assertLess(qa.STAGES.index("resources"), qa.STAGES.index("workspace-tcp"))
         self.assertLess(qa.STAGES.index("proxy-refused"), qa.STAGES.index("login"))
@@ -254,10 +293,28 @@ class ArmGuestQA(unittest.TestCase):
         self.assertLess(qa.STAGES.index("login"), qa.STAGES.index("stopped"))
         self.assertLess(qa.STAGES.index("restarted"), qa.STAGES.index("reauthenticated"))
         self.assertLess(qa.STAGES.index("reauthenticated"), qa.STAGES.index("closed"))
-        for start, end in (("key-ready", "login"), ("restarted", "reauthenticated")):
+        for start, end in (("key-ready", "login"), ("restarted", "reauthenticated"), ("new-dns", "new-login")):
             self.assertEqual(qa.STAGES[qa.STAGES.index(start)+1:qa.STAGES.index(end)], qa.LOGIN_CHECKS)
         for milestone in qa.LOGIN_CHECKS:
             self.assertIn('stage("' + milestone + '")', qa.GUEST)
+
+    def test_early_boot_and_missing_dns_must_not_pass(self):
+        stages = ("dns-online", "dns-offline", "dns-restored", "rebooting", "second-boot",
+                  "boot-guard", "old-listener", "old-blocked", "new-config", "new-heartbeat",
+                  "new-tunnel", "new-dns", "new-login", "final-stop", "complete")
+        self.assertEqual(tuple(phase for phase in qa.STAGES if phase in stages), stages)
+        prefix = ("LEEARM_" + TOKEN + "_").encode()
+        with contextlib.redirect_stdout(io.StringIO()):
+            for skip in stages:
+                report = b"".join(prefix + phase.encode() + b"!" for phase in qa.STAGES if phase != skip)
+                if skip == "complete":
+                    self.assertFalse(qa.Progress(TOKEN).feed(report))
+                else:
+                    with self.assertRaises(ValueError):
+                        qa.Progress(TOKEN).feed(report)
+        for text in ("old != current", "attempts() > 0", 'script(spec["boot_guard"])',
+                     'new_config("fixture-reboot")', 'connect(local)', 'socket.EAI_AGAIN'):
+            self.assertIn(text, qa.GUEST)
 
     def test_serial_requires_all_stages_in_order(self):
         prefix = ("LEEARM_" + TOKEN + "_").encode()
