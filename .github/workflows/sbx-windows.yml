@@ -21,7 +21,9 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(github.ref_name == 'mac-arm-qa' && '[{"platform":"macos-arm64","runner":"macos-26"}]' || github.ref_name == 'mac-qa' && '[{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]' || '[{"platform":"windows-amd64","runner":"windows-2025"},{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]') }}
-    runs-on: ${{ matrix.runner }}
+    # ARM QA starts on macOS 15 and reruns on 26. Both use the same
+    # architecture, assertions and package checks. Release jobs stay fixed.
+    runs-on: ${{ github.ref_name == 'mac-arm-qa' && github.run_attempt == 1 && 'macos-15' || matrix.runner }}
     timeout-minutes: 55
     defaults:
       run:
