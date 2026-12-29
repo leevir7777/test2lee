@@ -238,8 +238,8 @@ func TestFingerprintArgsMatchCodeSandboxLaunch(t *testing.T) {
 	engine := &Engine{Brand: "Chrome", BrandVersion: "148"}
 	got := buildFingerprintArgs("<dir>", "<profile>", 52373, "socks5://127.0.0.1:35235", seed, engine, "en-US", "en-US,en", "")
 	for i := range got {
-		got[i] = strings.ReplaceAll(got[i], `<dir>\fingerprint-guard-extension`, "<guard>")
-		got[i] = strings.ReplaceAll(got[i], `<dir>\claude-session-login-extension`, "<login>")
+		got[i] = strings.ReplaceAll(got[i], filepath.Join("<dir>", "fingerprint-guard-extension"), "<guard>")
+		got[i] = strings.ReplaceAll(got[i], filepath.Join("<dir>", "claude-session-login-extension"), "<login>")
 	}
 	joined := " " + strings.Join(got, " ") + " "
 	want := []string{
@@ -252,7 +252,6 @@ func TestFingerprintArgsMatchCodeSandboxLaunch(t *testing.T) {
 		"--fingerprint-screen-height=" + strconv.Itoa(device.ScreenHeight),
 		"--fingerprint-gpu-vendor=" + device.GPUVendor,
 		"--fingerprint-gpu-renderer=" + device.GPURenderer,
-		"--force-device-scale-factor=" + strconv.FormatFloat(device.DeviceScaleFactor, 'f', -1, 64),
 		"--user-data-dir=<profile>", "--profile-directory=Default", "--new-window", "--no-first-run",
 		"--no-default-browser-check", "--disable-background-mode", "--hide-crash-restore-bubble",
 		"--disable-background-networking", "--disable-sync", "--metrics-recording-only",
@@ -263,6 +262,11 @@ func TestFingerprintArgsMatchCodeSandboxLaunch(t *testing.T) {
 		"--disable-non-proxied-udp", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 		"--disable-quic", "--disable-features=DirectSockets", "--lang=en-US", "--accept-lang=en-US,en",
 		"https://ip.me/", "https://ipcheck.ing/",
+	}
+	if !limaARMGuest {
+		want = append(want, "--force-device-scale-factor="+strconv.FormatFloat(device.DeviceScaleFactor, 'f', -1, 64))
+	} else if _, forced := browserFlagValues(got)["force-device-scale-factor"]; forced {
+		t.Error("Apple Silicon browser must use native window scaling")
 	}
 	for _, w := range want {
 		if !strings.Contains(joined, " "+w+" ") {

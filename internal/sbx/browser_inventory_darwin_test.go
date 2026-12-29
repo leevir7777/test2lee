@@ -259,6 +259,14 @@ func checkMacBundledLaunch(t *testing.T, visible bool, scale float64, waitForFir
 	s, ports := startBrowserShowRoute(t, p, sb, proxy.Addr().(*net.TCPAddr).Port)
 	args, err := WriteFingerprint(p, sb, ports, e, nil)
 	r34must(t, err)
+	if limaARMGuest {
+		if _, forced := browserFlagValues(args)["force-device-scale-factor"]; forced {
+			t.Fatal("profile scale overrode native display scaling")
+		}
+		if scale != 0 && fingerprintDeviceForSeed(sb.FingerprintSeed).DeviceScaleFactor != scale {
+			t.Fatal("existing profile was changed")
+		}
+	}
 	profile := browserProfileDir(p, sb.ID)
 	r34must(t, verifyBrowserProfileVacant(t.Context(), e.Exe, profile))
 	const url = "http://lee-check.invalid/browser"
