@@ -234,7 +234,7 @@ func (s *Service) Lines(id string) (LinesReport, error) {
 	}
 	// Only explicit reads probe the running proxy. Internal pool operations
 	// and automatic failover use linesReport without another controller call.
-	if sb.Status == StatusRunning && runtime.GOOS == "windows" {
+	if sb.Status == StatusRunning && (runtime.GOOS == "windows" || runtime.GOOS == "darwin") {
 		ports, e := s.Paths.LookupPorts(sb.ID)
 		report.RouteState = reportRouteState(sb.Status, e == nil && s.verifyLaunchRoute(sb, ports) == nil)
 	}
@@ -561,7 +561,7 @@ func (s *Service) applyLineSwitchAt(ctx context.Context, sb *Sandbox, egress *Eg
 		if err == nil {
 			report.Verification = lineVerification(probe)
 			// Both kernels already validated the selected route before commit.
-			report.RouteState = reportRouteState(sb.Status, runtime.GOOS == "windows" && probe.OK)
+			report.RouteState = reportRouteState(sb.Status, (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && probe.OK)
 		}
 		return report, err
 	}

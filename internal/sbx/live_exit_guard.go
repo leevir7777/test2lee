@@ -9,6 +9,7 @@ import (
 // even the same egress ID are distinct after a pool revision or recreation.
 type liveExitRoute struct {
 	ID, Created, Egress, Kernel string
+	Mode                        string
 	Status                      Status
 	Revision                    int64
 	Proxy                       liveProxyIdentity
@@ -42,15 +43,15 @@ func (s *Service) liveRoute(ctx context.Context, sb *Sandbox) (liveExitRoute, bo
 	if sb == nil || s.Store == nil || ctx.Err() != nil {
 		return v, false
 	}
-	err := s.Store.db.QueryRowContext(ctx, `SELECT id, created_at, custom_egress_id, status,
+	err := s.Store.db.QueryRowContext(ctx, `SELECT id, created_at, custom_egress_id, status, mode,
  coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key=?),0),
  coalesce((SELECT value FROM settings WHERE key=?),'')
  FROM sandboxes WHERE id=?`, "line_rev:"+sb.ID, kernelSettingKey(sb.ID), sb.ID).
-		Scan(&v.ID, &v.Created, &v.Egress, &v.Status, &v.Revision, &v.Kernel)
+		Scan(&v.ID, &v.Created, &v.Egress, &v.Status, &v.Mode, &v.Revision, &v.Kernel)
 	if err == nil {
 		v.Proxy = s.liveProxy(sb)
 	}
-	return v, err == nil && v.ID == sb.ID && v.Created == sb.CreatedAt && v.Egress == sb.CustomEgressID && v.Status == sb.Status
+	return v, err == nil && v.ID == sb.ID && v.Created == sb.CreatedAt && v.Egress == sb.CustomEgressID && v.Status == sb.Status && v.Mode == sb.Mode
 }
 
 // Each new attempt owns the cache slot by pointer. Invalidation removes

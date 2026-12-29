@@ -41,6 +41,9 @@ func (s *Service) OpenTerminal(ctx context.Context, id, cwd string) error {
 	if err != nil {
 		return err
 	}
+	if sb.webOnly() {
+		return errFullSandboxRequired
+	}
 	if sb.Status != StatusRunning || !s.runtime.Running(sb) {
 		return fmt.Errorf("%w: 请先启动沙箱", ErrInvalid)
 	}
@@ -181,6 +184,9 @@ func (s *Service) OpenClaudeCodeTerminalAt(ctx context.Context, id, cwd string, 
 	cwd = strings.TrimSpace(cwd)
 	if cwd == "" {
 		cwd = ClaudeWorkDir
+	}
+	if sb.webOnly() {
+		return errFullSandboxRequired
 	}
 	rec := ClaudeLaunchRecord{Time: now(), ProjectCwd: cwd, LaunchRequested: true}
 	saveRec := func() { s.SaveClaudeLaunchRecord(sb.ID, rec) }

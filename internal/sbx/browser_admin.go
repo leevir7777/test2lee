@@ -377,7 +377,9 @@ func (s *Service) CloseBrowser(ctx context.Context, id string) error {
 }
 
 func (s *Service) closeBrowserLocked(ctx context.Context, id string) error {
-	return s.closeBrowserWithPolicy(ctx, id, true, nil)
+	// On macOS a managed browser is closed through its inherited pipe.
+	// Use the same ownership and exit checks for Close, Restart and Stop.
+	return s.closeBrowserWithPolicy(ctx, id, !usesLima, nil)
 }
 
 func (s *Service) requestBrowserShutdown(ctx context.Context, id string, confirm func(string) bool) error {

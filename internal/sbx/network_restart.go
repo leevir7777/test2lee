@@ -77,7 +77,7 @@ func (s *Service) networkProcesses(sb *Sandbox, p Ports, kernel string) ([]netwo
 func (s *Service) networkSelection(ctx context.Context, sb *Sandbox, p Ports) ([32]byte, error) {
 	var zero [32]byte
 	cur, e := s.Store.GetSandbox(sb.ID)
-	if e != nil || cur.Status != StatusRunning || cur.CreatedAt != sb.CreatedAt || cur.CustomEgressID != sb.CustomEgressID || cur.GuestProxyPassword == "" ||
+	if e != nil || cur.Status != StatusRunning || cur.Mode != sb.Mode || cur.CreatedAt != sb.CreatedAt || cur.CustomEgressID != sb.CustomEgressID || cur.GuestProxyPassword == "" ||
 		cur.GuestProxyPassword != sb.GuestProxyPassword || cur.RootPassword != sb.RootPassword ||
 		cur.ProxyConfigJSON != sb.ProxyConfigJSON || cur.BypassMode != sb.BypassMode ||
 		cur.BypassRulesJSON != sb.BypassRulesJSON || cur.TelemetryBlockRulesJSON != sb.TelemetryBlockRulesJSON {
@@ -217,10 +217,16 @@ func (s *Service) expireNetworkEvidence(ctx context.Context, sb *Sandbox) error 
 		report.BySandbox = map[string]ExitSandboxReport{}
 	}
 	report.BySandbox[sb.ID] = ExitSandboxReport{
+		WebOnly:   sb.webOnly(),
 		SandboxID: sb.ID, Name: sb.Name, CheckedLocale: sb.Locale, CheckedTimezone: sb.Timezone,
 		EgressID: sb.CustomEgressID, EgressLabel: sb.EgressLabel, RouteRevision: rev,
 		Status: rc7StatusNotVerified, Surfaces: map[string]ExitSurfaceStatus{}, SampleOrder: order,
 		Error: "网络组件已变更，等待重新检测浏览器、终端与客户端。",
+	}
+	if sb.webOnly() {
+		item := report.BySandbox[sb.ID]
+		item.Error = "网络组件已变更，等待重新检测浏览器。"
+		report.BySandbox[sb.ID] = item
 	}
 	b, err := json.Marshal(report)
 	if err != nil {
@@ -240,7 +246,7 @@ func (s *Service) RestartSandboxNetwork(ctx context.Context, id, expected string
 	if err := ctx.Err(); err != nil {
 		return empty, err
 	}
-	if runtime.GOOS != "windows" || strings.TrimSpace(expected) == "" {
+	if (runtime.GOOS != "windows" && runtime.GOOS != "darwin") || strings.TrimSpace(expected) == "" {
 		return empty, fmt.Errorf("%w: 请先选择要恢复的当前线路", ErrInvalid)
 	}
 	sb, err := s.Store.GetSandbox(id)

@@ -139,6 +139,7 @@ const maxBody = 64 << 10
 
 // SandboxView is a sandbox as the API shows it: no passwords, no JSON blobs.
 type SandboxView struct {
+	WebOnly   bool     `json:"web_only,omitempty"`
 	Features  []string `json:"features,omitempty"`
 	ID        string   `json:"id"`
 	Name      string   `json:"name"`
@@ -154,7 +155,8 @@ type SandboxView struct {
 
 func sandboxView(sb *Sandbox) SandboxView {
 	return SandboxView{
-		ID: sb.ID, Name: sb.Name, Status: sb.Status, Egress: sb.EgressLabel, EgressID: sb.CustomEgressID,
+		WebOnly: sb.webOnly(),
+		ID:      sb.ID, Name: sb.Name, Status: sb.Status, Egress: sb.EgressLabel, EgressID: sb.CustomEgressID,
 		Timezone: sb.Timezone, Locale: sb.Locale, LastError: redactCredentials(sb.LastError),
 		CreatedAt: sb.CreatedAt, UpdatedAt: sb.UpdatedAt,
 	}

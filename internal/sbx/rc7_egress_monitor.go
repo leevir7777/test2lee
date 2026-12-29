@@ -81,6 +81,7 @@ type ExitSurfaceStatus struct {
 // An aggregate address requires fresh, matching browser, terminal and CLI
 // evidence. Desktop has no independent address and can be idle.
 type ExitSandboxReport struct {
+	WebOnly             bool                         `json:"web_only,omitempty"`
 	AddressState        string                       `json:"address_state,omitempty"`
 	RecoveredAfterRetry bool                         `json:"recovered_after_retry,omitempty"`
 	SampleOrder         int64                        `json:"sample_order,omitempty"`
@@ -286,7 +287,7 @@ func (s *Service) GetExitMonitorReport() ExitMonitorReport {
 	report.Surfaces = nil
 	for id, item := range report.BySandbox {
 		sb, e := s.Store.GetSandbox(id)
-		if e != nil {
+		if e != nil || item.WebOnly != sb.webOnly() {
 			delete(report.BySandbox, id)
 			continue
 		}
@@ -295,6 +296,9 @@ func (s *Service) GetExitMonitorReport() ExitMonitorReport {
 		legacyCLI := cli.OK && (cli.Source != rc7SourceClaudePreflight || cli.APIHTTPStatus < 100)
 		if legacyCLI || sb.Locale != item.CheckedLocale || sb.Timezone != item.CheckedTimezone || sb.Status != StatusRunning || sb.CustomEgressID != item.EgressID || item.RouteRevision != s.Store.lineRevisionCounter(id) || desktop.IP != "" || desktop.LastIP != "" || (desktop.OK && desktop.ClientRoute == nil) {
 			report.BySandbox[id] = ExitSandboxReport{SandboxID: id, Name: sb.Name, Status: rc7StatusNotVerified, EgressID: sb.CustomEgressID, EgressLabel: sb.EgressLabel, Surfaces: map[string]ExitSurfaceStatus{}, Error: "沙箱设置或线路状态已变化，请重新检查。"}
+			continue
+		}
+		if sb.webOnly() {
 			continue
 		}
 		// Older builds counted lifetime bytes. Do not describe those values
@@ -923,7 +927,11 @@ func (r *ExitSandboxReport) compareCurrentAddresses() {
 	ips := map[bool]net.IP{}
 	complete := true
 	conflict := false
-	for _, key := range []string{rc7SurfaceBrowser, rc7SurfaceTerminal, rc7SurfaceClaudeCLI} {
+	required := []string{rc7SurfaceBrowser, rc7SurfaceTerminal, rc7SurfaceClaudeCLI}
+	if r.WebOnly {
+		required = required[:1]
+	}
+	for _, key := range required {
 		st, found := r.Surfaces[key]
 		ip := net.ParseIP(publicGuardIP(st.IP))
 		if !found || !st.OK || st.Stale || st.Degraded || (st.Status != "" && st.Status != rc7StatusHealthy) || ip == nil {
@@ -955,6 +963,9 @@ func (r *ExitSandboxReport) compareCurrentAddresses() {
 	default:
 		st := r.Surfaces[rc7SurfaceBrowser]
 		r.AddressState = "matched"
+		if r.WebOnly {
+			r.AddressState = "browser_only"
+		}
 		r.IP = net.ParseIP(publicGuardIP(st.IP)).String()
 		r.Geo, r.Source, r.ProxyKind, r.Endpoint = st.Geo, st.Source, st.ProxyKind, st.Endpoint
 	}
@@ -962,6 +973,7 @@ func (r *ExitSandboxReport) compareCurrentAddresses() {
 
 func rc7OverallReport(sb *Sandbox, surfaces map[string]ExitSurfaceStatus, intervalSec int, checked time.Time) ExitSandboxReport {
 	report := ExitSandboxReport{
+		WebOnly:       sb.webOnly(),
 		CheckedLocale: sb.Locale, CheckedTimezone: sb.Timezone,
 		SandboxID:   sb.ID,
 		Name:        sb.Name,
@@ -973,6 +985,9 @@ func rc7OverallReport(sb *Sandbox, surfaces map[string]ExitSurfaceStatus, interv
 		EgressLabel: sb.EgressLabel,
 	}
 	ordered := []string{rc7SurfaceBrowser, rc7SurfaceTerminal, rc7SurfaceClaudeCLI, rc7SurfaceClaudeDesktop}
+	if sb.webOnly() {
+		ordered = ordered[:1]
+	}
 	var firstFailure *ExitSurfaceStatus
 	maxFailures := 0
 	hasUnknown := false
@@ -1010,7 +1025,7 @@ func rc7OverallReport(sb *Sandbox, surfaces map[string]ExitSurfaceStatus, interv
 		report.ErrorClass = "exit_mismatch"
 		report.Error = "本轮检测到不同的出口地址"
 		report.Remediation = "请核对浏览器、终端和 Claude CLI 各自的代理。动态出口也可能产生不同地址。"
-	} else if report.AddressState != "matched" {
+	} else if report.AddressState != "matched" && report.AddressState != "browser_only" {
 		report.Status = "partial_unknown"
 		if report.AddressState == "mixed_family" {
 			report.ErrorClass = "exit_mixed_family"
@@ -1044,9 +1059,13 @@ func (s *Service) checkSandboxExitFor(ctx context.Context, sb *Sandbox, regional
 		return ExitSandboxReport{}, ctx.Err()
 	}
 
-	up, err := s.runtime.preflightRunning(ctx, sb)
-	if err != nil {
-		return ExitSandboxReport{}, fmt.Errorf("未能确认 WSL 运行状态：%w", err)
+	up := sb.Status == StatusRunning
+	if !sb.webOnly() {
+		var err error
+		up, err = s.runtime.preflightRunning(ctx, sb)
+		if err != nil {
+			return ExitSandboxReport{}, fmt.Errorf("未能确认沙箱运行状态：%w", err)
+		}
 	}
 	if !up {
 		report := ExitSandboxReport{}
@@ -1070,29 +1089,32 @@ func (s *Service) checkSandboxExitFor(ctx context.Context, sb *Sandbox, regional
 	}
 	started := time.Now().UTC()
 	rev := s.Store.lineRevisionCounter(sb.ID)
-	client := s.beginDesktopSample(ctx, sb)
-	// The API and the terminal have distinct evidence and budgets. Always
-	// join before persisting or returning so no probe outlives this sample.
-	cli := make(chan ExitSurfaceStatus, 1)
-	go func() { cli <- s.probeClaudeCLISurface(ctx, sb) }()
-	browserRaw := s.probeBrowserSurfaceFor(ctx, sb, regional)
-	terminalRaw := s.probeGuestAuthenticatedExit(ctx, sb, rc7SurfaceTerminal)
-	cliRaw := <-cli
-	desktopRaw := desktopSurfaceStatus(sb, <-client, browserRaw)
-	desktopRaw, _ = s.reviewDesktopSample(ctx, sb, desktopRaw, desktopWindowState)
-	if ctx != nil && ctx.Err() != nil {
+	raws := make(map[string]ExitSurfaceStatus, 4)
+	if sb.webOnly() {
+		raws[rc7SurfaceBrowser] = s.probeBrowserSurfaceFor(ctx, sb, regional)
+	} else {
+		client := s.beginDesktopSample(ctx, sb)
+		// The API and the terminal have distinct evidence and budgets. Always
+		// join before persisting or returning so no probe outlives this sample.
+		cli := make(chan ExitSurfaceStatus, 1)
+		go func() { cli <- s.probeClaudeCLISurface(ctx, sb) }()
+		browserRaw := s.probeBrowserSurfaceFor(ctx, sb, regional)
+		terminalRaw := s.probeGuestAuthenticatedExit(ctx, sb, rc7SurfaceTerminal)
+		cliRaw := <-cli
+		desktopRaw := desktopSurfaceStatus(sb, <-client, browserRaw)
+		desktopRaw, _ = s.reviewDesktopSample(ctx, sb, desktopRaw, desktopWindowState)
+		inheritVerifiedGeo(&terminalRaw, browserRaw)
+		inheritVerifiedGeo(&cliRaw, browserRaw)
+
+		raws[rc7SurfaceBrowser] = browserRaw
+		raws[rc7SurfaceTerminal] = terminalRaw
+		raws[rc7SurfaceClaudeCLI] = cliRaw
+		raws[rc7SurfaceClaudeDesktop] = desktopRaw
+	}
+	if ctx.Err() != nil {
 		return ExitSandboxReport{}, ctx.Err()
 	}
 	checked = time.Now().UTC()
-	inheritVerifiedGeo(&terminalRaw, browserRaw)
-	inheritVerifiedGeo(&cliRaw, browserRaw)
-
-	raws := map[string]ExitSurfaceStatus{
-		rc7SurfaceBrowser:       browserRaw,
-		rc7SurfaceTerminal:      terminalRaw,
-		rc7SurfaceClaudeCLI:     cliRaw,
-		rc7SurfaceClaudeDesktop: desktopRaw,
-	}
 	surfaces := make(map[string]ExitSurfaceStatus, len(raws))
 	var report ExitSandboxReport
 
@@ -1123,19 +1145,22 @@ func (s *Service) checkSandboxExitFor(ctx context.Context, sb *Sandbox, regional
 	if global.BySandbox == nil {
 		global.BySandbox = map[string]ExitSandboxReport{}
 	}
-	var active, locale, tz string
+	var active, locale, tz, mode string
 	var status Status
 	var actualRev int
-	err = tx.QueryRowContext(ctx, `SELECT custom_egress_id,locale,timezone,status,
+	err = tx.QueryRowContext(ctx, `SELECT custom_egress_id,locale,timezone,status,mode,
         coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key=?),0)
-        FROM sandboxes WHERE id=?`, "line_rev:"+sb.ID, sb.ID).Scan(&active, &locale, &tz, &status, &actualRev)
+        FROM sandboxes WHERE id=?`, "line_rev:"+sb.ID, sb.ID).Scan(&active, &locale, &tz, &status, &mode, &actualRev)
 	if err != nil {
 		return ExitSandboxReport{}, err
 	}
-	if locale != sb.Locale || tz != sb.Timezone || active != sb.CustomEgressID || status != StatusRunning || rev != actualRev {
+	if mode != sb.Mode || locale != sb.Locale || tz != sb.Timezone || active != sb.CustomEgressID || status != StatusRunning || rev != actualRev {
 		return ExitSandboxReport{}, fmt.Errorf("%w: 检查期间沙箱设置或线路已更改，请重新检查", ErrLineRevisionConflict)
 	}
 	latestPrev := global.BySandbox[sb.ID]
+	if latestPrev.WebOnly != sb.webOnly() {
+		latestPrev = ExitSandboxReport{}
+	}
 	if ctx != nil && ctx.Err() != nil {
 		return ExitSandboxReport{}, ctx.Err()
 	}

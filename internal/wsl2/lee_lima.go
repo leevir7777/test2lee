@@ -23,6 +23,27 @@ var limaNameRE = regexp.MustCompile("^lee-sandbox-sbx-[a-f0-9]{16}$")
 
 func LimaInstanceName(name string) bool { return limaNameRE.MatchString(name) }
 
+// LimaInstanceVacant checks both Lee homes without creating directories,
+// starting limactl, or requiring a short enough path for an SSH socket.
+// Web-only sandboxes have never needed a VM, even on long home paths.
+func LimaInstanceVacant(name string) (bool, error) {
+	if !LimaInstanceName(name) {
+		return false, errors.New("虚拟机名称无效")
+	}
+	dir, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(dir) {
+		return false, errors.New("无法确认主目录")
+	}
+	for _, home := range []string{filepath.Join(dir, ".lee-sandbox", "lima"), filepath.Join(dir, shortLimaDir)} {
+		if _, err := os.Lstat(filepath.Join(home, name)); err == nil {
+			return false, nil
+		} else if !os.IsNotExist(err) {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 func LimaExecutable() (string, error) {
 	exe, err := limaBinary()
 	if err != nil {

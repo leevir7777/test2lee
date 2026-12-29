@@ -299,6 +299,16 @@ func (s *Service) StartTask(ctx context.Context, sandboxID string, req StartTask
 		return AITask{}, lockErr
 	}
 	defer unlock()
+	if usesLima || sb.webOnly() {
+		cur, err := s.Store.GetSandbox(sb.ID)
+		if err != nil || cur.CreatedAt != sb.CreatedAt || cur.Mode != sb.Mode {
+			return AITask{}, ErrLineRevisionConflict
+		}
+		if cur.webOnly() {
+			return AITask{}, errFullSandboxRequired
+		}
+		sb = cur
+	}
 	if sb.Status != StatusRunning {
 		return AITask{}, fmt.Errorf("%w: 沙箱未运行，无法启动任务", ErrInvalid)
 	}

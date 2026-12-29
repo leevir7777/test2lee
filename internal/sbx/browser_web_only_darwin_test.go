@@ -1,0 +1,275 @@
+package sbx
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+// The only reachable test site is a SOCKS responder for a reserved name.
+// Both the browser and the HTTPS challenge have to reach it through the
+// sandbox's actual packaged proxy. No guest, external network or system CA
+// change is needed. Never synthesize the result of the network check.
+func TestMacBundledBrowserWebOnly(t *testing.T) {
+	if os.Getenv("LEE_TEST_BUNDLED_BROWSER") != "1" || os.Getenv("LEE_MAC_GUI_SMOKE") != "1" {
+		t.Skip("requires the staged native GUI application")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 110*time.Second)
+	defer cancel()
+	// Keep the same short, private HOME used by the VM lifecycle tests.
+	// Stop and Delete check that no previous guest exists at this identity.
+	root, err := os.MkdirTemp("/private/tmp", "lw")
+	r34must(t, err)
+	t.Cleanup(func() { os.RemoveAll(root) })
+	t.Setenv("HOME", root)
+	t.Setenv("LIMA_HOME", filepath.Join(root, "no-vm"))
+	t.Setenv("LEE_SANDBOX_HOST_SSH", filepath.Join(root, ".ssh"))
+	for _, key := range []string{"LEE_SANDBOX_STATE_DB", "LEE_SANDBOX_DB_PATH", "LEE_SANDBOX_SINGBOX", "LEE_SANDBOX_CANDIDATE"} {
+		t.Setenv(key, "")
+	}
+	p := Paths{Local: filepath.Join(root, "Web Data"), Roaming: filepath.Join(root, "Web Settings")}
+	s, err := OpenAt(p)
+	r34must(t, err)
+	t.Cleanup(func() { s.Close() })
+	if s.Store == nil {
+		t.Fatal("temporary workbench did not start")
+	}
+	unexpected := errors.New("browser-only mode attempted to use a VM")
+	s.runtime.createHook = func(context.Context, *Sandbox, Ports, io.Writer) error { return unexpected }
+	s.runtime.runningContextFn = func(context.Context, string) (bool, error) { return false, unexpected }
+	s.runtime.startFn = func(context.Context, *Sandbox, io.Writer) error { return unexpected }
+	s.runtime.stopFn = func(*Sandbox) error { return unexpected }
+
+	// Reuse the standard Go test certificate and trust it only in this
+	// short-lived client. No request goes to the httptest listener itself.
+	cert := httptest.NewTLSServer(http.NotFoundHandler())
+	defer cert.Close()
+	trust := cert.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	trust.ServerName = "127.0.0.1"
+	nonce := randomHex(24)
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	r34must(t, err)
+	defer listener.Close()
+	served := make(chan bool, 8)
+	go func() {
+		for {
+			c, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go macBrowserLocalSite(c, served, cert.TLS, nonce)
+		}
+	}()
+	eg := &Egress{ID: NewEgressID(), Name: "Local browser check", CreatedAt: now(), UpdatedAt: now(),
+		ProxyConfigJSON: jsonText(map[string]any{"type": "socks", "version": "5", "server": "127.0.0.1",
+			"server_port": listener.Addr().(*net.TCPAddr).Port})}
+	r34must(t, s.Store.CreateEgress(eg))
+	sb, err := s.Create(withCreationFeatures(ctx, []string{"browser"}), "web-smoke", eg.ID, nil)
+	r34must(t, err)
+	fs, err := s.sandboxFeatures(sb.ID)
+	r34must(t, err)
+	if !sb.webOnly() || sb.Status != StatusStopped || !slices.Equal(fs, []string{"browser"}) {
+		t.Fatal("browser-only creation did not persist a stopped browser environment")
+	}
+	dir := p.BrowserDir(sb.ID)
+	t.Cleanup(func() {
+		if _, e := s.Store.GetSandbox(sb.ID); e == nil {
+			cleanup, stop := context.WithTimeout(context.Background(), 12*time.Second)
+			defer stop()
+			_ = s.CloseBrowser(cleanup, sb.ID)
+			_ = StopProxyAt(dir)
+		}
+	})
+	r34must(t, s.writeKernelSetting(sb.ID, KernelSingbox))
+	ports, err := p.LookupPorts(sb.ID)
+	r34must(t, err)
+	want := nonce
+	setR07BrowserHook(t, func(ctx context.Context, box *Sandbox, actual Ports) GuestDataPlaneResult {
+		if box.ID != sb.ID || actual != ports {
+			return GuestDataPlaneResult{Status: GuestDataPlaneFailed}
+		}
+		return probeSOCKS5HTTPS(ctx, fmt.Sprintf("127.0.0.1:%d", actual.BrowserSocks), "", "",
+			"https://lee-check.invalid/proof", want, trust, 6*time.Second)
+	})
+	old := LaunchURLs
+	t.Cleanup(func() { LaunchURLs = old })
+	LaunchURLs = []string{"http://lee-check.invalid/browser"}
+	r34must(t, s.Start(ctx, sb.ID, nil))
+	assertNetwork := func() trafficInstance {
+		t.Helper()
+		row, err := s.Store.GetSandbox(sb.ID)
+		r34must(t, err)
+		bound, err := p.LookupPorts(sb.ID)
+		r34must(t, err)
+		if !row.webOnly() || row.Status != StatusRunning || row.CustomEgressID != eg.ID || bound != ports ||
+			!s.proxyIdentityMatches(ports, row, KernelSingbox) {
+			t.Fatal("browser-only network was not running on its own proxy")
+		}
+		r34must(t, s.verifyLaunchRoute(row, ports))
+		// Lines verifies the local route. It must not imply any public IP
+		// measurement succeeded against this explicitly offline fixture.
+		lines, err := s.Lines(sb.ID)
+		r34must(t, err)
+		if lines.RouteState != "verified" || lines.Active != eg.ID || lines.Verification != nil ||
+			len(lines.Lines) != 1 || !lines.Lines[0].Active || lines.Lines[0].EgressID != eg.ID {
+			t.Fatal("Lines did not identify the running local route")
+		}
+		instance, ok := s.trafficInstance(row, KernelSingbox)
+		if !ok || instance.PID <= 0 || instance.StartedMS <= 0 {
+			t.Fatal("missing proxy instance")
+		}
+		return instance
+	}
+	open := func(count int) *browserControl {
+		t.Helper()
+		got, err := s.OpenBrowser(ctx, sb.ID, nil)
+		r34must(t, err)
+		c := s.macWindowControl(sb)
+		if got != ports || c == nil || c.req.Exe != bundledChromiumPath() || !c.req.ownsPipe() {
+			t.Fatal("wrong browser-only process, pipe or listener")
+		}
+		if count == 1 {
+			select {
+			case <-served:
+			case <-time.After(12 * time.Second):
+				t.Fatal("browser did not navigate through its network")
+			}
+		}
+		requireBrowserScreens(t, c.req, count)
+		if len(s.macBrowserWindows(ctx, sb)) != count {
+			t.Fatal("managed browser window count disagrees with WindowServer")
+		}
+		return c
+	}
+	stop := func(c *browserControl) {
+		t.Helper()
+		r34must(t, s.Stop(ctx, sb.ID, nil))
+		row, err := s.Store.GetSandbox(sb.ID)
+		r34must(t, err)
+		if row.Status != StatusStopped || c.req.ownsPipe() || processAlive(c.req.PID) || browserPID(dir) != 0 ||
+			darwinListenerPID(ports.BrowserSocks) != 0 || darwinListenerPID(ports.ClashAPI) != 0 ||
+			darwinListenerPID(ports.VMSocks) != 0 {
+			t.Fatal("browser-only stop left an active window, proxy listener or browser record")
+		}
+	}
+	initial := assertNetwork()
+	first := open(1)
+	if second := open(2); second != first {
+		t.Fatal("second window replaced the managed browser")
+	}
+	r34must(t, s.ShowBrowser(ctx, sb.ID))
+	previous := s.macBrowserWindows(ctx, sb)
+	if len(previous) != 2 {
+		t.Fatal("missing browser windows before restart")
+	}
+	// Every other destination is rejected by the local SOCKS responder.
+	// The restart must replace sing-box but must report the lack of public
+	// exit evidence. A successful control-plane read cannot satisfy that.
+	report, restartErr := s.RestartSandboxNetwork(ctx, sb.ID, eg.ID)
+	if restartErr == nil || !strings.Contains(restartErr.Error(), "出口尚未核实") ||
+		report.RouteState == "verified" || report.Verification != nil {
+		t.Fatalf("expected an unverified public exit after local restart, got %v", restartErr)
+	}
+	current := assertNetwork()
+	if current == initial || current.PID == initial.PID || processAlive(initial.PID) {
+		t.Fatal("restart did not replace and reap the original sing-box process")
+	}
+	after := s.macBrowserWindows(ctx, sb)
+	if s.macWindowControl(sb) != first || len(after) != 2 || after[0].id != previous[0].id || after[1].id != previous[1].id {
+		t.Fatal("proxy restart changed the original browser instance, windows or tabs")
+	}
+	checkBrowserReloadAfterRestart(t, ctx, first, served)
+	t.Log("Verified new sing-box process, unchanged ports and selection, live original browser and unverified public exit")
+	want = nonce + "-mismatch"
+	if _, err := s.OpenBrowser(ctx, sb.ID, nil); err == nil || !strings.Contains(err.Error(), "proxy_unavailable") {
+		t.Fatal("incorrect TLS response did not prevent opening another window")
+	}
+	want = nonce
+	requireBrowserScreens(t, first.req, 2)
+	r34must(t, s.CloseBrowser(ctx, sb.ID))
+	assertNetwork()
+	stop(first)
+	second := open(1) // A click on a stopped environment starts its network first.
+	assertNetwork()
+	stop(second) // Stop must also close a live browser.
+	profile, err := os.Lstat(browserProfileDir(p, sb.ID))
+	r34must(t, err)
+	for _, webOnly := range []bool{false, true} {
+		requested, expected := []string{"terminal"}, ModeSandbox
+		if webOnly {
+			requested, expected = nil, ModeWebOnly
+		}
+		features, mode, err := s.updateSandboxFeatures(ctx, sb.ID, requested, webOnly)
+		r34must(t, err)
+		fresh, err := s.Store.GetSandbox(sb.ID)
+		r34must(t, err)
+		saved, err := os.Lstat(browserProfileDir(p, sb.ID))
+		r34must(t, err)
+		if mode != expected || fresh.Mode != expected || fresh.CreatedAt != sb.CreatedAt || fresh.Status != StatusStopped ||
+			fresh.CustomEgressID != eg.ID || !slices.Contains(features, "browser") || slices.Contains(features, "terminal") == webOnly ||
+			!profile.IsDir() || !os.SameFile(profile, saved) {
+			t.Fatal("offline mode change altered the environment or browser profile")
+		}
+	}
+	// DeleteRuntimeEx also owns cleanup of host directories. Exercise the
+	// actual deletion path after proving no VM has been provisioned.
+	pending, err := s.webOnlyUnprovisioned(sb)
+	r34must(t, err)
+	if !pending {
+		t.Fatal("offline mode change unexpectedly provisioned a guest")
+	}
+	r34must(t, s.DeleteWithOptions(ctx, sb.ID, DeleteOptions{Permanent: true}, nil))
+	if _, err := s.Store.GetSandbox(sb.ID); err == nil {
+		t.Fatal("browser-only sandbox survived permanent deletion")
+	}
+	if _, err := os.Lstat(browserProfileDir(p, sb.ID)); !os.IsNotExist(err) {
+		t.Fatal("browser-only profile survived permanent deletion")
+	}
+	t.Log("Verified browser-only Create, Start, SOCKS/TLS, multi-window, failed nonce, Close, cold Open, Stop, mode round trip and permanent Delete")
+}
+
+func checkBrowserReloadAfterRestart(t *testing.T, ctx context.Context, c *browserControl, served <-chan bool) {
+	t.Helper()
+	r34must(t, c.req.verify())
+	var tabs struct {
+		TargetInfos []struct{ Type, TargetID, URL string }
+	}
+	r34must(t, json.Unmarshal(c.session.send("Target.getTargets", nil), &tabs))
+	w := browserDocumentWatch{session: c.session}
+	for _, target := range tabs.TargetInfos {
+		if target.Type == "page" && target.URL == "http://lee-check.invalid/browser" {
+			w.ids[0] = target.TargetID
+			break
+		}
+	}
+	if w.ids[0] == "" || !w.attachTab(ctx, 0) {
+		t.Fatal("original tab unavailable after network restart")
+	}
+	select {
+	case <-served:
+		t.Fatal("unexpected test traffic before reload")
+	default:
+	}
+	if !w.call(ctx, w.attached[0], "Page.reload", map[string]any{"ignoreCache": true}, &struct{}{}) {
+		t.Fatal("could not reload the original browser document")
+	}
+	select {
+	case <-served:
+		r34must(t, c.req.verify())
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	case <-time.After(12 * time.Second):
+		t.Fatal("original tab did not reach the reserved test site through the replacement proxy")
+	}
+}

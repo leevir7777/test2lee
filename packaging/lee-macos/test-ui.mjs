@@ -91,6 +91,32 @@ test('Mac wizard offers a bundled browser and Claude Desktop without Windows ins
   assert.equal(state.envBusy, undefined);
 });
 
+test('Mac with no virtualization can create a browser-only sandbox when both local components are present', async () => {
+  const {context:ctx,nodes,state} = mount('darwin');
+  state.env={ready:false,wsl:{usable:false}};
+  ctx.$('env-wizard').previousElementSibling=ctx.$('view-setup-summary');
+  ctx.renderEnvironment();
+  ctx.drawTools('create');
+  assert.equal(nodes['env-summary'].textContent,'仅浏览器模式可用');
+  const create = nodes['env-steps'].kids.at(-1).kids.at(-1).kids[0];
+  assert.equal(create.text,'新建沙箱');
+  assert.ok(!create.disabled);
+  const tools = nodes['create-choices'].kids.map(label=>label.kids.at(-1));
+  assert.deepEqual(Array.from(tools.filter(t=>!t.disabled && t.checked),t=>t.value),['browser']);
+  assert.ok(tools.filter(t=>t.value!=='browser').every(t=>t.disabled));
+  assert.equal(ctx.createsBrowserOnly(['browser','terminal']),false);
+  assert.equal(ctx.createsBrowserOnly(['browser']),true);
+  await ctx.installSelectedTools('create',['browser'],{});
+  await assert.rejects(ctx.installSelectedTools('create',['terminal','browser'],{}),/Lima/);
+  state.setup.items.find(i=>i.key==='sing_box').present=false;
+  assert.equal(ctx.macBrowserReady(),false);
+  await assert.rejects(ctx.installSelectedTools('create',['browser'],{}),/Lima/);
+  const win = mount('windows');
+  assert.equal(win.context.macBrowserReady(),false);
+  assert.equal(win.context.createsBrowserOnly(['browser']),false);
+  assert.equal(win.context.hasFeature({web_only:true},'terminal'),true);
+});
+
 test('Mac installs the official desktop through the chosen route once and reuses it', async () => {
   const {context, state} = mount('darwin');
   context.drawTools('feature', {features:['terminal']});
@@ -223,6 +249,142 @@ test('Windows retains the already running Desktop wake path',async()=>{
 
 // Render the shared form and invoke its real click handlers. No OS dialog,
 // running guest, external DOM package or live HTTP service is needed.
+function browserOnlyFixture(status='stopped') {
+  const {context:ctx,state,sb,nodes}=mountDesktop();
+  Object.assign(sb,{web_only:true,status,features:['desktop','terminal']});
+  delete state.clients;
+  const nop=()=>{}, calls=[], launches=[];
+  Object.assign(ctx,{
+    window:{}, state, detailAISeq:0, detailCatalog:null, forgetLogin:nop, statusBadge:s=>s,
+    getJSON:async path=>{ calls.push(path); return {settings:{}}; },
+    runAction:async (item,action)=>launches.push([item.id,action]),
+    renderLogin:nop,renderKeysSection:nop,renderTrafficTab:nop,renderUsageTab:nop,
+    renderSessionsTab:nop,renderLinesTab:nop,renderNodesTab:nop,renderEngineTab:nop,
+    renderEgressTab:nop,renderClaudeTab:nop,renderBrowserTab:nop,renderEnvironmentTab:nop,
+    bindBrowserStatus(node){ nodes['dash-cards']=node; node.refreshBrowser=nop; },
+    refreshLiveExit:nop,routeActionScope:nop,routeActionsPending:new Map(),routeNotices:()=>[],
+    networkRestartButton:nop,exitPairNode:nop,overviewExitSample:nop,renderExitMonitorSection:nop,
+    POLL_MS:1000,clearTimeout:nop,setTimeout:nop,STATUS_LABEL:{stopped:'已停止',running:'运行中'},
+    section:(name,...kids)=>ctx.el('section',{name},...kids)
+  });
+  const build=ctx.el;
+  ctx.el=(tag,attrs,...kids)=>Object.assign(build(tag,attrs,...kids),{
+    isConnected:true,children:kids,dataset:{},setAttribute:nop,
+    append(...more){this.kids.push(...more);}
+  });
+  const part=(start,end)=>detailScript.slice(detailScript.indexOf(start),detailScript.indexOf(end,detailScript.indexOf(start)));
+  vm.runInContext([
+    section('function exitForCurrentRoute(', 'function sandboxExitRow('),
+    part('const DETAIL_TABS =','const TELEMETRY_LABEL'),
+    part('async function openDetail(', 'function overviewExitSample('),
+    part('function syncDetailHeader(', 'async function runDetailAction('),
+    part('const DETAIL_GROUPS =', 'let saveDetailSeq'),
+    part('function pair(', 'function renderVerifySection('),
+    part('let statsTimer =', 'function sampleRates('),
+    part('function renderMacSandboxMode(', 'function renderEnvironmentTab(')
+  ].join('\n'),ctx);
+  return {ctx,state,sb,nodes,launches,calls};
+}
+
+test('Mac browser-only detail ignores stale guest features, deep links and stats, and opens the browser on demand', async ()=>{
+  const {ctx,sb,nodes,launches,calls}=browserOnlyFixture();
+  await ctx.openDetail(sb,'claude');
+  assert.equal(ctx.detail.tab,'overview');
+  assert.deepEqual(Array.from(nodes['detail-tabs'].kids,n=>n.text),['总览','网络线路','浏览器','环境设置']);
+  assert.equal(nodes['detail-login'].hidden,true);
+  assert.equal(nodes['detail-terminal'].hidden,true);
+  assert.equal(nodes['detail-desktop'].hidden,true);
+  assert.equal(nodes['detail-browser'].disabled,false);
+  assert.equal(nodes['detail-browser'].hidden,false);
+  assert.equal(ctx.cardClaudeButtons(sb).length,0);
+  assert.doesNotMatch(JSON.stringify(nodes['detail-body']),/SSH|完整沙箱|资源占用/);
+  assert.deepEqual(calls,['/api/sandboxes/existing/settings','/api/sandboxes/existing/traffic?days=7']);
+  await nodes['detail-browser'].onclick();
+  await ctx.runDetailAction(sb.id,'browser-google');
+  sb.status='running';
+  ctx.syncDetailHeader();
+  assert.equal(nodes['detail-add-feature'].disabled,true);
+  assert.equal(nodes['detail-power'].disabled,false);
+  await ctx.runDetailAction(sb.id,'claude-code');
+  await ctx.runDetailAction(sb.id,'terminal');
+  await ctx.runDetailAction(sb.id,'desktop');
+  await nodes['detail-power'].onclick();
+  assert.deepEqual(launches,[['existing','browser'],['existing','browser-google'],['existing','stop']]);
+  assert.ok(!calls.some(path=>/claude|stats|ssh|mounts/.test(path)));
+});
+
+test('Enabling the full sandbox adds terminal once and reloads its authoritative mode',async()=>{
+  const {ctx,sb,nodes,state}=browserOnlyFixture();
+  const posts=[];
+  const dlg=ctx.$('feature-dialog');
+  dlg.showModal=()=>{dlg.open=true;};
+  dlg.close=()=>{dlg.open=false;};
+  Object.assign(ctx,{
+    lockWizard:(id,busy)=>{ctx.$(id+'-submit').disabled=busy;},
+    toolError:(_,msg)=>assert.fail(msg),
+    postJSON:async (path,body)=>{posts.push([path,JSON.parse(JSON.stringify(body))]);return {};},
+    refresh:async()=>{
+      posts.push('refresh');
+      state.sandboxes=[{...sb,web_only:false,features:['browser','terminal']}];
+      ctx.syncDetailHeader();
+    }
+  });
+  vm.runInContext(section('function openFeatureDialog(', 'let createPage ='),ctx);
+  ctx.openFeatureDialog(sb);
+  nodes['feature-choices'].querySelectorAll=()=>nodes['feature-choices'].kids.map(x=>x.kids.at(-1)).filter(x=>x.checked&&!x.disabled);
+  const submit=()=>nodes['feature-form'].onsubmit({preventDefault(){}});
+  await Promise.all([submit(),submit()]);
+  assert.deepEqual(posts,[['/api/sandboxes/existing/features',{features:['terminal']}],'refresh']);
+  assert.equal(ctx.detail.sb.web_only,false);
+  assert.equal(nodes['detail-terminal'].hidden,false);
+  assert.equal(dlg.open,false);
+});
+
+test('Mac browser-only exit samples cannot certify the full sandbox, or vice versa',()=>{
+  const {ctx,sb}=browserOnlyFixture('running');
+  const web={sandbox_id:sb.id,web_only:true,address_state:'browser_only',ip:'192.0.2.3'};
+  const full={...web,web_only:false,address_state:'matched'};
+  assert.equal(ctx.monitorAddress(ctx.exitForCurrentRoute(sb,web)),web.ip);
+  assert.equal(ctx.exitForCurrentRoute(sb,full),null);
+  assert.equal(ctx.monitorAddress({...web,address_state:'matched'}),'');
+  sb.web_only=false;
+  assert.equal(ctx.exitForCurrentRoute(sb,web),null);
+  assert.equal(ctx.monitorAddress({...full,address_state:'browser_only'}),'');
+  assert.equal(ctx.monitorAddress(ctx.exitForCurrentRoute(sb,full)),full.ip);
+});
+
+test('Mac mode changes require stopped state and recheck selection after confirmation',async()=>{
+  const {ctx,sb,nodes}=browserOnlyFixture('running');
+  const posts=[];
+  Object.assign(sb,{web_only:false,features:['terminal']});
+  Object.assign(ctx,{nativeConfirm:async()=>true,refresh:async()=>posts.push('refresh'),
+    postJSON:async(url,data)=>posts.push([url,JSON.parse(JSON.stringify(data))]),
+    openFeatureDialog:item=>posts.push(item.id)});
+  const mode=()=>{
+    const body=ctx.el('div',{});
+    ctx.renderMacSandboxMode(body);
+    return body.kids[0].kids[1].kids[1];
+  };
+  ctx.detail.tab='environment';
+  assert.equal(mode().disabled,true);
+  sb.status='stopped';
+  const button=mode();
+  assert.equal(button.disabled,false);
+  const pending=button.click();
+  ctx.detailSeq++;
+  await pending;
+  assert.equal(posts.length,0);
+  await mode().click();
+  assert.deepEqual(posts,[['/api/sandboxes/existing/features',{browser_only:true}],'refresh']);
+  sb.web_only=true;
+  await mode().click();
+  assert.equal(posts.at(-1),sb.id);
+  ctx.drawTools('feature',sb);
+  const terminal=nodes['feature-choices'].kids[0].kids.at(-1);
+  assert.equal(terminal.checked,true);
+  assert.equal(terminal.disabled,false);
+});
+
 function mountForm(hostOs, status = 'stopped', mounts = []) {
   function createElement(tag) {
     return {

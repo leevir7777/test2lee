@@ -26,6 +26,9 @@ const guestExecKillWait = 5 * time.Second
 // A stopped sandbox needs no WSL call. A failed runtime query must not be
 // collapsed to "stopped" or treated as proof of a working proxy.
 func (r *Runtime) preflightRunning(ctx context.Context, sb *Sandbox) (bool, error) {
+	if sb.webOnly() {
+		return false, errFullSandboxRequired
+	}
 	if sb == nil || sb.Status != StatusRunning {
 		return false, nil
 	}
@@ -87,6 +90,9 @@ func (r *Runtime) guestScriptContext(ctx context.Context, sb *Sandbox, user, scr
 	}
 	if sb == nil {
 		return "", errors.New("sbx: nil sandbox")
+	}
+	if sb.webOnly() {
+		return "", errFullSandboxRequired
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err

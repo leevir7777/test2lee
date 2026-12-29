@@ -366,6 +366,9 @@ func (s *Service) openClaudeDesktop(ctx context.Context, id string, restart *des
 		return nil, err
 	}
 
+	if sb.webOnly() {
+		return nil, errFullSandboxRequired
+	}
 	if restart != nil && (id != sb.ID || sb.ID != restart.Target.Record.Sandbox || sb.CreatedAt != restart.Target.Created || runtime.GOOS != "windows") {
 		return nil, s.expiredDesktopRestart()
 	}

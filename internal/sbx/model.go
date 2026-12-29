@@ -24,10 +24,10 @@ const (
 	StatusUnknown  Status = "unknown"
 )
 
-// The fixed choices a sandbox is created with. Code Sandbox has one mode and
-// one Windows runtime; the same values are written here.
+// Persistent sandbox settings. Older records represent full environments.
 const (
 	ModeSandbox        = "sandbox"
+	ModeWebOnly        = "web-only"
 	RuntimeWSL2        = "wsl2"
 	ClaudeModeIsolated = "isolated"
 
@@ -167,10 +167,12 @@ func jsonText(v any) string {
 	return string(b)
 }
 
-// NewSandbox returns a sandbox with Code Sandbox's defaults filled in:
-// headless WSL2 runtime, isolated Claude integration, the built-in telemetry
-// blocks, 4 CPUs and 8 GiB, random root and workspace passwords, and password
-// SSH access on.
+// A browser-only sandbox has a network lifecycle but no running guest.
+func (sb *Sandbox) webOnly() bool {
+	return sb != nil && sb.Mode == ModeWebOnly
+}
+
+// NewSandbox returns a full environment unless creation explicitly opts out.
 func NewSandbox(name string) *Sandbox {
 	ts := now()
 	return &Sandbox{

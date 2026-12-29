@@ -412,6 +412,9 @@ func (s *Service) LoginAccess(id, user string) (SSHAccessConfig, error) {
 	if err != nil {
 		return SSHAccessConfig{}, err
 	}
+	if sb.webOnly() {
+		return SSHAccessConfig{}, errFullSandboxRequired
+	}
 	opt := accessOf(sb)
 	if user == "" {
 		user = "workspace"

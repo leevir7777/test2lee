@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(github.ref_name == 'mac-arm-qa' && '[{"platform":"macos-arm64","runner":"macos-15"}]' || github.ref_name == 'mac-qa' && '[{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]' || '[{"platform":"windows-amd64","runner":"windows-2025"},{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]') }}
+        include: ${{ fromJSON(github.ref_name == 'mac-arm-qa' && '[{"platform":"macos-arm64","runner":"macos-26"}]' || github.ref_name == 'mac-qa' && '[{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]' || '[{"platform":"windows-amd64","runner":"windows-2025"},{"platform":"macos-arm64","runner":"macos-latest"},{"platform":"macos-amd64","runner":"macos-15-intel"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
     defaults:
@@ -84,7 +84,7 @@ jobs:
         if: ${{ !cancelled() && runner.os == 'macOS' && env.LEE_VERSION != '' }}
         run: |
           set -euo pipefail
-          go test -v -timeout 120s -mod=readonly -count=1 -run '^Test(WebKitBoundSession|DesktopWebViewPrivateStore|Lima.*|MacArchiveAndLogKeyIsolation)$' ./internal/sbx ./cmd/leesandbox ./internal/wsl2
+          go test -v -timeout 120s -mod=readonly -count=1 -run '^Test(WebKitBoundSession|DesktopWebViewPrivateStore|Lima.*|WebOnly.*|BrowserOnly.*|MacArchiveAndLogKeyIsolation)$' ./internal/sbx ./cmd/leesandbox ./internal/wsl2
       - name: Check packaged ARM Linux service in a separate offline software VM
         if: ${{ success() && github.ref_name == 'mac-arm-qa' && matrix.platform == 'macos-arm64' }}
         timeout-minutes: 25

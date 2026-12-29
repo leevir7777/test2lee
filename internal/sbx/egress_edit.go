@@ -269,7 +269,7 @@ func (s *Service) applyEgressEdit(before, candidate Egress, ops egressEditOps, e
 		}
 		defer unlock()
 		fresh, err := s.Store.GetSandbox(sb.ID)
-		if err != nil || fresh.CreatedAt != sb.CreatedAt || fresh.Status != sb.Status || fresh.CustomEgressID != sb.CustomEgressID {
+		if err != nil || fresh.CreatedAt != sb.CreatedAt || fresh.Mode != sb.Mode || fresh.Status != sb.Status || fresh.CustomEgressID != sb.CustomEgressID {
 			return errEditChanged
 		}
 		rev, err := s.Store.Setting(lineRevKey(sb.ID))

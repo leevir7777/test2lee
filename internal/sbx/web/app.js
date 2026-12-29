@@ -607,7 +607,7 @@ function currentExitFlagInfo(sb) {
 function monitorFlagInfo(item) {
   const region = item?.surfaces?.browser?.diagnostics?.region;
   if (region && region.state !== 'confirmed') return null;
-  if (!item?.sandbox_id || !item.ok || item.degraded || item.stale || item.status === 'partial_unknown' || item.address_state !== 'matched') return null;
+  if (!item?.sandbox_id || !item.ok || item.degraded || item.stale || item.status === 'partial_unknown' || !monitorAddress(item)) return null;
   const sb = state.sandboxes.find(s => s.id === item.sandbox_id);
   if (!exitForCurrentRoute(sb, item)) return null;
   const live = currentExitFlagInfo(sb);
@@ -727,11 +727,19 @@ function exitSummary(info) {
 
 function exitForCurrentRoute(sb, item) {
   if (!sb || sb.status !== 'running' || !item || item.sandbox_id !== sb.id) return null;
+  // Monitor results are bound to the sandbox mode. Independent live-IPs
+  // have neither surfaces nor address_state.
+  if (globalThis.leeOnMac && (item.surfaces || item.address_state || item.web_only) && !!sb.web_only !== !!item.web_only) return null;
   if (!currentNetworkSample(sb.id, item)) return null;
   if ((item.egress_id || '') !== (sb.egress_id || '')) return null;
   if (item.checked_locale && item.checked_locale !== sb.locale) return null;
   if (item.checked_timezone && item.checked_timezone !== sb.timezone) return null;
   return item;
+}
+
+function monitorAddress(item) {
+  const expected = globalThis.leeOnMac && item?.web_only === true ? 'browser_only' : 'matched';
+  return item?.address_state === expected ? item.ip : '';
 }
 
 // A restart keeps both sandbox and route IDs. Reject reads in flight across
@@ -807,12 +815,14 @@ function renderSandboxes() {
   $('sandbox-count').textContent = items.length ? `${items.length} 个` : '';
   for (const sb of items) {
     const isRunning = sb.status === 'running';
+    const webOnly = globalThis.leeOnMac && sb.web_only === true;
     const isBusy = sb.status === 'starting' || state.busy.has(sb.id) || detailActionsPending.has(sb.id);
     const actions = el('div', { class: 'sandbox-actions' });
 
+    const stopTitle = webOnly ? '关闭浏览器和代理，保留浏览器资料' : (globalThis.leeOnMac ? '关闭浏览器、桌面版、终端和虚拟机，保留文件' : '关闭此沙箱的浏览器、Claude Desktop、终端和 WSL，保留文件');
     const playBtn = isRunning
-      ? cardButton('停止', 'stop', () => runAction(sb, 'stop'), { title: (globalThis.leeOnMac ? '关闭浏览器、桌面版、终端和虚拟机，保留文件' : '关闭此沙箱的浏览器、Claude Desktop、终端和 WSL，保留文件') })
-      : cardButton('启动', 'play', () => runAction(sb, 'start'), { title: '启动沙箱：发行版、SSH 访问和宿主代理' });
+      ? cardButton('停止', 'stop', () => runAction(sb, 'stop'), {title:stopTitle})
+      : cardButton('启动', 'play', () => runAction(sb, 'start'), {title:webOnly ? '启动浏览器网络' : '启动沙箱：发行版、SSH 访问和宿主代理'});
     playBtn.disabled = isBusy || sb.status === 'creating';
 
     const browserBtn = cardButton('新开浏览器', 'browser', () => {
@@ -822,7 +832,7 @@ function renderSandboxes() {
     }, {
       primary: isRunning, title: '经沙箱代理打开指纹浏览器（同一指纹可开多个窗口）',
     });
-    browserBtn.disabled = isBusy || !isRunning;
+    browserBtn.disabled = isBusy || (!isRunning && !(webOnly && sb.status === 'stopped'));
 
     const sshBtn = cardButton('SSH', 'terminal', (ev) => (ev && ev.shiftKey ? showSSH(sb) : openSSH(sb)), {
       title: '直接在新终端窗口里 SSH 进入沙箱，Shift+点击设置账号、密码与别名',
@@ -830,13 +840,13 @@ function renderSandboxes() {
     sshBtn.disabled = isBusy;
 
     const detailBtn = cardButton('设置', 'settings', (ev) => { ev && ev.stopPropagation(); selectSandbox(sb.id); openDetail(sb).catch((e) => toast(e.message, true)); }, {
-      title: '总览、出口代理、Claude、浏览器和环境设置',
+      title: webOnly ? '仅浏览器' : '总览、出口代理、Claude、浏览器和环境设置',
     });
     detailBtn.disabled = isBusy;
 
     actions.append(playBtn);
     if (!isRunning && sb.status !== 'creating' && sb.status !== 'starting') {
-      const cleanup = cardButton('关闭残留进程', 'stop', () => runAction(sb, 'stop'), { title: (globalThis.leeOnMac ? '关闭浏览器、桌面版、终端和虚拟机，保留文件' : '关闭此沙箱的浏览器、Claude Desktop、终端和 WSL，保留文件') });
+      const cleanup = cardButton('关闭残留进程', 'stop', () => runAction(sb, 'stop'), {title:stopTitle});
       cleanup.disabled = isBusy;
       actions.append(cleanup);
     }
@@ -862,7 +872,7 @@ function renderSandboxes() {
         el('span', { class: 'sandbox-avatar', text: (sb.name || '?').slice(0, 1).toUpperCase() }),
         el('div', { class: 'sandbox-title' },
           el('strong', { class: 'sandbox-name', text: sb.name, title: sb.name }),
-          el('span', { class: 'sandbox-id', text: sb.id }),
+          el('span', { class: 'sandbox-id', text: webOnly ? '仅浏览器' + ' · ' + sb.id : sb.id, title:sb.id }),
         ),
         statusBadge(sb.status),
         delBtn,
@@ -1055,7 +1065,7 @@ function renderLiveExitUI() {
   if (chipDot) chipDot.className = 'status-dot ' + (ok ? 'ok' : (info && info.error ? 'warn' : ''));
 
   if ($('hero-exit-text')) {
-    $('hero-exit-text').textContent = state.env && state.env.ready
+    $('hero-exit-text').textContent = state.env?.ready || (globalThis.leeOnMac && macBrowserReady())
       ? (ok ? `实时出口 ${summary}` : (info && info.error ? failure : '正在探测出口 IP…'))
       : (ok ? `实时出口 ${summary}` : '正在探测出口 IP…');
     $('hero-exit-dot').className = 'status-dot ' + (ok ? 'ok' : (info && info.error ? 'warn' : ''));
@@ -1140,7 +1150,7 @@ function renderExitMonitorTop() {
   const surfaceRows = target ? Object.values(target.surfaces || {}) : [];
   const failures = surfaceRows.filter(s => s.degraded || s.status === 'degraded');
   const notice = exitMonitorNotice(target);
-  const ip = target?.address_state === 'matched' ? target.ip : '';
+  const ip = globalThis.leeOnMac ? monitorAddress(target) : target.address_state === 'matched' ? target.ip : '';
   const geo = ip ? target.geo : '';
   const checked = target && target.checked_at;
   const next = target && target.next_check_at;
@@ -1310,7 +1320,8 @@ async function checkAllExitNow(button) {
 function renderHeroAndStatus() {
   const env = state.env;
   const running = state.sandboxes.filter((s) => s.status === 'running').length;
-  const ready = !!(env && env.ready);
+  const browserReady = globalThis.leeOnMac && macBrowserReady();
+  const ready = !!env?.ready || browserReady;
   const pending = !!(env && env.restart_pending);
 
   // 欢迎区三步：配置出口 → 准备环境 → 新建沙箱
@@ -1333,7 +1344,11 @@ function renderHeroAndStatus() {
   let sideText = '正在检查环境…';
   let sideCls = '';
   if (env) {
-    if (ready) {
+    if (!env.ready && browserReady) {
+      heroText = '仅浏览器模式可用' + runningText;
+      sideText = '仅浏览器模式可用';
+      heroCls = sideCls = 'ok';
+    } else if (ready) {
       heroText = `环境运行正常${runningText}`;
       heroCls = 'ok';
       sideText = '环境运行正常';
@@ -1359,7 +1374,7 @@ function renderHeroAndStatus() {
   $('hero-setup').hidden = ready || !env;
   if (env) {
     $('status-env-text').textContent = ready ? `WSL2 已就绪${env.wsl && env.wsl.version ? ' · ' + env.wsl.version : ''}` : (pending ? 'WSL2 等待重启' : 'WSL2 / 环境未就绪');
-    if (globalThis.leeOnMac) $('status-env-text').textContent = ready ? 'Lima 已就绪' : 'Lima 尚未就绪';
+    if (globalThis.leeOnMac) $('status-env-text').textContent = env.ready ? 'Lima 已就绪' : browserReady ? '仅浏览器模式可用' : 'Lima 尚未就绪';
     $('status-env-dot').className = `status-dot ${ready ? 'ok' : 'warn'}`;
   }
   $('status-egress').textContent = `指定出口 ${state.egresses.length} 条`;
@@ -1417,7 +1432,7 @@ async function refreshDetailList() {
     if (!dialog.open || detailSeq!==turn || detail.sb?.id!==id || previous!==state.sandboxes ||
         state.busy.size || detailActionsPending.size || !Array.isArray(list?.sandboxes)) return;
     const next=list.sandboxes;
-    const key=items=>JSON.stringify(items.map(s=>[s.id,s.name,s.status,s.egress_id,s.egress,s.locale,s.timezone,s.features]));
+    const key=items=>JSON.stringify(items.map(s=>[s.id,s.name,s.status,s.egress_id,s.egress,s.locale,s.timezone,s.features,s.web_only]));
     if (key(previous)===key(next)) return;
     if (typeof refresh === 'function') refresh.latest = null;
     state.sandboxes=next;
@@ -1477,15 +1492,16 @@ function clearBusy(key) {
 async function runAction(sb, action, generation = '') {
   // A fixed sandbox destination. No system browser or URL from the user.
   const google = action === 'browser-google';
-  if (google && !state.sandboxes.some(item => item.id === sb.id && item.status === 'running' && hasFeature(item,'browser'))) return;
+  if (google && !state.sandboxes.some(item => item.id === sb.id && (item.status === 'running' || (globalThis.leeOnMac && item.web_only && item.status === 'stopped')) && hasFeature(item,'browser'))) return;
   if (google) action = 'browser';
   if (state.busy.has(sb.id) || !['start','stop','browser'].includes(action)) return;
   const validGeneration = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
   const upgrading = action === 'browser' && validGeneration(generation);
   const label = upgrading ? '更新浏览器扩展' : { start: '启动', stop: '停止', browser: '打开浏览器' }[action];
+  const webOnly = globalThis.leeOnMac && sb.web_only === true;
   const steps = upgrading ? '正在核验本沙箱的窗口与代理，验证通过后将请求正常关闭旧窗口…' : {
-    start: '正在启动沙箱（挂载网络、启动代理、启动 guestd、写入语言/时区与 Claude 设置）…',
-    stop: (globalThis.leeOnMac ? '正在停止浏览器、桌面版、终端和虚拟机…' : '正在检查此沙箱的浏览器和 Claude 后台进程、终端、WSL 和代理…'),
+    start: webOnly ? '正在准备浏览器网络…' : '正在启动沙箱（挂载网络、启动代理、启动 guestd、写入语言/时区与 Claude 设置）…',
+    stop: webOnly ? '正在关闭浏览器和代理…' : (globalThis.leeOnMac ? '正在停止浏览器、桌面版、终端和虚拟机…' : '正在检查此沙箱的浏览器和 Claude 后台进程、终端、WSL 和代理…'),
     browser: '正在经沙箱代理打开指纹浏览器…',
   }[action] || '';
   appendLog(`▶ ${label}沙箱 ${sb.name}`);
@@ -1677,11 +1693,16 @@ async function loadEnvironment() {
   renderEnvironment();
   renderSetup();
   renderHeroAndStatus();
+  if (globalThis.leeOnMac && $('detail-dialog')?.open) syncDetailHeader();
   return state.env;
 }
 
 function envItem(key) {
   return ((state.setup && state.setup.items) || []).find((it) => it.key === key) || null;
+}
+
+function macBrowserReady() {
+  return !!(globalThis.leeOnMac && envItem('browser_engine')?.present && envItem('sing_box')?.present);
 }
 
 // renderEnvironment draws the first-run wizard: WSL2, rootfs, browser engine
@@ -1824,16 +1845,21 @@ function renderEnvironment() {
   ];
 
   if (globalThis.leeOnMac) {
-    $('env-summary').textContent = env.ready ? '环境已就绪，可以新建沙箱了' : '请核对 Lima 与内置组件。';
+    const browserReady = macBrowserReady();
+    $('env-summary').textContent = env.ready ? '环境已就绪，可以新建沙箱了' : browserReady ? '仅浏览器模式可用' : '请核对 Lima 与内置组件。';
     $('env-restart').hidden = true;
     $('env-optional').querySelector('summary').textContent = '内置浏览器和 Claude 桌面版';
     const macStep = (key, patch) => Object.assign(steps.find(step => step.key === key), patch);
-    if (desktopBlocked) macStep('sandbox', {desc:'可先选择终端或浏览器，之后再添加功能。'});
+    if (browserReady) {
+      const sandbox = steps.find(s => s.key === 'sandbox');
+      Object.assign(sandbox.action, {label:'新建沙箱',disabled:false});
+      macStep('sandbox', {state:state.sandboxes.length ? 'ok' : 'idle', desc:'仅选浏览器即可独立使用。停止后可启用完整沙箱。'});
+    } else if (desktopBlocked) macStep('sandbox', {desc:'可先选择终端或浏览器，之后再添加功能。'});
     macStep('egress', {desc:'每个沙箱使用所选的出口线路。'});
     macStep('wsl', {title:'Lima', action:null, status:wslDone ? '已就绪' : '未就绪',
-      desc:wslDone ? '每个沙箱使用独立的 Linux 虚拟机。' : wsl.message || env.wsl_last_error || '请核对 Lima 与内置组件。'});
+      desc:wslDone ? '完整沙箱使用独立的 Linux 虚拟机。' : wsl.message || env.wsl_last_error || '请核对 Lima 与内置组件。'});
     macStep('rootfs', {title:'Ubuntu 24.04', action:null, status:rootfs?.present ? '自动安装' : '未就绪',
-      desc:'首次创建时自动准备 Ubuntu 24.04。'});
+      desc:'首次启用完整沙箱时自动准备 Ubuntu 24.04。'});
     macStep('browser', {title:'内置 Chromium', action:null, status:engine?.present ? '已就绪' : '缺失',
       desc:engine?.present ? '每个沙箱使用独立的浏览器资料。' : '未找到内置 Chromium，请重新安装完整应用。'});
     for (const item of [sing,guest]) if (item) macStep(item.key, {desc:item.present?'':'请重新安装完整的应用。'});
@@ -2007,7 +2033,7 @@ function renderComponents() {
   ];
   if (globalThis.leeOnMac) {
     rows.splice(3,2, ['浏览器', '内置 Chromium', pathOf('browser_engine') || '未检测到', '每个沙箱使用独立的浏览器资料。'],
-      ['沙箱系统', 'Ubuntu 24.04', wsl.version || 'Lima', '首次创建时自动准备 Ubuntu 24.04。']);
+      ['沙箱系统', 'Ubuntu 24.04', wsl.version || 'Lima', '首次启用完整沙箱时自动准备 Ubuntu 24.04。']);
   }
   box.replaceChildren(...rows.map(([kind, name, path, hint]) => el('div', { class: 'component-card' },
     el('span', { class: 'component-kind', text: kind }),
@@ -2417,23 +2443,33 @@ const sandboxTools = [
   {key:'desktop', icon:'claude', name:'Claude 桌面版', hint:'复用指定版，缺少时自动下载并独立安装'},
 ];
 function hasFeature(sb, key) {
+  if (globalThis.leeOnMac && sb?.web_only === true) return key === 'browser';
   return !Array.isArray(sb?.features) || sb.features.includes(key);
+}
+function createsBrowserOnly(features) {
+  return globalThis.leeOnMac && features.length === 1 && features[0] === 'browser';
 }
 function selectedTools(id) {
   return Array.from($(id+'-choices').querySelectorAll('input:checked:not(:disabled)'), n => n.value);
 }
 function drawTools(id, sb) {
   const choices = $(id+'-choices');
+  const webOnly = globalThis.leeOnMac && sb?.web_only === true;
+  const fullUnavailable = globalThis.leeOnMac && state.env?.ready === false;
   choices.replaceChildren(...sandboxTools.map(tool => {
     const active = !!sb && hasFeature(sb, tool.key);
-    const input = el('input', {type:'checkbox', value:tool.key, disabled:active, checked:active || (!sb && tool.key==='terminal')});
+    const needsStop = webOnly && sb.status !== 'stopped';
+    const locked = tool.key !== 'browser' && (needsStop || fullUnavailable);
+    const checked = active || (!locked && (sb ? webOnly && tool.key === 'terminal' : tool.key === (fullUnavailable ? 'browser' : 'terminal')));
+    const input = el('input', {type:'checkbox', value:tool.key, disabled:active || locked, checked});
     let hint = tool.hint;
     if (!active && tool.key==='browser') hint = envItem('browser_engine')?.present ? '已安装，可直接使用' : '首次使用前安装引擎';
     if (globalThis.leeOnMac && tool.key === 'browser') hint = '内置 Chromium，独立保存书签和登录状态';
+    if (locked) hint = needsStop ? '停止后可切换模式' : '需要可用的 Lima 虚拟机';
     const description = el('small',{text:active?'已添加':hint});
     if (globalThis.leeOnMac && tool.key === 'desktop') bindDesktopStatus(input, blocked => {
-      input.disabled = active || !!blocked || !!input.dataset?.locked;
-      if (blocked && !active) input.checked = false;
+      input.disabled = active || locked || !!blocked || !!input.dataset?.locked;
+      if ((locked || blocked) && !active) input.checked = false;
       description.textContent = blocked?.label || (active ? '已添加' : input.checked ? desktopPackageHint(state.desktopStatus) : hint);
       description.title = blocked?.hint || '';
     });
@@ -2442,7 +2478,7 @@ function drawTools(id, sb) {
       else description.textContent = hint;
     };
     return el('label', {class:'feature-card'}, svgIcon(ICON[tool.icon],20),
-      el('span', {}, el('strong',{text:tool.name}),description), input);
+      el('span', {}, el('strong',{text:webOnly && tool.key === 'terminal' ? '启用完整沙箱' : tool.name}),description), input);
   }));
   $(id+'-error').hidden = true;
   $(id+'-progress').replaceChildren();
@@ -2489,6 +2525,9 @@ async function installSelectedTools(id, features, body) {
     await loadEnvironment();
     if (!envItem('browser_engine')?.present) throw new Error('未找到内置 Chromium，请重新安装完整应用。');
     browser = false;
+  }
+  if (globalThis.leeOnMac && state.env?.ready === false && (!createsBrowserOnly(features) || !macBrowserReady())) {
+    throw new Error('请核对 Lima 与内置组件。');
   }
   if (!features.includes('desktop') && !browser) return;
   if (state.envBusy) throw new Error('请等待组件安装完成');
@@ -2540,20 +2579,31 @@ async function installSelectedTools(id, features, body) {
 function openFeatureDialog(sb) {
   const dlg = $('feature-dialog');
   if (dlg.open) return;
+  const webOnly = globalThis.leeOnMac && sb.web_only === true;
+  if (webOnly && sb.status !== 'stopped') return toast('停止后可切换模式');
   $('feature-title').textContent = '添加功能 · '+sb.name;
-  $('feature-submit').textContent = '添加功能';
+  $('feature-submit').textContent = webOnly ? '启用完整沙箱' : '添加功能';
   drawTools('feature',sb);
   $('feature-cancel').onclick = () => dlg.close();
   $('feature-form').onsubmit = async event => {
     event.preventDefault();
     const features = selectedTools('feature');
     if (!features.length) return toolError('feature','请选择要添加的功能');
+    if (webOnly && !features.includes('terminal')) return toolError('feature','请选择隔离终端以启用完整沙箱');
     if ($('feature-submit').disabled) return;
     $('feature-error').hidden = true;
     lockWizard('feature',true);
     try {
       await installSelectedTools('feature',features,{egress_id:sb.egress_id});
+      const current = state.sandboxes.find(x=>x.id===sb.id);
+      if (webOnly && (!current?.web_only || current.status!=='stopped')) throw new Error('停止后可切换模式');
       const result = await postJSON('/api/sandboxes/'+encodeURIComponent(sb.id)+'/features',{features});
+      if (globalThis.leeOnMac) {
+        dlg.close();
+        await refresh();
+        toast('已添加功能');
+        return;
+      }
       const item = state.sandboxes.find(x => x.id===sb.id);
       if (item) item.features = result.features;
       dlg.close();
@@ -2561,6 +2611,7 @@ function openFeatureDialog(sb) {
       if ($('detail-dialog').open && detail.sb?.id===sb.id) { syncDetailHeader(); renderDetail(); }
       toast('已添加功能');
     } catch (err) {
+      if (!dlg.open) return toast(err.message,true);
       toolError('feature',err.message);
       $('feature-submit').textContent = '重试';
     } finally {
@@ -2584,7 +2635,7 @@ function setCreatePage(n) {
   if (n===2) {
     const tools = selectedTools('create');
     $('create-review').replaceChildren(el('strong',{text:$('create-name').value.trim()}),
-      el('span',{text:sandboxTools.filter(t=>tools.includes(t.key)).map(t=>t.name).join(' · ')}));
+      el('span',{text:createsBrowserOnly(tools) ? '仅浏览器' : sandboxTools.filter(t=>tools.includes(t.key)).map(t=>t.name).join(' · ')}));
     if (tools.includes('desktop')) {
       const info = el('span', {class:'small'});
       $('create-review').append(info);
@@ -2597,7 +2648,11 @@ function setCreatePage(n) {
 
 async function openCreate() {
   if (state.busy.has('new') || state.envBusy) return toast('请等待当前安装或创建完成');
-  if (state.env?.ready === false) {
+  if (globalThis.leeOnMac && !state.env) {
+    try { await loadEnvironment(); }
+    catch (err) { return toast(err.message,true); }
+  }
+  if (state.env?.ready === false && !macBrowserReady()) {
     state.tab = 'setup';
     renderTabs();
     $('env-wizard').scrollIntoView({block:'start'});
@@ -2690,7 +2745,7 @@ async function submitCreate(event) {
   appendLog(`▶ 创建沙箱 ${name}`);
   setBusy('new', '创建');
   setLogOpen(true);
-  const current = openProgress(`创建沙箱：${name}`, globalThis.leeOnMac ? '正在准备 Ubuntu 24.04 虚拟机…' : `时区 ${body.timezone} · 语言 ${body.locale} · 正在导入 rootfs 并初始化（可能需要几分钟）…`);
+  const current = openProgress(`创建沙箱：${name}`, globalThis.leeOnMac ? (createsBrowserOnly(features) ? '正在准备浏览器网络…' : '正在准备 Ubuntu 24.04 虚拟机…') : `时区 ${body.timezone} · 语言 ${body.locale} · 正在导入 rootfs 并初始化（可能需要几分钟）…`);
   progressLog(`[${new Date().toLocaleTimeString('zh-CN', { hour12: false })}] 开始创建 ${name}（${body.timezone} · ${body.locale}）`);
   try {
     const result = await postStream('/api/sandboxes', body, (line) => { if (current()) progressLog(line); });
@@ -2749,7 +2804,7 @@ function workspaceClients() {
   const dialog = $('clients-dialog');
   let panel;
   const base = id => '/api/sandboxes/' + encodeURIComponent(id);
-  const scope = sb => JSON.stringify([sb.status, sb.name, sb.egress_id, sb.egress, sb.features, state.networkChanges.get(sb.id)?.revision]);
+  const scope = sb => JSON.stringify([sb.status, sb.name, sb.egress_id, sb.egress, sb.features, sb.web_only, state.networkChanges.get(sb.id)?.revision]);
   const current = job => job && sessions.get(job.id) === job && state.sandboxes.some(sb =>
     sb.id === job.id && scope(sb) === job.scope && !state.networkChanges.get(job.id)?.pending);
   const desktop = id => sessions.get(id)?.windows?.find(w => w.kind === 'desktop');
@@ -3077,7 +3132,8 @@ function workspaceClients() {
 function init() {
   if (globalThis.leeOnMac) {
     $('create-steps').lastElementChild.textContent = '语言与时区';
-    $('empty-create-hint').textContent = '首次创建时自动准备 Ubuntu 24.04。';
+    $('empty-create-hint').textContent = '仅选浏览器即可独立使用。停止后可启用完整沙箱。';
+    $('guide-browser-start').textContent = '仅浏览器模式下，点击「浏览器」会自动启动代理。再次点击可打开新窗口，同一沙箱共享书签和登录状态。停止后可在「环境设置」切换模式。';
     $('close-behavior').querySelector('[value="tray"]').textContent = '隐藏窗口';
   }
   state.clients = workspaceClients();
@@ -3102,7 +3158,10 @@ function init() {
   });
   $('new-sandbox').addEventListener('click', openCreate);
   $('sidebar-new').addEventListener('click', openCreate);
-  $('quick-guide-open').addEventListener('click', () => $('quick-guide').showModal());
+  $('quick-guide-open').addEventListener('click', () => {
+    if (globalThis.leeOnMac) $('guide-ssh').hidden = !hasFeature(selectedSandbox(),'terminal');
+    $('quick-guide').showModal();
+  });
   $('hero-new').addEventListener('click', openCreate);
   $('hero-setup').addEventListener('click', () => { state.tab = 'setup'; renderTabs(); });
   $('create-form').addEventListener('submit', submitCreate);
@@ -3150,7 +3209,7 @@ function init() {
   if (globalThis.leeOnMac && !state.desktopStatus) loadDesktopComponent();
   loadEnvironment()
     .then((env) => {
-      if (!env.ready && !explicitTab && !sandboxMatch) {
+      if (!env.ready && !macBrowserReady() && !explicitTab && !sandboxMatch) {
         state.tab = 'setup';
       }
       renderSetup();

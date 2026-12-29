@@ -58,6 +58,8 @@ $('detail-dialog').addEventListener('close', () => {
 
 // openDetail 先弹出骨架再异步取数：切换沙箱或后端稍慢时界面也立即有反馈。
 async function openDetail(sb, tab) {
+  if (globalThis.leeOnMac) sb = state.sandboxes.find(x => x.id === sb.id) || sb;
+  const webOnly = globalThis.leeOnMac && sb.web_only === true;
   if (typeof selectSandbox === 'function') selectSandbox(sb.id);
   const dlg = $('detail-dialog');
   const seq = ++detailSeq;
@@ -77,9 +79,9 @@ async function openDetail(sb, tab) {
   if (!dlg.open) dlg.show();
   try {
     const [catalog, data, claudeView] = await Promise.all([
-      detailCatalog ? Promise.resolve(detailCatalog) : getJSON('/claude-catalog.json').then((c) => { detailCatalog = c; return c; }),
+      webOnly ? null : detailCatalog ? Promise.resolve(detailCatalog) : getJSON('/claude-catalog.json').then((c) => { detailCatalog = c; return c; }),
       getJSON(`/api/sandboxes/${encodeURIComponent(sb.id)}/settings`),
-      getJSON(`/api/sandboxes/${encodeURIComponent(sb.id)}/claude`).catch(() => null),
+      webOnly ? null : getJSON(`/api/sandboxes/${encodeURIComponent(sb.id)}/claude`).catch(() => null),
     ]);
     if (seq !== detailSeq || !dlg.open) return;
     detail.sb = state.sandboxes.find((x) => x.id === sb.id) || sb;
@@ -298,7 +300,7 @@ function rc7RenderExitMonitorBody(body, report, sandboxId) {
     body.append(noteBox('暂无出口监控状态；点击“立即检查出口”开始严格探测。'));
     return;
   }
-  const ip = item.address_state === 'matched' ? item.ip : '';
+  const ip = monitorAddress(item);
   const geo = ip ? item.geo : '';
   const notice = exitMonitorNotice(item);
   const verified = item.sandbox_id === sandboxId ? monitorFlagInfo(item) : null;
@@ -333,10 +335,11 @@ function rc7RenderExitMonitorBody(body, report, sandboxId) {
 const detailMonitorChecks = new Map();
 function detailMonitorScope(sb) {
   const revision = typeof state !== 'undefined' && state.networkChanges?.get(sb?.id)?.revision;
-  return JSON.stringify([sb?.status, sb?.egress_id, sb?.egress, sb?.locale, sb?.timezone, revision]);
+  return JSON.stringify([sb?.status, sb?.egress_id, sb?.egress, sb?.locale, sb?.timezone, sb?.web_only, revision]);
 }
 
 function renderExitMonitorSection() {
+  const webOnly = globalThis.leeOnMac && detail.sb.web_only === true;
   const id = detail.sb.id, seq = detailSeq;
   const body = el('div', { id: 'exit-monitor-body' }, noteBox('正在读取出口监控状态…'));
   const progress = el('span', { class: 'muted small', role: 'status', 'aria-live': 'polite' });
@@ -362,10 +365,10 @@ function renderExitMonitorSection() {
     return follow(job, btn);
   });
   const sectionEl = el('section', { class: 'detail-section diagnostic-only', id: 'exit-monitor-section' },
-    el('h3', { text: '出口与客户端连接' }),
+    el('h3', { text: webOnly ? '浏览器出口' : '出口与客户端连接' }),
     el('div', { class: 'detail-actions' }, button, progress),
     el('div', { class: 'muted small', text: '仅在手动检查时通过沙箱访问 Cloudflare、ipinfo.io 和 ifconfig.co 复核地区。' +
-      ' 还会查询出口 IP 并观察 8 秒客户端流量，可在此期间刷新 Claude 登录页。' }),
+      (webOnly ? '' : ' 还会查询出口 IP 并观察 8 秒客户端流量，可在此期间刷新 Claude 登录页。') }),
     body);
 
   // The check belongs to its sandbox. Each mounted tab follows the same
@@ -376,7 +379,7 @@ function renderExitMonitorSection() {
     else body.replaceChildren();
     btn.disabled = true;
     btn.textContent = '检查中…';
-    progress.textContent = '正在核验出口 IP、地区和客户端连接…' + ' 慢速线路可能需要约 2 分钟。' +
+    progress.textContent = (webOnly ? '正在核验浏览器出口…' : '正在核验出口 IP、地区和客户端连接…') + ' 慢速线路可能需要约 2 分钟。' +
       (state.exitMonitor?.by_sandbox?.[id] ? ' 检查完成前，下方显示上次结果。' : '');
     try {
       const item = await job.pending;
@@ -480,6 +483,13 @@ function syncDetailHeader() {
   if (!detail.sb) return;
   const id = detail.sb.id;
   const sb = state.sandboxes.find(item => item.id === id);
+  // Rebuild the sheet on a mode transition, invalidating any open VM reads.
+  if (globalThis.leeOnMac && sb && $('detail-dialog').open &&
+      (!!sb.web_only !== !!detail.sb.web_only || JSON.stringify(sb.features) !== JSON.stringify(detail.sb.features))) {
+    openDetail(sb,detail.tab);
+    return;
+  }
+  const webOnly = globalThis.leeOnMac && sb?.web_only === true;
   const changed = sb && ['status','egress_id','egress','locale','timezone'].some(k => detail.sb[k] !== sb[k]);
   if (sb) detail.sb = sb;
   const running = sb?.status === 'running';
@@ -494,11 +504,13 @@ function syncDetailHeader() {
     btn.title = title;
     btn.onclick = () => runDetailAction(id, action);
   };
+  const stopTitle = webOnly ? '关闭浏览器和代理，保留浏览器资料' : (globalThis.leeOnMac ? '关闭浏览器、桌面版、终端和虚拟机，保留文件' : '关闭此沙箱的浏览器、Claude Desktop、终端和 WSL，保留文件');
   quick('power', running ? 'stop' : 'play', running ? '停止' : '启动',
-    running ? (globalThis.leeOnMac ? '关闭浏览器、桌面版、终端和虚拟机，保留文件' : '关闭此沙箱的浏览器、Claude Desktop、终端和 WSL，保留文件') : '启动沙箱', running ? 'stop' : 'start', busy);
-  quick('cleanup', 'stop', '关闭残留进程', (globalThis.leeOnMac ? '关闭浏览器、桌面版、终端和虚拟机，保留文件' : '关闭此沙箱的浏览器、Claude Desktop、终端和 WSL，保留文件'), 'stop', busy || running);
+    running ? stopTitle : webOnly ? '启动浏览器网络' : '启动沙箱', running ? 'stop' : 'start', busy);
+  quick('cleanup', 'stop', '关闭残留进程', stopTitle, 'stop', busy || running);
   $('detail-cleanup').hidden = running || !sb || sb.status === 'creating' || sb.status === 'starting';
-  quick('browser', 'browser', '浏览器', '打开沙箱浏览器，已运行时新开同指纹窗口', 'browser', busy || !running);
+  const browserAvailable = running || (webOnly && sb.status === 'stopped');
+  quick('browser', 'browser', '浏览器', '打开沙箱浏览器，已运行时新开同指纹窗口', 'browser', busy || !browserAvailable);
   quick('terminal', 'terminal', '隔离终端', '通过 Lee Sandbox 进入工作区', 'terminal', busy || !running);
   const wake = state.clients?.desktop(id);
   if (state.clients) $('detail-clients').replaceChildren(...(running ? [state.clients.button(sb)] : []));
@@ -514,9 +526,9 @@ function syncDetailHeader() {
   if (cli) cli.disabled = busy || !running;
   $('detail-login').replaceChildren(svgIcon(ICON.settings, 15));
   $('detail-login').disabled = !detail.settings || !sb;
-  const allowed = key => !Array.isArray(detail.sb.features) || detail.sb.features.includes(key);
+  const allowed = key => globalThis.leeOnMac ? hasFeature(detail.sb,key) : !Array.isArray(detail.sb.features) || detail.sb.features.includes(key);
   const google = $('browser-google');
-  if (google) google.disabled = busy || !running || !allowed('browser');
+  if (google) google.disabled = busy || !browserAvailable || !allowed('browser');
   $('detail-browser').hidden = !allowed('browser');
   $('detail-terminal').hidden = $('detail-login').hidden = !allowed('terminal');
   const group = $('detail-terminal').parentElement;
@@ -524,7 +536,12 @@ function syncDetailHeader() {
   $('detail-desktop').hidden = !allowed('desktop');
   const add = $('detail-add-feature');
   add.hidden = allowed('terminal') && allowed('browser') && allowed('desktop');
-  add.disabled = busy || !detail.settings;
+  add.disabled = busy || !detail.settings || (webOnly && (sb.status !== 'stopped' || !state.env?.ready));
+  if (globalThis.leeOnMac) {
+    add.textContent = webOnly ? '启用完整沙箱' : '＋ 添加功能';
+    add.title = !webOnly ? '' : sb.status !== 'stopped' ? '停止后可切换模式' : !state.env?.ready ? '需要可用的 Lima 虚拟机' : '';
+    $('detail-mode-switch')?.updateMode?.();
+  }
   add.onclick = () => openFeatureDialog(detail.sb);
   if (changed && detail.settings) {
     refreshBrowserCheck(sb);
@@ -538,12 +555,14 @@ async function runDetailAction(id, action, cwd, desktopChoice, fromCard = false)
   const turn = fromCard ? detail.openTurn : detailSeq;
   const feature = action === 'desktop' ? 'desktop' : action === 'claude-code' || action === 'terminal' ? 'terminal'
     : action === 'browser' || action === 'browser-google' ? 'browser' : '';
-  const eligible = item => item && (!feature || !Array.isArray(item.features) || item.features.includes(feature));
+  const eligible = item => item && (!feature || (globalThis.leeOnMac ? hasFeature(item,feature) :
+    !Array.isArray(item.features) || item.features.includes(feature)));
   const current = () => (fromCard ? detail.openTurn : detailSeq) === turn && (fromCard
     ? !!feature && state.selectedId === id && !$('detail-dialog').open
     : detail.sb?.id === id && $('detail-dialog').open);
   if (!current() || !eligible(sb) || sb.status === 'creating' || sb.status === 'starting' || state.busy.has(id) || detailActionsPending.has(id)) return;
-  if (action === 'start' ? sb.status === 'running' : action !== 'stop' && sb.status !== 'running') return;
+  const startOnDemand = globalThis.leeOnMac && sb.web_only === true && sb.status === 'stopped' && feature === 'browser';
+  if (action === 'start' ? sb.status === 'running' : action !== 'stop' && sb.status !== 'running' && !startOnDemand) return;
   const base = '/api/sandboxes/' + encodeURIComponent(id);
   const desktopTitle = 'Claude 桌面版 · ' + sb.name;
   let desktopProgress;
@@ -820,6 +839,9 @@ function renderDetail() {
   sub.hidden = true;
   const go = key => {detail.tab=key;renderDetail();};
   const available = key => {
+    if (globalThis.leeOnMac && detail.sb?.web_only === true) {
+      return ['overview','lines','nodes','egress','traffic','browser','browserops','bookmarks','environment','engine'].includes(key);
+    }
     if (!Array.isArray(detail.sb?.features)) return true;
     if (['browser','browserops','bookmarks'].includes(key)) return hasFeature(detail.sb,'browser');
     if (['login','keys','claude','ai','sessions','tasks','usage'].includes(key)) return hasFeature(detail.sb,'terminal');
@@ -847,6 +869,10 @@ function renderDetail() {
 
 let saveDetailSeq = 0;
 function localeSaveNotice(settings) {
+  if (globalThis.leeOnMac && detail.sb?.web_only === true) {
+    if (settings.locale_application === 'reopened') return '语言和时区已应用，浏览器已重新打开。';
+    return '语言和时区已保存。下次打开浏览器时生效。';
+  }
   const state = {
     deferred: '语言和时区已保存，下次启动沙箱时生效。',
     reopened: '语言和时区已应用到 WSL，浏览器已重新打开。',
@@ -907,8 +933,10 @@ function section(title, ...children) {
 // ---------- 总览 ----------
 function renderOverview(body) {
   const sb = detail.sb, id = sb.id;
+  const webOnly = globalThis.leeOnMac && sb.web_only === true;
   const line = (label,key)=> el('div',{class:'dash-metric'},el('span',{text:label}),el('strong',{id:key,text:'—'}));
-  const cards=el('div',{class:'dash-cards'},line('网络组件','dash-network'),line('浏览器','dash-browser'),line('完整沙箱','dash-guest'),line('活跃连接','dash-active'));
+  const cards=el('div',{class:webOnly?'dash-cards web-only':'dash-cards'},line(webOnly?'浏览器网络':'网络组件','dash-network'),line('浏览器','dash-browser'));
+  if(!webOnly) cards.append(line('完整沙箱','dash-guest'),line('活跃连接','dash-active'));
   const chart=el('div',{class:'dash-chart'}), ranges=el('div',{class:'dash-ranges'});
   const bucket=el('div',{class:'dash-block'},el('div',{class:'dash-heading'},el('h3',{text:'流量统计'}),ranges),chart);
   const meters=el('div',{class:'dash-meters',id:'dash-meters'});
@@ -961,12 +989,12 @@ function renderOverview(body) {
     pending.done.then(()=>{if(actions.current())renderDetail();});
   }
   body.append(header,...routeNotices(id),cards,
-    el('div',{class:'dash-grid'},bucket,more),
+    webOnly ? bucket : el('div',{class:'dash-grid'},bucket,more),
     el('div',{class:'pairs'},pair('出口',sb.egress),exitPairNode(overviewExitSample(sb))),
     el('div',{class:'pairs',id:'stats-pairs'}));
   if (!pending?.restarting && sb.status === 'running' && !state.liveExitBusy) refreshLiveExit(false);
   body.append(renderExitMonitorSection());
-  body.append(el('div',{class:'diagnostic-only'},renderVerifySection()));
+  if (!webOnly) body.append(el('div',{class:'diagnostic-only'},renderVerifySection()));
   pollStats();
 }
 
@@ -1005,6 +1033,12 @@ async function pollStats() {
   const active = () => rev===statsRevision && $('detail-dialog').open && detail.tab === 'overview' && detail.sb?.id === id && panel === $('stats-pairs');
   if (!panel) return;
   $('dash-cards')?.refresh();
+  if (globalThis.leeOnMac && detail.sb.web_only === true) {
+    statsSample = null;
+    $('dash-network').textContent = state.networkChanges?.get(id)?.pending ? '重启中…' : STATUS_LABEL[detail.sb.status] || '待确认';
+    if (active()) statsTimer = setTimeout(pollStats, POLL_MS);
+    return;
+  }
   try {
     const data = await getJSON(`/api/sandboxes/${encodeURIComponent(id)}/stats`);
     if (!active()) return;
@@ -1110,7 +1144,7 @@ function renderEgressTab(body) {
     telInput.value = '';
   })));
   body.append(section('隐私遥测拦截', noteBox('被拦截域名的请求在宿主代理处直接拒绝，不会到达出口。'), el('div', { class: 'rules' }, ...telemetry)));
-  renderPortMapSection(body);
+  if (!globalThis.leeOnMac || !detail.sb.web_only) renderPortMapSection(body);
 }
 
 // ---------- 端口映射 ----------
@@ -2234,7 +2268,8 @@ function renderBrowserTab(body) {
   });
   google.id = 'browser-google';
   google.title = '在沙箱浏览器中打开 Google 账号网页，不开启 Chrome 同步。';
-  google.disabled = detail.sb.status !== 'running' || state.busy.has(id) || detailActionsPending.has(id);
+  const startOnDemand = globalThis.leeOnMac && detail.sb.web_only === true && detail.sb.status === 'stopped';
+  google.disabled = (!startOnDemand && detail.sb.status !== 'running') || state.busy.has(id) || detailActionsPending.has(id);
   body.append(browserLiveStatusSection(), el('div',{class:'detail-actions'},google),
     el('div',{class:'diagnostic-only'},browserCheckSection(detail.sb)));
   if (globalThis.leeOnMac) {
@@ -2293,8 +2328,52 @@ function renderBrowserTab(body) {
 }
 
 // ---------- 环境设置 ----------
+function renderMacSandboxMode(body) {
+  const {id,web_only:webOnly} = detail.sb;
+  const turn = detailSeq;
+  const hint = el('span',{class:'muted small'});
+  const live = () => state.sandboxes.find(item=>item.id===id);
+  const blocked = () => {
+    const sb = live();
+    if (!sb || !!sb.web_only !== !!webOnly || sb.status !== 'stopped') return '停止后可切换模式';
+    if (webOnly && !state.env?.ready) return '需要可用的 Lima 虚拟机';
+    if (!webOnly && !macBrowserReady()) return '请核对 Lima 与内置组件。';
+    return '';
+  };
+  const current = () => button.isConnected && detailSeq===turn && detail.sb?.id===id && detail.tab==='environment' &&
+    !state.busy.has(id) && !detailActionsPending.has(id) && !blocked();
+  const button = actionButton(webOnly ? '启用完整沙箱' : '切换为仅浏览器', async () => {
+    if (!current()) return;
+    if (webOnly) return openFeatureDialog(live());
+    if (!await nativeConfirm('切换为仅浏览器', '切换后只启动浏览器网络，终端和目录映射将停用。继续吗？') || !current()) return;
+    detailActionsPending.add(id);
+    syncDetailHeader();
+    renderSandboxes();
+    try {
+      await postJSON('/api/sandboxes/'+encodeURIComponent(id)+'/features',{browser_only:true});
+      await refresh();
+      toast('已切换为仅浏览器');
+    } catch (err) { toast(err.message,true); }
+    finally {
+      detailActionsPending.delete(id);
+      renderSandboxes();
+      if (detail.sb?.id===id && $('detail-dialog').open) syncDetailHeader();
+    }
+  });
+  button.id = 'detail-mode-switch';
+  button.updateMode = () => {
+    const reason = blocked();
+    button.disabled = !!reason || state.busy.has(id) || detailActionsPending.has(id);
+    hint.textContent = reason || '';
+  };
+  button.updateMode();
+  body.append(section('运行模式', el('div',{class:'detail-actions'},
+    el('strong',{text:webOnly ? '仅浏览器' : '完整沙箱'}),button,hint)));
+}
+
 function renderEnvironmentTab(body) {
   const s = detail.settings;
+  if (globalThis.leeOnMac) renderMacSandboxMode(body);
   const country = el('select', { id: 'env-country' });
   const timezone = el('select', { id: 'env-timezone' });
   const locale = el('select', { id: 'env-locale' });
@@ -2303,7 +2382,7 @@ function renderEnvironmentTab(body) {
   setupGeoPicker(country, timezone, locale, tzCustom, locCustom, s.timezone, s.locale);
   const status = el('span', { class: 'muted small', role: 'status', text: detail.localeNotice || '' });
   body.append(section('语言与时区',
-    noteBox('按国家选择时区和语言，也可以选「自定义」手动填写。已打开的 SSH 终端请重新连接。'),
+    noteBox(globalThis.leeOnMac && detail.sb.web_only ? '按国家选择时区和语言，也可以选「自定义」手动填写。' : '按国家选择时区和语言，也可以选「自定义」手动填写。已打开的 SSH 终端请重新连接。'),
     el('div', { class: 'fields' },
       el('label', {}, '国家/地区', country),
       el('label', {}, '时区', timezone),
@@ -2560,7 +2639,7 @@ function routeNotices(id, report) {
 
 function networkRestartButton(actions, expected) {
   const id = detail.sb.id;
-  const question = (globalThis.leeOnMac ? '重启代理将短暂中断网络，浏览器和虚拟机会保持打开。继续吗？' : '将按已保存的线路重启本沙箱的代理。连接会短暂中断，浏览器和 WSL 将保持打开。继续吗？');
+  const question = globalThis.leeOnMac && detail.sb.web_only ? '重启代理将短暂中断浏览器网络。继续吗？' : (globalThis.leeOnMac ? '重启代理将短暂中断网络，浏览器和虚拟机会保持打开。继续吗？' : '将按已保存的线路重启本沙箱的代理。连接会短暂中断，浏览器和 WSL 将保持打开。继续吗？');
   return el('button', { class: 'btn btn-small', type: 'button', text: '重启网络组件',
     disabled: !expected || detail.sb.status !== 'running' || routeActionsPending.has(id),
     onclick: async ({currentTarget}) => {

@@ -55,21 +55,23 @@ func (s *Service) sandboxFeatures(id string) ([]string, error) {
 }
 
 func (s *Service) addSandboxFeatures(id string, requested []string) ([]string, error) {
+	fs, _, err := s.updateSandboxFeatures(context.Background(), id, requested, false)
+	return fs, err
+}
+
+func featureChange(mode string, old, requested []string, browserOnly, mac bool) ([]string, string, error) {
+	if mode == ModeWebOnly && (!mac || !slices.Equal(old, []string{"browser"})) {
+		return nil, "", fmt.Errorf("%w: 仅浏览器模式的功能记录异常", ErrInvalid)
+	}
+	if browserOnly {
+		if !mac || mode != ModeSandbox && mode != ModeWebOnly || len(requested) != 0 && !slices.Equal(requested, []string{"browser"}) {
+			return nil, "", fmt.Errorf("%w: 仅浏览器模式无法启用其他工具", ErrInvalid)
+		}
+		return []string{"browser"}, ModeWebOnly, nil
+	}
 	extra, err := normalizeFeatures(requested)
 	if err != nil {
-		return nil, err
-	}
-	sb, unlock, err := s.lockNetworkEdit(id, "add-features")
-	if err != nil {
-		return nil, err
-	}
-	defer unlock()
-	old, err := s.sandboxFeatures(sb.ID)
-	if err != nil {
-		return nil, err
-	}
-	if err = checkNewDesktopSelection(extra, old, macDesktopIsolationAvailable); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	next := make([]string, 0, len(featureNames))
 	for _, f := range featureNames {
@@ -77,15 +79,71 @@ func (s *Service) addSandboxFeatures(id string, requested []string) ([]string, e
 			next = append(next, f)
 		}
 	}
-	if slices.Equal(next, old) {
-		return old, nil
+	if mode == ModeWebOnly && len(next) > 1 {
+		mode = ModeSandbox
 	}
-	return next, s.Store.SetSetting(sandboxFeaturesPrefix+sb.ID, jsonText(next))
+	return next, mode, nil
+}
+
+func (s *Service) updateSandboxFeatures(ctx context.Context, id string, requested []string, browserOnly bool) ([]string, string, error) {
+	sb, unlock, err := s.lockNetworkEdit(id, "add-features")
+	if err != nil {
+		return nil, "", err
+	}
+	defer unlock()
+	old, err := s.sandboxFeatures(sb.ID)
+	if err != nil {
+		return nil, "", err
+	}
+	next, mode, err := featureChange(sb.Mode, old, requested, browserOnly, usesLima)
+	if err != nil {
+		return nil, "", err
+	}
+	if err = checkNewDesktopSelection(next, old, macDesktopIsolationAvailable); err != nil {
+		return nil, "", err
+	}
+	if mode != sb.Mode {
+		if err := s.checkBrowserModeSwitch(ctx, sb); err != nil {
+			return nil, "", err
+		}
+		return next, mode, s.Store.changeSandboxMode(ctx, sb, mode, next)
+	}
+	if slices.Equal(next, old) {
+		return old, mode, nil
+	}
+	return next, mode, s.Store.SetSetting(sandboxFeaturesPrefix+sb.ID, jsonText(next))
+}
+
+// Preserve credentials, configuration, mounts and the original VM lease.
+// A stale status or failed features write rolls back the mode as well.
+func (s *Store) changeSandboxMode(ctx context.Context, sb *Sandbox, mode string, features []string) error {
+	if err := s.beginStateWrite(); err != nil {
+		return err
+	}
+	defer s.endStateWrite()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, "UPDATE sandboxes SET mode=?, updated_at=? WHERE id=? AND created_at=? AND mode=? AND status=?",
+		mode, now(), sb.ID, sb.CreatedAt, sb.Mode, StatusStopped)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("%w: 沙箱状态已变化，请停止后重试", ErrInvalid)
+	}
+	if err := setEditJSON(tx, sandboxFeaturesPrefix+sb.ID, features); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Server) addSandboxFeatures(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Features []string `json:"features"`
+		Features    []string `json:"features"`
+		BrowserOnly bool     `json:"browser_only"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -95,12 +153,12 @@ func (s *Server) addSandboxFeatures(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotImplemented, "此环境不支持添加功能")
 		return
 	}
-	fs, err := svc.addSandboxFeatures(r.PathValue("id"), req.Features)
+	fs, mode, err := svc.updateSandboxFeatures(r.Context(), r.PathValue("id"), req.Features, req.BrowserOnly)
 	if err != nil {
 		adminErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"features": fs})
+	writeJSON(w, http.StatusOK, map[string]any{"features": fs, "mode": mode, "web_only": mode == ModeWebOnly})
 }
 
 func (s *Server) browserOnStart(id string) (bool, error) {

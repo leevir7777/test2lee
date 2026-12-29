@@ -127,10 +127,15 @@ func (s *Service) Restart(ctx context.Context, id string, log func(string)) erro
 		return err
 	}
 	defer unlock()
-	op := s.BeginOp("restart", sb.ID, "重启沙箱 "+sb.Name)
-	if _, err := s.resourcePreflight(ctx, sb, true); err != nil {
-		s.FinishOp(op, err, "")
+	if sb, err = s.modeAfterLock(sb, false); err != nil {
 		return err
+	}
+	op := s.BeginOp("restart", sb.ID, "重启沙箱 "+sb.Name)
+	if !sb.webOnly() {
+		if _, err := s.resourcePreflight(ctx, sb, true); err != nil {
+			s.FinishOp(op, err, "")
+			return err
+		}
 	}
 	log("正在停止 " + sb.Name + " …")
 	if err := s.stopLocked(ctx, sb, log); err != nil {
@@ -169,6 +174,9 @@ func (s *Service) Backup(ctx context.Context, id string, log func(string)) (*Bac
 		return nil, lockErr
 	}
 	defer func() { _ = unlock() }()
+	if sb, err = s.modeAfterLock(sb, true); err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -598,6 +606,9 @@ func (s *Service) RestoreBackup(ctx context.Context, id, backupID string, log fu
 		return lockErr
 	}
 	defer func() { _ = unlock() }()
+	if sb, err = s.modeAfterLock(sb, true); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -773,6 +784,20 @@ func (s *Service) DeleteWithOptions(ctx context.Context, id string, opts DeleteO
 	}
 	defer unlock()
 
+	if sb, err = s.modeAfterLock(sb, false); err != nil {
+		s.FinishOp(op, err, "沙箱模式已变化，未执行删除")
+		return err
+	}
+	if sb.webOnly() {
+		fresh, err := s.webOnlyUnprovisioned(sb)
+		if err == nil && !fresh {
+			err = errors.New("此沙箱保留了原虚拟机，请先添加终端切回完整模式，备份工作区后再删除")
+		}
+		if err != nil {
+			s.FinishOp(op, err, "已保留原沙箱")
+			return err
+		}
+	}
 	if busy := s.requireIdleTasks(sb.ID); busy != nil {
 		s.FinishOp(op, busy, "有活动任务，未执行删除")
 		return busy
@@ -975,6 +1000,16 @@ func (s *Service) Rebuild(ctx context.Context, id, backupID string, log func(str
 		return nil, lockErr
 	}
 	defer func() { _ = unlock() }()
+	if sb, err = s.modeAfterLock(sb, true); err != nil {
+		return nil, err
+	}
+	if usesLima {
+		if initial, err := s.firstLimaMarker(sb); err != nil {
+			return nil, err
+		} else if initial {
+			return nil, fmt.Errorf("%w: 首次启动完成前无法重建虚拟机", ErrInvalid)
+		}
+	}
 	// A replacement and its recovery both have to pass the saved boot
 	// policy. Catch known failures before touching the live distribution.
 	if _, err := s.resourcePreflight(ctx, sb, true); err != nil {
@@ -1251,6 +1286,9 @@ func (s *Service) CloneSandbox(ctx context.Context, id, name string, copyWorkspa
 	if err != nil {
 		return nil, err
 	}
+	if src.webOnly() && (copyWorkspace || !usesLima) {
+		return nil, fmt.Errorf("%w: 仅浏览器模式无法复制虚拟机工作区", ErrInvalid)
+	}
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = src.Name + "-副本"
@@ -1297,6 +1335,9 @@ func (s *Service) CloneSandbox(ctx context.Context, id, name string, copyWorkspa
 	}
 
 	next := NewSandbox(name)
+	if src.webOnly() {
+		next.Mode = ModeWebOnly
+	}
 	next.FingerprintSeed = s.uniqueFingerprintSeed(next.ID)
 	next.Timezone, next.Locale = src.Timezone, src.Locale
 	next.BypassMode, next.BypassRulesJSON, next.TelemetryBlockRulesJSON = src.BypassMode, src.BypassRulesJSON, src.TelemetryBlockRulesJSON
@@ -1314,7 +1355,13 @@ func (s *Service) CloneSandbox(ctx context.Context, id, name string, copyWorkspa
 		s.FinishOp(op, err, "")
 		return nil, err
 	}
-	s.acquireSandboxLeases(next.ID, generation, ports)
+	if err := s.acquireSandboxLeases(next.ID, generation, ports); err != nil {
+		if rerr := s.releaseCreatedPorts(next.ID, generation, ports); rerr != nil {
+			err = errors.Join(err, rerr)
+		}
+		s.FinishOp(op, err, "")
+		return nil, err
+	}
 	next.Status = StatusCreating
 	if err := s.createSandboxRecordFrom(ctx, next, src.ID); err != nil {
 		s.releaseRuntimePorts(next.ID, generation, ports, true)
@@ -1340,12 +1387,14 @@ func (s *Service) CloneSandbox(ctx context.Context, id, name string, copyWorkspa
 	} else if src.CustomEgressID != "" {
 		_ = s.Store.addLine(next.ID, src.CustomEgressID, 0)
 	}
-	if err := s.runtime.Create(ctx, next, ports, writer(log)); err != nil {
-		if cerr := cleanup(err); cerr != nil {
-			return nil, cerr
+	if !next.webOnly() {
+		if err := s.runtime.Create(ctx, next, ports, writer(log)); err != nil {
+			if cerr := cleanup(err); cerr != nil {
+				return nil, cerr
+			}
+			s.FinishOp(op, err, "")
+			return nil, err
 		}
-		s.FinishOp(op, err, "")
-		return nil, err
 	}
 	if err := s.touchSandboxLeases(next.ID, generation, ports, LeaseActive); err != nil {
 		if cerr := cleanup(err); cerr != nil {
@@ -1530,6 +1579,9 @@ func (s *Service) RestoreLibraryBackup(ctx context.Context, backupID, targetID, 
 			return nil, lockErr
 		}
 		defer func() { _ = unlock() }()
+		if sb, err = s.modeAfterLock(sb, true); err != nil {
+			return nil, err
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}

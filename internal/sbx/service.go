@@ -393,11 +393,13 @@ func (s *Service) Create(ctx context.Context, name, egressID string, log func(st
 		}
 		return nil, err
 	}
-	if err := s.runtime.Create(ctx, sb, ports, writer(log)); err != nil {
-		// The row, ports and leases are retained for diagnosis/retry; the
-		// explicit delete path is responsible for confirmed release.
-		s.fail(sb, "%s", err.Error())
-		return sb, err
+	if !sb.webOnly() {
+		if err := s.runtime.Create(ctx, sb, ports, writer(log)); err != nil {
+			// The row, ports and leases are retained for diagnosis/retry; the
+			// explicit delete path is responsible for confirmed release.
+			s.fail(sb, "%s", err.Error())
+			return sb, err
+		}
 	}
 	if err := s.touchSandboxLeases(sb.ID, generation, ports, LeaseActive); err != nil {
 		s.fail(sb, "端口租约登记失败: %s", err.Error())
@@ -445,7 +447,14 @@ func (s *Service) Start(ctx context.Context, id string, log func(string)) error 
 		return lockErr
 	}
 	defer func() { _ = unlock() }()
-	return s.startLocked(ctx, sb, log)
+	current, err := s.Store.GetSandbox(sb.ID)
+	if err != nil {
+		return err
+	}
+	if current.CreatedAt != sb.CreatedAt || current.Mode != sb.Mode {
+		return ErrLineRevisionConflict
+	}
+	return s.startLocked(ctx, current, log)
 }
 
 // startLocked is the Start body. Callers must hold the per-sandbox operation
@@ -454,6 +463,9 @@ func (s *Service) Start(ctx context.Context, id string, log func(string)) error 
 func (s *Service) startLocked(ctx context.Context, sb *Sandbox, log func(string)) error {
 	if s.launchDisabled {
 		return ErrDesktopRequired
+	}
+	if sb.webOnly() {
+		return s.startBrowserNetworkLocked(ctx, sb, log)
 	}
 	if usesLima {
 		s.limaStarting.Store(sb.ID, sb.CreatedAt)
@@ -777,10 +789,12 @@ func (s *Service) startProxyForKernel(ctx context.Context, sb *Sandbox, kernel s
 		if err != nil {
 			return err
 		}
-		if _, err := StartClash(ctx, core, config, ports,
-			WithProxyIdentity(sb.ID, proxyGeneration(sb), proxyRoleClash)); err != nil {
+		px, err := StartClash(ctx, core, config, ports,
+			WithProxyIdentity(sb.ID, proxyGeneration(sb), proxyRoleClash))
+		if err != nil {
 			return err
 		}
+		reapServiceProxy(px)
 		started = true
 		// 控制口要是报的是 sing-box，说明旧内核还占着端口，新内核根本没起来。
 		if version, ok := proxyVersion(ports, clashSecret(sb)); !ok || isSingboxVersion(version) {
@@ -805,10 +819,12 @@ func (s *Service) startProxyForKernel(ctx context.Context, sb *Sandbox, kernel s
 	if err != nil {
 		return err
 	}
-	if _, err := StartProxy(ctx, core, config, ports,
-		WithProxyIdentity(sb.ID, proxyGeneration(sb), proxyRoleSingbox)); err != nil {
+	px, err := StartProxy(ctx, core, config, ports,
+		WithProxyIdentity(sb.ID, proxyGeneration(sb), proxyRoleSingbox))
+	if err != nil {
 		return err
 	}
+	reapServiceProxy(px)
 	started = true
 	// 端口通了也可能是上一个内核还占着；控制口自己报 sing-box 才算起来。
 	if version, ok := proxyVersion(ports, clashSecret(sb)); !ok || !isSingboxVersion(version) {
@@ -896,6 +912,9 @@ func (e *deferredGuestDeparture) Unwrap() error { return e.cause }
 
 func (s *Service) stopRuntimeLocked(ctx context.Context, sb *Sandbox, log func(string), terminate bool) (err error) {
 	s.closeMCP(sb.ID)
+	if sb.webOnly() && !terminate {
+		return s.stopBrowserNetworkLocked(ctx, sb)
+	}
 	release, err := s.lockGuestMembership(ctx)
 	if err != nil {
 		return err
@@ -993,18 +1012,63 @@ func (s *Service) openBrowserWithUpdateLocked(ctx context.Context, id string, lo
 		return Ports{}, err
 	}
 	defer release()
+	// A stopped browser-only sandbox can start its network on demand. Resolve
+	// the row again while holding the operation lock: a concurrent conversion
+	// to a full sandbox must never turn a browser click into a VM start.
+	if usesLima || sb.webOnly() {
+		current, e := s.Store.GetSandbox(sb.ID)
+		if e != nil || current.CreatedAt != sb.CreatedAt || current.Mode != sb.Mode {
+			return Ports{}, errBrowserSettingsChanged
+		}
+		if current.webOnly() {
+			if !usesLima || generation != "" || current.Status != sb.Status {
+				return Ports{}, errBrowserSettingsChanged
+			}
+			// The inventory can show a stopped network after a crash even
+			// while its DB row still says running. Only a confirmed absence
+			// permits restart. Ambiguous ownership must fail closed.
+			observed := *current
+			s.observeBrowserNetwork(&observed)
+			if observed.Status == StatusStopped {
+				if err := ctx.Err(); err != nil {
+					return Ports{}, err
+				}
+				startLog := log
+				if startLog == nil {
+					startLog = func(string) {}
+				}
+				// Same lock and startup path as Start. Acquire the profile
+				// lock only after network startup, never recursively.
+				if err := s.startLocked(ctx, current, startLog); err != nil {
+					return Ports{}, err
+				}
+				current, e = s.Store.GetSandbox(sb.ID)
+				if e != nil || current.CreatedAt != sb.CreatedAt || !current.webOnly() {
+					return Ports{}, errBrowserSettingsChanged
+				}
+			} else if observed.Status != StatusRunning {
+				return Ports{}, errBrowserShowRoute
+			}
+			if current.Status != StatusRunning {
+				return Ports{}, errBrowserSettingsChanged
+			}
+		}
+		sb = current
+	}
 	workDir := s.Paths.BrowserDir(sb.ID)
 	unlock, lockErr := acquireBrowserProfileLock(workDir, "browser-open", "")
 	if lockErr != nil {
 		return Ports{}, lockErr
 	}
 	defer func() { _ = unlock() }()
-	running, err := s.runtime.ObserveContext(ctx, sb)
-	if err != nil {
-		return Ports{}, fmt.Errorf("无法确认沙箱运行状态，未启动浏览器：%w", err)
-	}
-	if !running {
-		return Ports{}, fmt.Errorf("sbx: sandbox %s is not running; start it first", sb.Name)
+	if !sb.webOnly() {
+		running, err := s.runtime.ObserveContext(ctx, sb)
+		if err != nil {
+			return Ports{}, fmt.Errorf("无法确认沙箱运行状态，未启动浏览器：%w", err)
+		}
+		if !running {
+			return Ports{}, fmt.Errorf("sbx: sandbox %s is not running; start it first", sb.Name)
+		}
 	}
 	ports, err := s.Paths.LookupPorts(sb.ID)
 	if err != nil {
@@ -1014,7 +1078,7 @@ func (s *Service) openBrowserWithUpdateLocked(ctx context.Context, id string, lo
 		return ports, fmt.Errorf("sbx: the proxy of sandbox %s is not running; start the sandbox again", sb.Name)
 	}
 	route, ok := s.liveRoute(ctx, sb)
-	if !ok || route.Status != StatusRunning {
+	if !ok || route.Status != StatusRunning || sb.webOnly() && (route.Proxy.Process.PID <= 0 || route.Proxy.Socks != ports.BrowserSocks) {
 		return ports, errBrowserSettingsChanged
 	}
 	if err := s.verifyLaunchRoute(sb, ports); err != nil {
@@ -1160,6 +1224,9 @@ func (s *Service) SSHAccess(id string) (SSHAccessConfig, error) {
 	if err != nil {
 		return SSHAccessConfig{}, err
 	}
+	if sb.webOnly() {
+		return SSHAccessConfig{}, errFullSandboxRequired
+	}
 	return s.Paths.SSHAccess(sb)
 }
 
@@ -1191,6 +1258,10 @@ func (s *Service) listContext(ctx context.Context, requireObservation bool) ([]*
 	observe := s.runtime.runningSnapshotContext(ctx)
 	lima := usesLima && s.runtime.limaService != nil
 	for _, sb := range list {
+		if sb.webOnly() {
+			s.observeBrowserNetwork(sb)
+			continue
+		}
 		// Query the Lima inventory once for the list. Checking the WSL hold
 		// on each stopped VM would instead spawn limactl once per sandbox.
 		// Recovery still verifies ownership, guestd and the proxy under lock.

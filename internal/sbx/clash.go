@@ -588,6 +588,10 @@ func (s *Service) SetKernel(ctx context.Context, id, kernel string, log func(str
 		return report, nil
 	}
 
+	if sb.webOnly() {
+		return NodesReport{}, fmt.Errorf("%w: 请先停止浏览器网络，再更换代理内核", ErrInvalid)
+	}
+
 	// Running kernel switching is an explicit proxy restart/reconfiguration.
 	// EnsurePorts fills a genuinely missing reservation but never overwrites a
 	// corrupt record; pure status/probe reads use LookupPorts.
@@ -1269,7 +1273,7 @@ func (s *Service) nodesReport(id string, verify bool) (NodesReport, error) {
 		report.Nodes = append(report.Nodes, node)
 	}
 	report.Selected = display[sb.CustomEgressID]
-	if verify && report.Running && runtime.GOOS == "windows" {
+	if verify && report.Running && (runtime.GOOS == "windows" || runtime.GOOS == "darwin") {
 		if ports, err := s.Paths.LookupPorts(sb.ID); err == nil {
 			selected, e := s.inspectLaunchRoute(sb, ports, kernel)
 			if selected != "" {

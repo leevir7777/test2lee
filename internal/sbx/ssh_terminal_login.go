@@ -123,6 +123,9 @@ func (s *Service) prepareTerminalLogin(id, user string) (SSHAccessConfig, error)
 	if err != nil {
 		return zero, err
 	}
+	if sb.webOnly() {
+		return zero, errFullSandboxRequired
+	}
 	if sb.Status != StatusRunning || s.runtime == nil || !s.runtime.Running(sb) {
 		return zero, errors.New("请先启动沙箱")
 	}

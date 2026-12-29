@@ -68,7 +68,7 @@ func (s *Service) confirmBrowserRoute(ctx context.Context, sb *Sandbox, ports Po
 		return errBrowserSettingsChanged
 	}
 	fresh, err := s.Store.GetSandbox(sb.ID)
-	if err != nil || fresh.FingerprintSeed != sb.FingerprintSeed || fresh.Locale != sb.Locale || fresh.Timezone != sb.Timezone ||
+	if err != nil || fresh.Mode != sb.Mode || fresh.FingerprintSeed != sb.FingerprintSeed || fresh.Locale != sb.Locale || fresh.Timezone != sb.Timezone ||
 		fresh.ProxyConfigJSON != sb.ProxyConfigJSON || fresh.BypassRulesJSON != sb.BypassRulesJSON {
 		return errBrowserSettingsChanged
 	}

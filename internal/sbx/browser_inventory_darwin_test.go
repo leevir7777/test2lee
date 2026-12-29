@@ -2,6 +2,7 @@ package sbx
 
 import (
 	"bufio"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,6 +64,10 @@ func TestMacBundledBrowserPath(t *testing.T) {
 // This test responder accepts a single reserved domain. It never connects
 // to upstream hosts, and a direct request cannot receive the expected page.
 func macBrowserRoute(c net.Conn, served chan<- bool) {
+	macBrowserLocalSite(c, served, nil, "")
+}
+
+func macBrowserLocalSite(c net.Conn, served chan<- bool, config *tls.Config, proof string) {
 	defer c.Close()
 	_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 	var b [256]byte
@@ -77,22 +82,37 @@ func macBrowserRoute(c net.Conn, served chan<- bool) {
 		return
 	}
 	n := int(b[4])
-	if !read(n) || string(b[:n]) != "lee-check.invalid" || !read(2) || b[0] != 0 || b[1] != 80 {
+	if !read(n) || string(b[:n]) != "lee-check.invalid" || !read(2) {
+		return
+	}
+	port := int(b[0])*256 + int(b[1])
+	if port != 80 && !(port == 443 && config != nil && proof != "") {
 		return
 	}
 	if _, err := c.Write([]byte{5, 0, 0, 1, 127, 0, 0, 1, 0, 0}); err != nil {
 		return
+	}
+	if port == 443 {
+		c = tls.Server(c, config)
+		defer c.Close()
 	}
 	req, err := http.ReadRequest(bufio.NewReader(c))
 	if err != nil {
 		return
 	}
 	defer req.Body.Close()
-	if req.URL.Path != "/browser" || req.Method != http.MethodGet {
+	if req.Host != "lee-check.invalid" || req.Method != http.MethodGet {
+		return
+	}
+	if port == 443 && req.URL.RequestURI() == "/proof" {
+		fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(proof), proof)
+		return
+	}
+	if port != 80 || req.URL.RequestURI() != "/browser" {
 		return
 	}
 	body := "<title>Lee private browser test</title>"
-	if _, err := fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body); err == nil {
+	if _, err := fmt.Fprintf(c, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nCache-Control: no-store\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body); err == nil {
 		select {
 		case served <- true:
 		default:

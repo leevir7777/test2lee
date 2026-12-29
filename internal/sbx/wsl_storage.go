@@ -187,20 +187,36 @@ func (s *Service) createSandboxRecord(ctx context.Context, sb *Sandbox) error {
 
 func (s *Service) createSandboxRecordFrom(ctx context.Context, sb *Sandbox, sourceID string) error {
 	features, _ := ctx.Value(sandboxFeaturesKey{}).([]string)
+	var err error
 	if sourceID == "" && features != nil {
+		if features, err = normalizeFeatures(features); err != nil {
+			return err
+		}
 		if e := checkNewDesktopSelection(features, nil, macDesktopIsolationAvailable); e != nil {
 			return e
 		}
-	}
-	root, err := s.selectedWSLRoot(ctx)
-	if err != nil {
-		return err
+		if usesLima && len(features) == 1 && features[0] == "browser" {
+			sb.Mode = ModeWebOnly
+		}
 	}
 	if !loginIdentifier.MatchString(sb.ID) {
 		return ErrInvalid
 	}
-	if err := wslDestinationVacant(s.Paths, root, sb.ID); err != nil {
-		return err
+	var key, value string
+	if sb.webOnly() {
+		if !usesLima || sourceID == "" && (len(features) != 1 || features[0] != "browser") {
+			return ErrInvalid
+		}
+		key, value = firstLimaPrefix+sb.ID, proxyGeneration(sb)
+	} else {
+		root, err := s.selectedWSLRoot(ctx)
+		if err != nil {
+			return err
+		}
+		if err := wslDestinationVacant(s.Paths, root, sb.ID); err != nil {
+			return err
+		}
+		key, value = wslPlacementPrefix+sb.ID, jsonText(wslPlacement{Root: root})
 	}
 	store := s.Store
 	safe, err := store.saveLoginCopy(sb)
@@ -219,10 +235,23 @@ func (s *Service) createSandboxRecordFrom(ctx context.Context, sb *Sandbox, sour
 	if _, err = tx.ExecContext(ctx, "INSERT INTO sandboxes ("+columns(sandboxFields)+") VALUES ("+placeholders(len(sandboxFields))+")", values(sandboxFields, safe)...); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?)", wslPlacementPrefix+sb.ID, jsonText(wslPlacement{Root: root}), now()); err != nil {
+	if _, err = tx.ExecContext(ctx, "INSERT INTO settings(key,value,updated_at) VALUES(?,?,?)", key, value, now()); err != nil {
 		return err
 	}
 	if sourceID != "" {
+		var sourceMode string
+		if err := tx.QueryRowContext(ctx, "SELECT mode FROM sandboxes WHERE id=?", sourceID).Scan(&sourceMode); err != nil {
+			return err
+		}
+		if (sourceMode == ModeWebOnly) != sb.webOnly() {
+			return ErrLineRevisionConflict
+		}
+		if sb.webOnly() {
+			var raw string
+			if err := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key=?", sandboxFeaturesPrefix+sourceID).Scan(&raw); err != nil || raw != jsonText([]string{"browser"}) {
+				return ErrInvalid
+			}
+		}
 		if _, err := tx.ExecContext(ctx, "INSERT INTO settings(key,value,updated_at) SELECT ?,value,? FROM settings WHERE key=?", sandboxFeaturesPrefix+sb.ID, now(), sandboxFeaturesPrefix+sourceID); err != nil {
 			return err
 		}

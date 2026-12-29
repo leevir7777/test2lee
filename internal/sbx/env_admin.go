@@ -420,12 +420,22 @@ func (s *Service) UninstallRuntime(ctx context.Context, id string) error {
 		return fmt.Errorf("%w: 运行时管理不可用", ErrInvalid)
 	}
 	// Serialize against concurrent delete/uninstall for the same sandbox.
-	unlock, lockErr := s.acquireSandboxOpLock(id, "uninstall", "")
+	unlock, lockErr := s.acquireSandboxOpLock(sb.ID, "uninstall", "")
 	if lockErr != nil {
 		return lockErr
 	}
 	defer unlock()
 
+	if sb, err = s.modeAfterLock(sb, true); err != nil {
+		return err
+	}
+	if usesLima {
+		if pending, err := s.firstLimaMarker(sb); err != nil {
+			return err
+		} else if pending {
+			return fmt.Errorf("%w: 首次启动完成前无法卸载虚拟机", ErrInvalid)
+		}
+	}
 	// One observation: Unknown/query error is never folded into Absent.
 	state, running, oerr := s.runtime.RuntimeObserve(sb)
 	if oerr != nil || state == RuntimeUnknown {
@@ -552,6 +562,9 @@ func (s *Service) UninstallRuntime(ctx context.Context, id string) error {
 }
 
 func (s *Service) ensureRuntimeForStart(ctx context.Context, sb *Sandbox, log func(string)) error {
+	if sb.webOnly() {
+		return errFullSandboxRequired
+	}
 	// Best-effort orphan lease/lock sweep on the start path. Owners that still
 	// exist and Unknown runtimes are never reaped.
 	s.sweepOrphanPortLeases()
@@ -565,6 +578,17 @@ func (s *Service) ensureRuntimeForStart(ctx context.Context, sb *Sandbox, log fu
 		return fmt.Errorf("无法确认运行时状态（%v），拒绝自动重建；请检查 WSL 后重试", qerr)
 	}
 	if state == RuntimeInstalled {
+		// Recovery after an interruption between a successful first Lima
+		// creation and consuming its marker. QueryRuntimeState checked ownership.
+		if usesLima && s.runtime.limaService != nil {
+			if initial, err := s.firstLimaMarker(sb); err != nil {
+				return err
+			} else if initial {
+				if err := s.Store.DeleteSetting(firstLimaPrefix + sb.ID); err != nil {
+					return err
+				}
+			}
+		}
 		// Start/repair is an allowed allocation action: EnsurePorts only fills a
 		// missing record. A corrupt record is reported rather than overwritten.
 		ports, perr := s.Paths.EnsurePorts(sb.ID)
@@ -574,6 +598,13 @@ func (s *Service) ensureRuntimeForStart(ctx context.Context, sb *Sandbox, log fu
 		// Empty generation preserves the existing sidecar generation; this
 		// start path must not downgrade/erase it.
 		return s.touchSandboxLeases(sb.ID, "", ports, LeaseActive)
+	}
+	if usesLima && state == RuntimeAbsent && s.runtime.limaService != nil {
+		if initial, err := s.firstLimaPending(sb); err != nil {
+			return err
+		} else if initial {
+			return s.provisionFirstLima(ctx, sb, log)
+		}
 	}
 	backups, berr := s.ListBackups(sb.ID)
 	if berr != nil || len(backups) == 0 {

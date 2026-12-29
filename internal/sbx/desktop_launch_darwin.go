@@ -291,6 +291,9 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	if e != nil {
 		return nil, e
 	}
+	if sb.webOnly() {
+		return nil, errFullSandboxRequired
+	}
 	if sb.CreatedAt != original.CreatedAt || !desktopProfileSafe(s.Paths, id) {
 		return nil, s.desktopRouteError(errDesktopProfile)
 	}

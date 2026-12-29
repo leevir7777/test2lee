@@ -63,11 +63,12 @@ flags="$flags -X $module/internal/sbx.bundledChromiumSHA256=$browser_sha"
 # this binary out of the signed bundle and out of both final archives.
 go test -mod=readonly -c -ldflags "$flags" -o "$bin/lee-browser.test" ./internal/sbx
 if [[ "$failed" == 0 ]]; then
-  LEE_TEST_BUNDLED_BROWSER=1 "$bin/lee-browser.test" -test.v -test.timeout=240s -test.run '^TestMacBundledBrowser' | tee "$stage/browser-check.log" || failed=1
+  LEE_TEST_BUNDLED_BROWSER=1 "$bin/lee-browser.test" -test.v -test.timeout=360s -test.run '^TestMacBundledBrowser' | tee "$stage/browser-check.log" || failed=1
   grep -q '^--- PASS: TestMacBundledBrowserLaunch ' "$stage/browser-check.log" || failed=1
   grep -q '^--- PASS: TestMacBundledBrowserDual ' "$stage/browser-check.log" || failed=1
   if [[ "${LEE_MAC_GUI_SMOKE:-0}" == 1 ]]; then
     grep -Eq '^[[:space:]]*--- PASS: TestMacBundledBrowserLaunch/WindowServer ' "$stage/browser-check.log" || failed=1
+    grep -q '^--- PASS: TestMacBundledBrowserWebOnly ' "$stage/browser-check.log" || failed=1
   fi
 fi
 go build -trimpath -mod=readonly -ldflags "$flags" -o "$bin/LeeSandbox" ./cmd/leesandbox

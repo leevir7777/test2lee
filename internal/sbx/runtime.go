@@ -81,6 +81,13 @@ func (r *Runtime) QueryRuntimeState(sb *Sandbox) (RuntimeState, error) {
 		return RuntimeUnknown, errors.New("运行时不可用或沙箱为空")
 	}
 	if usesLima && r.limaService != nil {
+		if sb.webOnly() {
+			if fresh, err := r.limaService.webOnlyUnprovisioned(sb); err != nil {
+				return RuntimeUnknown, err
+			} else if fresh {
+				return RuntimeAbsent, nil
+			}
+		}
 		return r.limaState(sb)
 	}
 	fn := r.installedDistroFn
@@ -165,6 +172,14 @@ func (r *Runtime) Observe(sb *Sandbox) (bool, error) {
 func (r *Runtime) ObserveContext(ctx context.Context, sb *Sandbox) (bool, error) {
 	if r == nil || sb == nil {
 		return false, errors.New("运行时不可用或沙箱为空")
+	}
+	if usesLima && r.limaService != nil && sb.webOnly() {
+		if ctx != nil && ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		if fresh, err := r.limaService.webOnlyUnprovisioned(sb); err != nil || fresh {
+			return false, err
+		}
 	}
 	return r.runningSnapshotContext(ctx)(sb.DistroName())
 }
@@ -852,6 +867,9 @@ func (r *Runtime) Stop(sb *Sandbox) error {
 		return errors.New("沙箱为空，无法确认停止目标")
 	}
 	if usesLima && r.limaService != nil {
+		if fresh, err := r.limaService.webOnlyUnprovisioned(sb); err != nil || fresh {
+			return err
+		}
 		return r.stopLima(sb)
 	}
 	files, err := r.stopHoldFiles(sb)
@@ -931,7 +949,12 @@ func (r *Runtime) DeleteRuntimeEx(sb *Sandbox, removePersistent, keepHostDirs bo
 		return res
 	}
 	mac := usesLima && r.limaService != nil
-	if mac {
+	if mac && sb.webOnly() {
+		if fresh, err := r.limaService.webOnlyUnprovisioned(sb); err != nil || !fresh {
+			res.DeleteError = errors.New("未确认仅浏览器沙箱无虚拟机，已保留数据")
+			return res
+		}
+	} else if mac {
 		if err := r.removeLima(sb); err != nil {
 			res.DeleteError = err
 			return res

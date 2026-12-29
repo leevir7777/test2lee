@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/leevir7777/Lee-sandbox/internal/wsl2"
 )
 
 // Only the native window uses this path. An updater handover and a system
@@ -170,7 +172,25 @@ func (s *Service) inspectWorkbench(ctx context.Context, boxes []*Sandbox) ([]wor
 	if s.runtime == nil {
 		return nil, errors.New("无法确认运行环境")
 	}
-	regs, err := s.runtime.registrations()
+	// A never-provisioned browser profile can shut down without Lima
+	// installed. Retained VMs still participate in ownership checks.
+	var regs []wsl2.Distro
+	var err error
+	skipGuest := make(map[string]bool)
+	for _, box := range boxes {
+		if box.webOnly() {
+			fresh, err := s.webOnlyUnprovisioned(box)
+			if err != nil {
+				return nil, err
+			}
+			if fresh {
+				skipGuest[box.ID] = true
+			}
+		}
+	}
+	if len(skipGuest) != len(boxes) {
+		regs, err = s.runtime.registrations()
+	}
 	// Windows creates the per-user Lxss key on first registration. Only
 	// its absence is benign, never a permissions or enumeration failure.
 	if errors.Is(err, os.ErrNotExist) && len(regs) == 0 {
@@ -208,13 +228,16 @@ func (s *Service) inspectWorkbench(ctx context.Context, boxes []*Sandbox) ([]wor
 		// A live hold or an observed running guest without a verifiable
 		// registration must block exit before we touch even its proxy.
 		observe := registered
-		if !registered {
+		if !registered && !skipGuest[box.ID] {
 			held, err := s.runtime.inspectHoldSession(box)
 			if err != nil {
 				return nil, err
 			}
 			if held {
 				return nil, fmt.Errorf("%s 的 WSL 保活进程仍在运行，但无法确认注册信息", name)
+			}
+			if box.webOnly() {
+				return nil, fmt.Errorf("%s 的原虚拟机登记信息无法核实", name)
 			}
 			observe = box.Status == StatusRunning || box.Status == StatusCreating || box.Status == StatusUnknown
 		}
@@ -352,7 +375,7 @@ func (s *Service) shutdownSessions(ctx context.Context, boxes []*Sandbox, p work
 		if e != nil {
 			return e
 		}
-		if session.guest || pending != "" {
+		if session.guest || pending != "" || latest.webOnly() {
 			err = s.stopRuntimeLocked(ctx, latest, log, session.guest)
 		} else {
 			if err = s.verifySandboxTerminalsClosed(ctx, box.ID); err == nil {

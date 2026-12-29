@@ -87,7 +87,7 @@ func (p *egressProcess) ready(ctx context.Context, port int, limit time.Duration
 		conn, err := dialer.DialContext(ctx, "tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
 		if err == nil {
 			_ = conn.Close()
-			if runtime.GOOS == "windows" && debugPortOwnerPID(port) != p.pid {
+			if (runtime.GOOS == "windows" || runtime.GOOS == "darwin") && debugPortOwnerPID(port) != p.pid {
 				return errors.New("本地端口不属于当前探测进程")
 			}
 			select {

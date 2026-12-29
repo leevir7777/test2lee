@@ -341,6 +341,18 @@ func (s *Store) updateRow(table string, fields []field, row any, id string) erro
 		set += f.column + " = ?"
 	}
 	vals := append(values(fields, row), id)
+	// A full-row background save must not undo a newer, transactional
+	// Mac mode change. Legacy modes and the Windows store remain unchanged.
+	if sb, ok := row.(*Sandbox); usesLima && ok && table == "sandboxes" && (sb.Mode == ModeSandbox || sb.Mode == ModeWebOnly) {
+		res, err := s.db.Exec("UPDATE sandboxes SET "+set+" WHERE id = ? AND mode = ?", append(vals, sb.Mode)...)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return fmt.Errorf("%w: 沙箱模式已变化，请刷新后重试", ErrInvalid)
+		}
+		return nil
+	}
 	_, err := s.db.Exec("UPDATE "+table+" SET "+set+" WHERE id = ?", vals...)
 	return err
 }
@@ -434,7 +446,7 @@ func (s *Store) DeleteSandbox(id string) error {
 	if _, err = tx.Exec("DELETE FROM sandboxes WHERE id = ?", id); err != nil {
 		return err
 	}
-	if _, err = tx.Exec("DELETE FROM settings WHERE key IN (?,?,?)", wslPlacementPrefix+id, resourceAdmissionPrefix+id, sandboxFeaturesPrefix+id); err != nil {
+	if _, err = tx.Exec("DELETE FROM settings WHERE key IN (?,?,?,?)", wslPlacementPrefix+id, resourceAdmissionPrefix+id, sandboxFeaturesPrefix+id, firstLimaPrefix+id); err != nil {
 		return err
 	}
 	return tx.Commit()
