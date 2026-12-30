@@ -1,7 +1,7 @@
 name: Apple Silicon native desktop
 on:
   push:
-    branches: [arm-desktop-qa]
+    branches: [arm-desktop-qa, arm-desktop-compat]
 permissions:
   contents: read
 jobs:
@@ -38,15 +38,47 @@ jobs:
           b.extract(archive,"sing-box",root/"Resources/runtime-assets/sing-box-darwin-arm64")
           PY
           go test -mod=readonly -c -o "$RUNNER_TEMP/DesktopTest/MacOS/check" ./internal/sbx
+      - name: Verify the production settings and relay checks
+        id: checks
+        run: |
           "$RUNNER_TEMP/DesktopTest/MacOS/check" -test.timeout=3m -test.count=1 -test.v -test.run '^Test(LimaArmDesktopMode.*|DesktopMode.*|DesktopTunnel.*|MacDesktopIdentityBoundaries|MacDesktopIsolationCache)$'
+      - name: Prepare pinned historical client comparison in an isolated test build
+        if: github.ref_name == 'arm-desktop-compat' && !cancelled() && steps.checks.outcome != 'skipped'
+        run: |
+          set -euo pipefail
+          # The original universal ZIP pin is also recorded in Homebrew/homebrew-cask
+          # at a7ac4f8a3f68efae5fa853e8de6fe7c4aa037af2, Casks/c/claude.rb.
+          # An in-memory build overlay keeps the shipping pins and checkout unchanged.
+          python3 -B - <<'PY'
+          import json,os
+          from pathlib import Path
+          work = Path(os.environ["RUNNER_TEMP"])
+          source = Path("internal/sbx/delivery_mirror.go").resolve()
+          original,divider,constants = source.read_text().partition("macDesktopVersion = ")
+          assert divider
+          for old,new in [
+            ("20.3155.1","19.39161.7"),
+            ("36341367c8cb1f07dc05a61b28902830e86018f4","8886f361d995f1da5d3c7526d77094a0002371a4"),
+            ("0b9b6cd05c500d56c5bb2ac48a2fdbd3e13206d7e8577eb3d49cef2da717bea4","5265b8b87b72ee58b4412ead3fb6dcd438b27dece71f0cb2b9d71ce5fe4a866f"),
+            ("426227413","441629485")]:
+              assert constants.count(old)==1
+              constants=constants.replace(old,new)
+          pin = work / "desktop-compat.go"
+          pin.write_text(original+divider+constants)
+          (work/"compat.json").write_text(json.dumps({"Replace":{str(source):str(pin)}}))
+          PY
+          go test -overlay="$RUNNER_TEMP/compat.json" -mod=readonly -c -o "$RUNNER_TEMP/DesktopTest/MacOS/check-compat" ./internal/sbx
       - name: Check signed client, session identity and assigned relay
+        if: ${{ !cancelled() && steps.checks.outcome != 'skipped' }}
         env:
           LEE_TEST_MAC_DESKTOP: '1'
           LEE_ARM_NATIVE_COMPARISON: '1'
           LEE_ARM_SHORT_ROOT: '1'
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/DesktopTest/MacOS/check" -test.timeout=14m -test.count=1 -test.v -test.run '^TestMacDesktopOfficial$/^(NativeProxy|Workbench|LaunchServices)$' | tee "$RUNNER_TEMP/arm-workbench.log"
+          binary="$RUNNER_TEMP/DesktopTest/MacOS/check"
+          if [[ "$GITHUB_REF_NAME" == arm-desktop-compat ]]; then binary="$binary-compat"; fi
+          "$binary" -test.timeout=14m -test.count=1 -test.v -test.run '^TestMacDesktopOfficial$/^(NativeProxy|Workbench|LaunchServices)$' | tee "$RUNNER_TEMP/arm-workbench.log"
           for name in SignIn1 SignIn2; do
             grep -Eq "^[[:space:]]*--- PASS: TestMacDesktopOfficial/Workbench/$name " "$RUNNER_TEMP/arm-workbench.log"
           done
