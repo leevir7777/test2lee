@@ -464,9 +464,17 @@ func runMacDesktopWorkbench(t *testing.T, ctx context.Context, p Paths) {
 			t.Fatalf("Sandbox %d: workbench launch: %v", index+1, err)
 		}
 		sess := service.activeDesktop(box.ID)
-		if !service.macDesktopSessionMatches(box.ID, sess, true) || sess.launchSettings.socks != ports.BrowserSocks ||
-			sess.relay.observedBytes() <= 0 || sess.relay.applicationStreams.Load() == 0 || sess.relay.rejectedPeer.Load() != 0 {
-			t.Fatal("Missing matching process and application response on the selected sandbox")
+		if !service.macDesktopSessionMatches(box.ID, sess, true) {
+			t.Fatalf("Sandbox %d: missing or replaced signed session", index+1)
+		}
+		t.Logf("Sandbox %d: port matches=%t, accepted=%d, rejected peers=%d, target rejects=%d, failed upstream=%d, streams=%d, response bytes=%d",
+			index+1, sess.launchSettings.socks == ports.BrowserSocks, sess.relay.accepted.Load(), sess.relay.rejectedPeer.Load(),
+			sess.relay.rejectedTarget.Load(), sess.relay.failedUpstream.Load(), sess.relay.applicationStreams.Load(), sess.relay.observedBytes())
+		if sess.launchSettings.socks != ports.BrowserSocks || sess.relay.observedBytes() <= 0 || sess.relay.applicationStreams.Load() == 0 {
+			t.Fatal("Missing application response on the assigned sandbox")
+		}
+		if sess.relay.rejectedPeer.Load() != 0 {
+			t.Errorf("Sandbox %d: relay refused one or more connections. Continuing separate sign-in checks", index+1)
 		}
 		owner := macDesktopIdentity{pid: sess.PID, started: sess.StartedMS, profile: sess.Profile, image: sess.image, endpoint: sess.relay.endpoint()}
 		if !owner.owns() || !owner.acceptsPeer(owner.pid, macStart(owner.pid)) {
@@ -474,11 +482,11 @@ func runMacDesktopWorkbench(t *testing.T, ctx context.Context, p Paths) {
 		}
 		t.Logf("Sandbox %d: visible original client, application responses=%d, application bytes=%d", index+1, sess.relay.applicationStreams.Load(), sess.relay.observedBytes())
 		launched[index] = instance{box, sess, owner}
+		t.Run(fmt.Sprintf("SignIn%d", index+1), func(t *testing.T) { verifyNativeLogin(t, owner) })
 		if _, err := service.openClaudeDesktop(ctx, box.ID, nil, nil); err != nil || service.activeDesktop(box.ID) != sess {
 			t.Fatalf("Sandbox %d: wake failed: %v", index+1, err)
 		}
 		t.Logf("Sandbox %d: second workbench launch reused the correct process", index+1)
-		t.Run(fmt.Sprintf("SignIn%d", index+1), func(t *testing.T) { verifyNativeLogin(t, owner) })
 	}
 	a, b := launched[0], launched[1]
 	if !a.owner.owns() || !b.owner.owns() || a.owner.pid == b.owner.pid || a.owner.profile == b.owner.profile || a.owner.endpoint == b.owner.endpoint ||

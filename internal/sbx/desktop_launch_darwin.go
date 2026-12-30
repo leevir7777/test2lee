@@ -254,7 +254,15 @@ func macDesktopCommandForMode(p Paths, id string, st DesktopStatus, settings *de
 	cmd.Dir = home
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	locale := strings.ReplaceAll(settings.lang, "-", "_") + ".UTF-8"
-	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + home, "LANG=" + locale, "LC_ALL=" + locale,
+	// In the explicitly approved app-proxy mode use the same account home
+	// as Foundation and Security.framework. A synthetic HOME does not
+	// relocate those services and can stall first launch before CONNECT.
+	// Keep user-data-dir, cwd, TMPDIR and the verified relay per sandbox.
+	accountHome := home
+	if limaARMGuest && officialProxy {
+		accountHome = host
+	}
+	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + accountHome, "LANG=" + locale, "LC_ALL=" + locale,
 		"TZ=" + settings.timezone, "HTTP_PROXY=" + endpoint, "HTTPS_PROXY=" + endpoint, "http_proxy=" + endpoint, "https_proxy=" + endpoint}
 	return cmd, profile, nil
 }

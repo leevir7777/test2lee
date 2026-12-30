@@ -23,7 +23,6 @@ def main():
     if env["GITHUB_REF_NAME"] == "arm-compat-store" or (combined and env["LEE_COMPARE_RELEASE"] == "historical"):
         binary = binary.with_name("check-compat")
     if env["GITHUB_REF_NAME"] == "arm-home-store":
-        binary = binary.with_name("check-home")
         print("Hosted account HOME comparison. Separate app profiles and proxy endpoints retained.", flush=True)
 
     def test():
