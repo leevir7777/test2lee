@@ -306,6 +306,7 @@ type macDesktopIdentity struct {
 	profile, image string
 	endpoint       string
 	releaseTemp    func()
+	peerAudit      *desktopTunnel
 }
 
 var macCheckRunning func(pid int, requirement string) bool
@@ -349,19 +350,35 @@ func (i macDesktopIdentity) peer(ctx context.Context, client, relay string) bool
 	defer cancel()
 	out, e := exec.CommandContext(query, "/usr/sbin/lsof", "-nP", "-iTCP:"+port, "-sTCP:ESTABLISHED", "-Fpn").Output()
 	if e != nil {
+		if i.peerAudit != nil {
+			i.peerAudit.peerLookupFailed.Add(1)
+		}
 		return false
 	}
 	peer := macDesktopPeerPID(out, client, relay)
+	if peer < 2 {
+		if i.peerAudit != nil {
+			i.peerAudit.peerTupleMissing.Add(1)
+		}
+		return false
+	}
 	epoch := macStart(peer)
 	for pid, n := peer, 0; pid > 1 && n < 24; n++ {
 		if pid == i.pid {
-			return i.acceptsPeer(peer, epoch)
+			ok := i.acceptsPeer(peer, epoch)
+			if !ok && i.peerAudit != nil {
+				i.peerAudit.peerIdentityFailed.Add(1)
+			}
+			return ok
 		}
 		info, e := unix.SysctlKinfoProc("kern.proc.pid", pid)
 		if e != nil || int(info.Proc.P_pid) != pid || info.Eproc.Ucred.Uid != uint32(os.Geteuid()) {
-			return false
+			break
 		}
 		pid = int(info.Eproc.Ppid)
+	}
+	if i.peerAudit != nil {
+		i.peerAudit.peerAncestryFailed.Add(1)
 	}
 	return false
 }
@@ -590,6 +607,9 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	session.LaunchID, session.StagedPath = randomHex(16), image
 	session.StartedAt = time.Now().UTC()
 	s.desktopMu.Unlock()
+	if limaARMGuest {
+		owner.peerAudit = tunnel
+	}
 	go func() { defer owner.releaseTemp(); s.waitDesktop(id, session, cmd, tunnel) }()
 	current := func(ctx context.Context) bool {
 		return owner.owns() && s.macDesktopModeMatches(sb, officialProxy) && s.sameDesktopRoute(ctx, sb, ports, launch.routeKey) && s.verifyLaunchRoute(sb, ports) == nil

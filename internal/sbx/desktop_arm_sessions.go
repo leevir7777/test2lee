@@ -48,9 +48,15 @@ func confirmMacDesktopRestore(birth func() int64, request func(int) int, sleep f
 	if started <= 0 || request(1) != 1 {
 		return 0
 	}
-	for attempt := 0; attempt <= 10; attempt++ {
+	// An unhide and a switch between two instances may span separate
+	// animations. Request activation once, then only observe for 3.2 s.
+	for attempt := 0; attempt <= 18; attempt++ {
 		if attempt > 0 {
-			sleep(time.Duration(attempt) * 25 * time.Millisecond)
+			if attempt <= 4 {
+				sleep(100 * time.Millisecond)
+			} else {
+				sleep(200 * time.Millisecond)
+			}
 		}
 		if birth() != started {
 			return 0

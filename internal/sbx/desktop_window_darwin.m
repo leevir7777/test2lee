@@ -47,13 +47,23 @@ int leeDesktopWindow(int pid, int action) {
 #endif
             case 1:
                 if (app.hidden) [app unhide];
+#if defined(__arm64__)
+                // NSRunningApplication.active can lag behind a switch between
+                // two instances of the same app. Always address the exact PID.
+                // A request is not proof of focus. Go checks action 4 below.
+                if ([app activateWithOptions:NSApplicationActivateAllWindows]) return 1;
+                return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == pid ? 1 : 0;
+#else
                 if (app.active) return 1;
                 return [app activateWithOptions:NSApplicationActivateAllWindows] ? 1 : 0;
+#endif
             case 2: return [app terminate] ? 1 : 0;
             case 3: break;
 #if defined(__arm64__)
             case 4:
-                if (app.hidden || NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != pid) return 0;
+                // A cached hidden flag can outlive an asynchronous unhide.
+                // Require a real on-screen window and foreground PID instead.
+                if (NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != pid) return 0;
                 break;
 #endif
             default: return 0;
@@ -82,6 +92,9 @@ int leeDesktopWindow(int pid, int action) {
             if ([title containsString:@"claude"]) kind|=16;
         }
         CFRelease(windows);
+#if defined(__arm64__)
+        if (action == 4 && NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != pid) return 0;
+#endif
         if (action == 0) return kind ? 1 : 2;
         return kind;
     }

@@ -1,18 +1,35 @@
 // CI only. Classify the disposable signed client's own on-screen windows.
 // Never store pixels or text or request permissions on the user's Mac.
 import AppKit
+import ApplicationServices
 import ScreenCaptureKit
 import Security
 import Vision
 
 @main struct LoginEvidence {
+    private static func normalized(_ label: String) -> String {
+        label.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
+    }
+
+    private static let buttonKinds: [String: String] = {
+        var controls = [String: String]()
+        for provider in ["google", "apple", "microsoft", "sso", "email"] {
+            for verb in ["continuewith", "signinwith", "loginwith", "signupwith"] {
+                let label = verb + provider
+                controls[label] = provider
+                if provider == "google" { controls["g" + label] = provider }
+            }
+        }
+        controls["continuewithemailaddress"] = "email"
+        controls["sendloginlink"] = "email"
+        return controls
+    }()
+
     // The runner requests en-US. Match standalone labels, allowing for
     // punctuation, OCR spacing and an icon next to a provider button.
     // Never join evidence from separate windows or from different frames.
     private static func classify(_ lines: [String]) -> String {
-        let labels = lines.map {
-            $0.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
-        }.filter { !$0.isEmpty }
+        let labels = lines.map(normalized).filter { !$0.isEmpty }
         let page = labels.joined()
         let failures = [
             "unabletoconnect", "couldnotconnect", "couldntconnect", "cannotconnect",
@@ -24,16 +41,7 @@ import Vision
         if failures.contains(where: { page.contains($0) }) { return "error-content" }
 
         // A label can be split into two adjacent Vision observations.
-        var controls = [String: String]()
-        for provider in ["google", "apple", "microsoft", "sso", "email"] {
-            for verb in ["continuewith", "signinwith", "loginwith", "signupwith"] {
-                let label = verb + provider
-                controls[label] = provider
-                if provider == "google" { controls["g" + label] = provider }
-            }
-        }
-        controls["continuewithemailaddress"] = "email"
-        controls["sendloginlink"] = "email"
+        var controls = buttonKinds
         // "Sign in" alone is a heading. An arbitrary mention of "email"
         // in instructions or a policy notice is not a second control.
         for field in ["enteryouremail", "enteryouremailaddress", "emailaddress", "workemailaddress"] {
@@ -65,6 +73,11 @@ import Vision
         return "other-content"
     }
 
+    private struct ProbeFailure: Error {
+        let stage: String
+        let code: Int
+    }
+
     @MainActor private static func inspect(_ window: SCWindow) async throws -> String {
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let config = SCStreamConfiguration()
@@ -72,12 +85,81 @@ import Vision
         config.width = max(1, Int(window.frame.width * scale))
         config.height = max(1, Int(window.frame.height * scale))
         config.showsCursor = false
-        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        let request = VNRecognizeTextRequest()
-        request.recognitionLanguages = ["en-US"]
-        request.recognitionLevel = .accurate
-        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-        return classify((request.results ?? []).compactMap { $0.topCandidates(1).first?.string })
+        let image: CGImage
+        do {
+            image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        } catch {
+            throw ProbeFailure(stage: "capture", code: (error as NSError).code)
+        }
+        // Hosted VMs may have no usable accelerator. Keep both passes on CPU.
+        for accurate in [true, false] {
+            let request = VNRecognizeTextRequest()
+            request.usesCPUOnly = true
+            request.recognitionLanguages = ["en-US"]
+            request.recognitionLevel = accurate ? .accurate : .fast
+            request.usesLanguageCorrection = accurate
+            do {
+                try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+                if accurate && request.results?.isEmpty != false { continue }
+                return classify((request.results ?? []).compactMap { $0.topCandidates(1).first?.string })
+            } catch {
+                if !accurate { throw ProbeFailure(stage: "vision", code: (error as NSError).code) }
+            }
+        }
+        return "other-content"
+    }
+
+    // Read-only fallback on preauthorized runners. The Go harness checks
+    // the signed image and process generation before and after this probe.
+    // Never inspect editable fields, text values, sheets, menus or dialogs.
+    @MainActor private static func axButtons(_ app: NSRunningApplication, _ pid: pid_t) -> String {
+        guard AXIsProcessTrusted() else { return "denied" }
+        guard !app.isTerminated, !app.isHidden, app.processIdentifier == pid,
+              app.bundleIdentifier == "com.anthropic.claudefordesktop" else { return "empty" }
+        let until = ProcessInfo.processInfo.systemUptime + 3.0
+        func read(_ element: AXUIElement, _ key: String) -> CFTypeRef? {
+            var owner: pid_t = 0
+            guard ProcessInfo.processInfo.systemUptime < until, !app.isTerminated,
+                  AXUIElementGetPid(element, &owner) == .success, owner == pid else { return nil }
+            var result: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, key as CFString, &result) == .success else { return nil }
+            return result
+        }
+        let client = AXUIElementCreateApplication(pid)
+        guard let windows = read(client, "AXWindows") as? [AXUIElement] else { return "failed" }
+        for window in windows.prefix(6) {
+            guard read(window, "AXRole") as? String == "AXWindow",
+                  read(window, "AXSubrole") as? String == "AXStandardWindow",
+                  read(window, "AXMinimized") as? Bool == false else { continue }
+            var actions = Set<String>()
+            var pending = [window]
+            var index = 0
+            while index < pending.count {
+                if ProcessInfo.processInfo.systemUptime >= until { return "timeout" }
+                let node = pending[index]
+                index += 1
+                guard let role = read(node, "AXRole") as? String else { continue }
+                switch role {
+                case "AXButton", "AXLink":
+                    let title = (read(node, "AXTitle") as? String) ?? ""
+                    let label = title.isEmpty ? ((read(node, "AXDescription") as? String) ?? "") : title
+                    if let kind = buttonKinds[normalized(label)] {
+                        actions.insert(kind)
+                        if actions.count >= 2 && !app.isTerminated { return "login-controls-ax" }
+                    }
+                case "AXWindow", "AXWebArea", "AXScrollArea", "AXGroup", "AXSplitGroup",
+                     "AXList", "AXRow", "AXCell", "AXLayoutArea", "AXGenericElement":
+                    if role == "AXWindow" && index != 1 { continue }
+                    if pending.count < 240, let children = read(node, "AXChildren") as? [AXUIElement] {
+                        let room = 240 - pending.count
+                        pending.append(contentsOf: children.prefix(room))
+                    }
+                default:
+                    continue
+                }
+            }
+        }
+        return ProcessInfo.processInfo.systemUptime >= until ? "timeout" : "empty"
     }
 
     static func main() async {
@@ -133,14 +215,28 @@ import Vision
             print("paths home=\(NSHomeDirectory() == home) support=\(support?.hasPrefix(base) == true) cache=\(cache?.hasPrefix(base) == true)")
             return
         }
-        guard CommandLine.arguments.count >= 2, let pid = Int32(CommandLine.arguments[1]),
+        let stateOnly = args.last == "state"
+        guard args.count >= 2, let pid = Int32(args[1]), pid > 1,
               let app = NSRunningApplication(processIdentifier: pid),
-              app.bundleIdentifier == "com.anthropic.claudefordesktop",
-              CGPreflightScreenCaptureAccess() else { print("unavailable"); return }
+              app.bundleIdentifier == "com.anthropic.claudefordesktop", !app.isTerminated else {
+            print(stateOnly ? "unavailable" : "unavailable-identity-0-ax-failed")
+            return
+        }
+        // Never forward an NSError description, OCR string or AX label.
+        // No request for either capture or accessibility permission.
+        func reportFailure(_ failure: ProbeFailure) {
+            if stateOnly { print("unavailable"); return }
+            let ax = axButtons(app, pid)
+            print(ax == "login-controls-ax" ? ax : "unavailable-\(failure.stage)-\(failure.code)-ax-\(ax)")
+        }
+        guard CGPreflightScreenCaptureAccess() else {
+            reportFailure(ProbeFailure(stage: "access", code: 0))
+            return
+        }
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
             let mine = content.windows.filter { $0.owningApplication?.processID == pid }
-            if CommandLine.arguments.last == "state" {
+            if stateOnly {
                 let visible = Set(content.windows.compactMap { $0.isOnScreen ? $0.owningApplication?.bundleIdentifier : nil })
                 let auth = !visible.isDisjoint(with: ["com.apple.SecurityAgent","com.apple.security.agent"])
                 let services = visible.contains("com.apple.CoreServicesUIAgent")
@@ -157,20 +253,32 @@ import Vision
             // Inspect one client window at a time within the runner's
             // timeout. A disappearing secondary window is not a page.
             var results = Set<String>()
+            var failure: ProbeFailure?
             for window in eligible.prefix(6) {
                 guard !app.isTerminated else { print("no-window"); return }
                 do {
                     let category = try await inspect(window)
                     results.insert(category)
+                } catch let e as ProbeFailure {
+                    if failure == nil || e.stage == "vision" { failure = e }
                 } catch {
-                    results.insert("unavailable")
+                    failure = ProbeFailure(stage: "capture", code: (error as NSError).code)
                 }
             }
             guard !app.isTerminated else { print("no-window"); return }
             // A visible error takes precedence over controls behind it.
-            let order = ["error-content", "login-controls", "welcome-content",
-                         "sign-in-heading", "other-content", "unavailable"]
-            print(order.first(where: { results.contains($0) }) ?? "unavailable")
-        } catch { print("unavailable") }
+            let order = ["error-content", "login-controls", "welcome-content"]
+            if let known = order.first(where: { results.contains($0) }) {
+                print(known)
+            } else if let failure = failure {
+                reportFailure(failure)
+            } else if axButtons(app, pid) == "login-controls-ax" {
+                print("login-controls-ax")
+            } else {
+                print(results.contains("sign-in-heading") ? "sign-in-heading" : "other-content")
+            }
+        } catch {
+            reportFailure(ProbeFailure(stage: "list", code: (error as NSError).code))
+        }
     }
 }

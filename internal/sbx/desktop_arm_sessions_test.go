@@ -69,25 +69,35 @@ func TestDesktopTunnelBoundariesArmRestore(t *testing.T) {
 }
 
 func TestDesktopTunnelBoundariesArmActivationDelay(t *testing.T) {
-	for _, scenario := range []string{"delayed", "still-hidden", "changed-pid"} {
+	for _, scenario := range []string{"delayed", "late-focus", "still-hidden", "changed-pid", "lost-during-wait"} {
 		t.Run(scenario, func(t *testing.T) {
 			start := int64(123)
 			var elapsed time.Duration
 			activations := 0
+			delay := 750 * time.Millisecond
+			if scenario == "late-focus" {
+				delay = 2600 * time.Millisecond
+			}
 			got := confirmMacDesktopRestore(func() int64 { return start }, func(action int) int {
 				if action == 1 {
 					activations++
 					return 1
 				}
-				if elapsed >= 750*time.Millisecond && scenario != "still-hidden" {
+				if elapsed >= delay && scenario != "still-hidden" && scenario != "lost-during-wait" {
 					if scenario == "changed-pid" {
 						start++
 					}
 					return 1
 				}
 				return 0
-			}, func(d time.Duration) { elapsed += d })
-			if (got == 1) != (scenario == "delayed") || activations != 1 || elapsed > 2*time.Second {
+			}, func(d time.Duration) {
+				elapsed += d
+				if scenario == "lost-during-wait" && elapsed >= 2*time.Second {
+					start++
+				}
+			})
+			if (got == 1) != (scenario == "delayed" || scenario == "late-focus") || activations != 1 ||
+				elapsed > 3200*time.Millisecond || scenario == "lost-during-wait" && elapsed > 2*time.Second {
 				t.Fatalf("foreground result=%d attempts=%d elapsed=%v", got, activations, elapsed)
 			}
 		})

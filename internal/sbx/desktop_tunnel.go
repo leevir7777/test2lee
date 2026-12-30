@@ -21,16 +21,17 @@ import (
 // selected sandbox SOCKS socket. This adapter has no system/direct transport,
 // performs no DNS lookup on the host and never terminates TLS.
 type desktopTunnel struct {
-	listener                                                     net.Listener
-	server                                                       *http.Server
-	ctx                                                          context.Context
-	cancel                                                       context.CancelFunc
-	dial                                                         proxy.ContextDialer
-	peer                                                         func(context.Context, string, string) bool
-	current                                                      func(context.Context) bool
-	accepted, vendor, received                                   atomic.Int64
-	applicationStreams, applicationReceived                      atomic.Int64
-	rejectedTarget, rejectedPeer, rejectedMethod, failedUpstream atomic.Int64
+	listener                                                                                  net.Listener
+	server                                                                                    *http.Server
+	ctx                                                                                       context.Context
+	cancel                                                                                    context.CancelFunc
+	dial                                                                                      proxy.ContextDialer
+	peer                                                                                      func(context.Context, string, string) bool
+	current                                                                                   func(context.Context) bool
+	accepted, vendor, received                                                                atomic.Int64
+	applicationStreams, applicationReceived                                                   atomic.Int64
+	rejectedTarget, rejectedPeer, rejectedMethod, failedUpstream                              atomic.Int64
+	abandonedPeer, peerLookupFailed, peerTupleMissing, peerAncestryFailed, peerIdentityFailed atomic.Int64
 }
 
 func newDesktopTunnel(socks int) (*desktopTunnel, error) {
@@ -136,7 +137,13 @@ func (r *desktopTunnel) forwardDesktop(w http.ResponseWriter, q *http.Request, a
 		return
 	}
 	if r.peer == nil || r.current == nil || !r.peer(q.Context(), q.RemoteAddr, r.listener.Addr().String()) {
-		r.rejectedPeer.Add(1)
+		// A client may cancel a speculative CONNECT while macOS is still
+		// determining its owner. Keep denying the request in either case.
+		if applicationProof && q.Context().Err() == context.Canceled {
+			r.abandonedPeer.Add(1)
+		} else {
+			r.rejectedPeer.Add(1)
+		}
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}

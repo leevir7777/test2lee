@@ -473,9 +473,14 @@ func runMacDesktopWorkbench(t *testing.T, ctx context.Context, p Paths) {
 		if sess.launchSettings.socks != ports.BrowserSocks || sess.relay.observedBytes() <= 0 || sess.relay.applicationStreams.Load() == 0 {
 			t.Fatal("Missing application response on the assigned sandbox")
 		}
-		if sess.relay.rejectedPeer.Load() != 0 {
-			t.Errorf("Sandbox %d: relay refused one or more connections. Continuing separate sign-in checks", index+1)
-		}
+		defer func(r *desktopTunnel, n int) {
+			t.Logf("Sandbox %d: owner rejects=%d, cancelled=%d, query failures=%d, tuple missing=%d, ancestry=%d, signature or identity=%d",
+				n, r.rejectedPeer.Load(), r.abandonedPeer.Load(), r.peerLookupFailed.Load(), r.peerTupleMissing.Load(),
+				r.peerAncestryFailed.Load(), r.peerIdentityFailed.Load())
+			if r.rejectedPeer.Load() != 0 {
+				t.Errorf("Sandbox %d: relay refused an active connection", n)
+			}
+		}(sess.relay, index+1)
 		owner := macDesktopIdentity{pid: sess.PID, started: sess.StartedMS, profile: sess.Profile, image: sess.image, endpoint: sess.relay.endpoint()}
 		if !owner.owns() || !owner.acceptsPeer(owner.pid, macStart(owner.pid)) {
 			t.Fatal("Desktop identity changed")
@@ -484,9 +489,11 @@ func runMacDesktopWorkbench(t *testing.T, ctx context.Context, p Paths) {
 		launched[index] = instance{box, sess, owner}
 		t.Run(fmt.Sprintf("SignIn%d", index+1), func(t *testing.T) { verifyNativeLogin(t, owner) })
 		if _, err := service.openClaudeDesktop(ctx, box.ID, nil, nil); err != nil || service.activeDesktop(box.ID) != sess {
-			t.Fatalf("Sandbox %d: wake failed: %v", index+1, err)
+			t.Errorf("Sandbox %d: wake failed: %v", index+1, err)
+			nativeAppState(t, owner, sess.cmd)
+		} else {
+			t.Logf("Sandbox %d: second workbench launch reused the correct process", index+1)
 		}
-		t.Logf("Sandbox %d: second workbench launch reused the correct process", index+1)
 	}
 	a, b := launched[0], launched[1]
 	if !a.owner.owns() || !b.owner.owns() || a.owner.pid == b.owner.pid || a.owner.profile == b.owner.profile || a.owner.endpoint == b.owner.endpoint ||
@@ -736,29 +743,44 @@ func observeWorkbenchStartup(t *testing.T, s *Service, id string, number int) fu
 
 func macUITestClassification(parent context.Context, owner macDesktopIdentity) string {
 	if os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" || !owner.owns() {
-		return "unavailable"
+		return "unavailable-owner"
 	}
 	ctx, stop := context.WithTimeout(parent, 12*time.Second)
 	defer stop()
 	out, err := exec.CommandContext(ctx, filepath.Join(os.Getenv("RUNNER_TEMP"), "lee-login-evidence"), strconv.Itoa(owner.pid)).Output()
-	if err != nil || !owner.owns() {
-		return "unavailable"
+	if ctx.Err() != nil {
+		return "unavailable-timeout"
 	}
-	switch v := strings.TrimSpace(string(out)); v {
-	case "login-controls", "no-window", "other-content", "error-content", "welcome-content", "sign-in-heading":
+	if err != nil {
+		return "unavailable-helper"
+	}
+	if !owner.owns() {
+		return "unavailable-owner"
+	}
+	v := strings.TrimSpace(string(out))
+	if regexp.MustCompile(`^unavailable-(identity|access|list|capture|vision)-[-]?[0-9]{1,19}-ax-(denied|empty|timeout|failed)$`).MatchString(v) {
 		return v
 	}
-	return "unavailable"
+	switch v {
+	case "login-controls", "login-controls-ax", "no-window", "other-content", "error-content", "welcome-content", "sign-in-heading":
+		return v
+	}
+	return "unavailable-format"
 }
 
 func verifyNativeLogin(t *testing.T, owner macDesktopIdentity) {
 	t.Helper()
-	for j := 0; j < 4 && owner.owns(); j++ {
+	for j := 0; j < 6 && owner.owns(); j++ {
 		phase := macUITestClassification(t.Context(), owner)
+		if strings.HasPrefix(phase, "unavailable-") {
+			t.Log("Client window classification:", phase)
+			time.Sleep(2 * time.Second)
+			continue
+		}
 		switch phase {
-		case "login-controls":
+		case "login-controls", "login-controls-ax":
 			if owner.owns() {
-				t.Log("Sign-in controls verified in the native client window")
+				t.Log("Sign-in controls verified in the native client window", phase)
 				return
 			}
 		case "unavailable":

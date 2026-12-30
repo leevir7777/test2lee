@@ -101,6 +101,32 @@ func (tr *macDesktopTruncated) RoundTrip(req *http.Request) (*http.Response, err
 	return &http.Response{StatusCode: 200, ContentLength: 4, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("junk"))}, nil
 }
 
+func TestDesktopTunnelArmClosedPeerDenied(t *testing.T) {
+	for _, cancelled := range []bool{true, false} {
+		tun, err := newDesktopTunnel(1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		tun.current = func(context.Context) bool { t.Fatal("Unverified peer reached route selection"); return false }
+		tun.peer = func(context.Context, string, string) bool {
+			if cancelled {
+				cancel()
+			}
+			return false
+		}
+		req := httptest.NewRequest(http.MethodConnect, "claude.ai:443", nil).WithContext(ctx)
+		w := httptest.NewRecorder()
+		tun.forwardDesktop(w, req, true)
+		cancel()
+		_ = tun.Close()
+		if w.Code != http.StatusForbidden || tun.accepted.Load() != 0 || tun.abandonedPeer.Load()+tun.rejectedPeer.Load() != 1 ||
+			(tun.abandonedPeer.Load() == 1) != cancelled {
+			t.Fatalf("cancelled=%t response=%d abandoned=%d rejected=%d", cancelled, w.Code, tun.abandonedPeer.Load(), tun.rejectedPeer.Load())
+		}
+	}
+}
+
 func TestDesktopTunnelDownloadPin(t *testing.T) {
 	a, ok := releaseForURL(macDesktopURL)
 	if !ok || a.size != 426227413 || a.digest != "0b9b6cd05c500d56c5bb2ac48a2fdbd3e13206d7e8577eb3d49cef2da717bea4" ||
