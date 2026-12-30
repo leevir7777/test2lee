@@ -50,7 +50,7 @@ import Vision
         var seen = [(kind: String, rows: Range<Int>)]()
         var heading = false
         for i in labels.indices {
-            for end in (i + 1)...min(labels.count, i + 2) {
+            for end in (i + 1)...min(labels.count, i + 4) {
                 let label = labels[i..<end].joined()
                 if label == "signin" || label == "login" { heading = true }
                 guard let kind = controls[label] else { continue }
@@ -267,6 +267,46 @@ import Vision
         return "welcome-requested"
     }
 
+    // Read a captured frame through Tesseract, optionally inverting it first.
+    // The signed client renders light text on a dark canvas; the inverted
+    // grayscale pass is what makes those controls legible to OCR. Never read
+    // pixels from a live window here, only the job-local PNG already captured.
+    @MainActor private static func ocrText(_ file: URL, _ psm: String, invert: Bool) -> String? {
+        guard let imageBytes = try? Data(contentsOf: file),
+              let bitmap = NSBitmapImageRep(data: imageBytes), let full = bitmap.cgImage else { return nil }
+        let source: CGImage
+        if invert {
+            guard let canvas = CGContext(data: nil, width: full.width, height: full.height,
+                                         bitsPerComponent: 8, bytesPerRow: full.width,
+                                         space: CGColorSpaceCreateDeviceGray(),
+                                         bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+            canvas.interpolationQuality = .high
+            canvas.draw(full, in: CGRect(x: 0, y: 0, width: full.width, height: full.height))
+            guard let raw = canvas.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            for i in 0..<(full.width * full.height) { raw[i] = 255 - raw[i] }
+            guard let inverted = canvas.makeImage() else { return nil }
+            source = inverted
+        } else {
+            source = full
+        }
+        guard let png = NSBitmapImageRep(cgImage: source).representation(using: .png, properties: [:]) else { return nil }
+        let input = Pipe(), out = Pipe(), tool = Process()
+        tool.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/tesseract")
+        tool.arguments = ["stdin", "stdout", "-l", "eng", "--psm", psm]
+        tool.standardInput = input
+        tool.standardOutput = out
+        tool.standardError = FileHandle.nullDevice
+        do {
+            try tool.run()
+            try input.fileHandleForWriting.write(contentsOf: png)
+            try input.fileHandleForWriting.close()
+        } catch { return nil }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        tool.waitUntilExit()
+        guard tool.terminationStatus == 0, data.count <= 65536, let text = String(data: data, encoding: .utf8) else { return nil }
+        return text
+    }
+
     // CI-only second implementation for virtual machines where the in-process
     // graphics frameworks terminate before returning a result. Request just
     // the verified window. Use a private, job-local directory, never an
@@ -294,21 +334,23 @@ import Vision
             guard snap.terminationStatus == 0, !app.isTerminated, fm.fileExists(atPath:file.path) else {
                 return "unavailable-local-capture"
             }
-            let ocr = Process(), output = Pipe()
-            ocr.executableURL = URL(fileURLWithPath:"/opt/homebrew/bin/tesseract")
-            ocr.arguments = [file.path, "stdout", "-l", "eng", "--psm", "11"]
-            ocr.standardOutput = output
-            ocr.standardError = FileHandle.nullDevice
-            try ocr.run()
-            let bytes = output.fileHandleForReading.readDataToEndOfFile()
-            ocr.waitUntilExit()
+            let raw = ocrText(file, "11", invert: false)
             sealForReview(file,app,tmp)
-            guard !app.isTerminated, ocr.terminationStatus == 0, bytes.count <= 65536,
-                  let text = String(data:bytes, encoding:.utf8) else { return "unavailable-local-ocr" }
+            guard !app.isTerminated else { return "unavailable-local-ocr" }
             if CommandLine.arguments.last == "welcome" {
+                guard let text = raw else { return "unavailable-local-ocr" }
                 return welcome(window,app,text,file)
             }
-            return classify(text.components(separatedBy:.newlines))
+            // Two independent reads of the same frame must never be joined into
+            // one text stream, or a label could be assembled across passes.
+            // Classify each pass and merge the stronger verdict instead.
+            let inverted = ocrText(file, "11", invert: true)
+            let results = [raw, inverted].compactMap { $0 }.map { classify($0.components(separatedBy: .newlines)) }
+            guard !results.isEmpty else { return "unavailable-local-ocr" }
+            for label in ["login-controls", "error-content", "welcome-content", "sign-in-heading"] where results.contains(label) {
+                return label
+            }
+            return "other-content"
         } catch { return "unavailable-local-tool" }
     }
 
