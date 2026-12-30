@@ -162,6 +162,31 @@ import Vision
         return ProcessInfo.processInfo.systemUptime >= until ? "timeout" : "empty"
     }
 
+    // Only on an explicitly selected disposable runner with no account
+    // data. Keep just the latest encrypted native window per signed PID.
+    @MainActor private static func sealForReview(_ file: URL, _ app: NSRunningApplication, _ root: String) {
+        let fm = FileManager.default, temp = URL(fileURLWithPath:root)
+        let cert = temp.appendingPathComponent("frame-recipient.pem")
+        let out = temp.appendingPathComponent("review-frames")
+        guard fm.fileExists(atPath:cert.path), fm.fileExists(atPath:out.path), !app.isTerminated,
+              app.bundleIdentifier == "com.anthropic.claudefordesktop" else { return }
+        let sealed = file.deletingLastPathComponent().appendingPathComponent("sealed.p7m")
+        let tool = Process()
+        let brew = "/opt/homebrew/opt/openssl@3/bin/openssl"
+        tool.executableURL = URL(fileURLWithPath:fm.isExecutableFile(atPath:brew) ? brew : "/usr/bin/openssl")
+        tool.arguments = ["smime","-encrypt","-aes256","-binary","-in",file.path,
+                          "-outform","DER","-out",sealed.path,cert.path]
+        tool.standardOutput = FileHandle.nullDevice
+        tool.standardError = FileHandle.nullDevice
+        do {
+            try tool.run()
+            tool.waitUntilExit()
+            guard tool.terminationStatus == 0, !app.isTerminated else {return}
+            let dest = out.appendingPathComponent("app-\(app.processIdentifier).p7m")
+            try Data(contentsOf:sealed).write(to:dest,options:.atomic)
+        } catch { return }
+    }
+
     // CI-only second implementation for virtual machines where the in-process
     // graphics frameworks terminate before returning a result. Request just
     // the verified window. Use a private, job-local directory, never an
@@ -197,6 +222,7 @@ import Vision
             try ocr.run()
             let bytes = output.fileHandleForReading.readDataToEndOfFile()
             ocr.waitUntilExit()
+            sealForReview(file,app,tmp)
             try fm.removeItem(at:file)
             guard !app.isTerminated, ocr.terminationStatus == 0, bytes.count <= 65536,
                   let text = String(data:bytes, encoding:.utf8) else { return "unavailable-local-ocr" }

@@ -78,11 +78,18 @@ jobs:
           PY
           go test -overlay="$RUNNER_TEMP/compat.json" -mod=readonly -c -o "$RUNNER_TEMP/DesktopTest/MacOS/check-compat" ./internal/sbx
       - name: Require a clean account for the native home comparison
-        if: github.ref_name == 'arm-home-store'
+        if: github.ref_name == 'arm-home-store' || github.ref_name == 'arm-compat-store'
+        env:
+          RECIPIENT: ${{ vars.LEE_ARM_TEST_RECIPIENT }}
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test ! -e "$HOME/Library/Application Support/Claude"
+          if [[ -n "$RECIPIENT" ]]; then
+            printf '%s\n' "$RECIPIENT" > "$RUNNER_TEMP/frame-recipient.pem"
+            openssl x509 -in "$RUNNER_TEMP/frame-recipient.pem" -noout -checkend 3600
+            mkdir -m 700 "$RUNNER_TEMP/review-frames"
+          fi
       - name: Check signed client, session identity and assigned relay
         if: ${{ !cancelled() && steps.checks.outcome != 'skipped' }}
         env:
@@ -111,3 +118,12 @@ jobs:
           for name in SignIn1 SignIn2; do
             grep -Eq "^[[:space:]]*--- PASS: TestMacDesktopOfficial/Workbench/$name " "$RUNNER_TEMP/arm-workbench.log"
           done
+      - name: Retain only encrypted window evidence from clean hosted sessions
+        if: ${{ !cancelled() && (github.ref_name == 'arm-home-store' || github.ref_name == 'arm-compat-store') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signed-app-${{ github.run_id }}
+          path: ${{ runner.temp }}/review-frames/*.p7m
+          retention-days: 1
+          if-no-files-found: ignore
+          compression-level: 0

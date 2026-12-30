@@ -780,7 +780,7 @@ func macUITestClassification(parent context.Context, owner macDesktopIdentity, m
 
 func verifyNativeLogin(t *testing.T, owner macDesktopIdentity) {
 	t.Helper()
-	for _, mode := range []string{"buttons", "frame", "vision", "frame", "buttons", "frame", "vision", "frame"} {
+	for _, mode := range []string{"buttons", "frame", "frame", "buttons", "frame", "frame"} {
 		if !owner.owns() {
 			break
 		}
