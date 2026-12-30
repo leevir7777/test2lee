@@ -100,7 +100,10 @@ func (s *Service) watchMacDesktopRoute(ctx context.Context, sb *Sandbox, profile
 	ev.Samples++
 	ev.Expected = int(t.accepted.Load())
 	ev.Vendor = int(t.vendor.Load())
-	ev.Received = t.received.Load() - start
+	ev.Received = t.observedBytes() - start
+	if limaARMGuest {
+		ev.Vendor = int(t.applicationStreams.Load())
+	}
 	if ev.Received < 0 {
 		ev.Unavailable = true
 		return

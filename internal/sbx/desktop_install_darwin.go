@@ -32,6 +32,9 @@ func macDesktopStatus(parent context.Context, stage string) DesktopStatus {
 		local = p.Local
 	}
 	st := auditMacDesktop(parent, macDesktopRoot(local))
+	if officialDesktopScope(parent) {
+		return st
+	}
 	if limaARMGuest && macAuditMessage(st.Issue, false) != "" {
 		return st
 	}
@@ -207,12 +210,14 @@ func importMacDesktop(ctx context.Context, source, root string) (DesktopStatus, 
 }
 
 func (s *Server) installMacDesktop(ctx context.Context, id string, log func(string)) (map[string]any, error) {
-	switch macDesktopIsolation() {
-	case macIsolationOK:
-	case macIsolationDenied:
-		return nil, errors.New(macDesktopIsolationMessage)
-	default:
-		return nil, errors.New(macIsolationRetry)
+	if !officialDesktopScope(ctx) {
+		switch macDesktopIsolation() {
+		case macIsolationOK:
+		case macIsolationDenied:
+			return nil, errors.New(macDesktopIsolationMessage)
+		default:
+			return nil, errors.New(macIsolationRetry)
+		}
 	}
 	if log == nil {
 		log = func(string) {}

@@ -313,10 +313,92 @@ func TestMacDesktopOfficial(t *testing.T) {
 	}
 	t.Logf("Official universal ZIP %s, SHA-256 and Anthropic signature verified", st.Version)
 	if limaARMGuest && os.Getenv("LEE_ARM_NATIVE_COMPARISON") == "1" {
+		t.Run("Workbench", func(t *testing.T) { runMacDesktopWorkbench(t, ctx, p) })
 		t.Run("NativeProxy", func(t *testing.T) { runMacDesktopProbe(t, ctx, p, st, true, true) })
 	}
 	t.Run("LocalSOCKS", func(t *testing.T) { runMacDesktopProbe(t, ctx, p, st, false, false) })
 	t.Run("OfficialTLS", func(t *testing.T) { runMacDesktopProbe(t, ctx, p, st, true, false) })
+}
+
+// No synthetic success hooks. Both sandbox records use the release core
+// and two different loopback lab nodes on the disposable Actions machine.
+func runMacDesktopWorkbench(t *testing.T, ctx context.Context, p Paths) {
+	var lab [2]atomic.Int64
+	var service *Service
+	type instance struct {
+		box     *Sandbox
+		session *DesktopSession
+		owner   macDesktopIdentity
+	}
+	var launched [2]instance
+	for index := range launched {
+		box := NewSandbox(fmt.Sprintf("desktop-%d", index+1))
+		box.Locale, box.Timezone = "en_US.UTF-8", "America/New_York"
+		port, _ := desktopTestSOCKS(t, true, func(c net.Conn, host string) bool {
+			ok := officialDesktopTLS(c, host)
+			if ok && (host == "claude.ai" || host == "www.claude.ai") {
+				lab[index].Add(1)
+			}
+			return ok
+		})
+		var ports Ports
+		if service == nil {
+			service, ports = startBrowserShowRoute(t, p, box, port)
+		} else {
+			ports = addMacShowRoute(t, service, box, port)
+		}
+		if !service.macDesktopModeMatches(box, false) || service.macDesktopModeMatches(box, true) {
+			t.Fatal("New sandbox inherited an app proxy approval")
+		}
+		r34must(t, saveDesktopMode(p, box, desktopModeOfficialProxy))
+		t.Cleanup(func() {
+			_ = service.closeMacDesktop(context.Background(), box.ID, nil, workbenchExitProgress{})
+		})
+		t.Logf("Sandbox %d: verified assigned sing-box, opening through the workbench", index+1)
+		if _, err := service.openClaudeDesktop(ctx, box.ID, nil, nil); err != nil {
+			t.Fatalf("Sandbox %d: workbench launch: %v", index+1, err)
+		}
+		sess := service.activeDesktop(box.ID)
+		if !service.macDesktopSessionMatches(box.ID, sess, true) || sess.launchSettings.socks != ports.BrowserSocks ||
+			sess.relay.observedBytes() <= 0 || sess.relay.applicationStreams.Load() == 0 || sess.relay.rejectedPeer.Load() != 0 {
+			t.Fatal("Missing matching process and application response on the selected sandbox")
+		}
+		owner := macDesktopIdentity{pid: sess.PID, started: sess.StartedMS, profile: sess.Profile, image: sess.image, endpoint: sess.relay.endpoint()}
+		if !owner.owns() || !owner.acceptsPeer(owner.pid, macStart(owner.pid)) {
+			t.Fatal("Desktop identity changed")
+		}
+		t.Logf("Sandbox %d: visible original client, application responses=%d, application bytes=%d", index+1, sess.relay.applicationStreams.Load(), sess.relay.observedBytes())
+		launched[index] = instance{box, sess, owner}
+		if _, err := service.openClaudeDesktop(ctx, box.ID, nil, nil); err != nil || service.activeDesktop(box.ID) != sess {
+			t.Fatalf("Sandbox %d: wake failed: %v", index+1, err)
+		}
+		t.Logf("Sandbox %d: second workbench launch reused the correct process", index+1)
+		t.Run(fmt.Sprintf("SignIn%d", index+1), func(t *testing.T) { verifyNativeLogin(t, owner) })
+	}
+	a, b := launched[0], launched[1]
+	if !a.owner.owns() || !b.owner.owns() || a.owner.pid == b.owner.pid || a.owner.profile == b.owner.profile || a.owner.endpoint == b.owner.endpoint ||
+		a.session.launchSettings.socks == b.session.launchSettings.socks ||
+		ownsMacDesktopRelay(a.owner.pid, a.owner.started, a.owner.profile, a.owner.image, b.owner.endpoint) ||
+		ownsMacDesktopRelay(b.owner.pid, b.owner.started, b.owner.profile, b.owner.image, a.owner.endpoint) {
+		t.Fatal("Concurrent sandbox identity mismatch")
+	}
+	deadline := time.Now().Add(12 * time.Second)
+	for time.Now().Before(deadline) && (lab[0].Load() == 0 || lab[1].Load() == 0) {
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Logf("Independent assigned test nodes: first=%d, second=%d application TLS responses", lab[0].Load(), lab[1].Load())
+	if lab[0].Load() == 0 || lab[1].Load() == 0 {
+		t.Error("Did not confirm application TLS on both test nodes")
+	}
+	r34must(t, service.closeMacDesktop(ctx, a.box.ID, nil, workbenchExitProgress{}))
+	if a.owner.owns() || a.session.relay.ctx.Err() == nil || !b.owner.owns() || b.session.relay.ctx.Err() != nil {
+		t.Fatal("Wrong process or tunnel affected when closing one desktop")
+	}
+	r34must(t, service.closeMacDesktop(ctx, b.box.ID, nil, workbenchExitProgress{}))
+	if b.owner.owns() || b.session.relay.ctx.Err() == nil {
+		t.Fatal("Remaining app or tunnel did not exit")
+	}
+	t.Log("Independent profiles, signed process identities, session wake and separate exits verified")
 }
 
 func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopStatus, live, officialProxy bool) {

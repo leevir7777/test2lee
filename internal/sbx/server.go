@@ -139,18 +139,19 @@ const maxBody = 64 << 10
 
 // SandboxView is a sandbox as the API shows it: no passwords, no JSON blobs.
 type SandboxView struct {
-	WebOnly   bool     `json:"web_only,omitempty"`
-	Features  []string `json:"features,omitempty"`
-	ID        string   `json:"id"`
-	Name      string   `json:"name"`
-	Status    Status   `json:"status"`
-	Egress    string   `json:"egress"`
-	EgressID  string   `json:"egress_id"`
-	Timezone  string   `json:"timezone"`
-	Locale    string   `json:"locale"`
-	LastError string   `json:"last_error"`
-	CreatedAt string   `json:"created_at"`
-	UpdatedAt string   `json:"updated_at"`
+	DesktopMode string   `json:"desktop_mode,omitempty"`
+	WebOnly     bool     `json:"web_only,omitempty"`
+	Features    []string `json:"features,omitempty"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Status      Status   `json:"status"`
+	Egress      string   `json:"egress"`
+	EgressID    string   `json:"egress_id"`
+	Timezone    string   `json:"timezone"`
+	Locale      string   `json:"locale"`
+	LastError   string   `json:"last_error"`
+	CreatedAt   string   `json:"created_at"`
+	UpdatedAt   string   `json:"updated_at"`
 }
 
 func sandboxView(sb *Sandbox) SandboxView {
@@ -381,6 +382,9 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("GET /api/cli-service", s.cliServiceAPI)
 	mux.HandleFunc("GET /api/sandboxes/{id}/mcp-mode", s.mcpModeAPI)
 	mux.HandleFunc("POST /api/sandboxes/{id}/mcp-mode", s.mcpModeAPI)
+	if limaARMGuest {
+		mux.HandleFunc("POST /api/sandboxes/{id}/desktop-mode", s.desktopModeAPI)
+	}
 	mux.HandleFunc("POST /api/cli-service/install", s.cliServiceAPI)
 	mux.HandleFunc("POST /api/cli-service/remove", s.cliServiceAPI)
 	mux.HandleFunc("GET /api/update/ready", s.updateReady)
@@ -396,11 +400,23 @@ func (s *Server) buildHandler() http.Handler {
 	mux.HandleFunc("GET /api/desktop/status", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if svc, ok := s.backend.(*Service); usesLima && ok {
-			st := svc.desktopStatusContext(r.Context())
+			ctx := r.Context()
+			if limaARMGuest && r.URL.RawQuery != "" {
+				id, err := desktopStatusID(r.URL.RawQuery)
+				if err == nil && id != "" {
+					ctx, err = s.desktopScope(ctx, id)
+				}
+				if err != nil {
+					adminErr(w, err)
+					return
+				}
+			}
+			st := svc.desktopStatusContext(ctx)
 			if limaARMGuest && r.Context().Err() != nil {
 				return
 			}
 			status := st.publicDesktopStatus()
+			addDesktopScope(ctx, status)
 			if limaARMGuest && macAuditMessage(st.Issue, false) != "" && s.dialogEnglish() {
 				status["error"] = macAuditMessage(st.Issue, true)
 			}
@@ -881,6 +897,7 @@ func (s *Server) listSandboxes(w http.ResponseWriter, r *http.Request) {
 	for _, sb := range items {
 		view := sandboxView(sb)
 		if svc, ok := s.backend.(*Service); ok {
+			svc.applyDesktopMode(sb, &view)
 			view.Features, err = svc.sandboxFeatures(sb.ID)
 			if err != nil {
 				adminErr(w, err)
@@ -1009,6 +1026,9 @@ func (s *Server) createSandbox(w http.ResponseWriter, r *http.Request) {
 		}
 		view := sandboxView(sb)
 		view.Features = req.Features
+		if svc, ok := s.backend.(*Service); ok {
+			svc.applyDesktopMode(sb, &view)
+		}
 		return map[string]any{"sandbox": view}, nil
 	})
 }

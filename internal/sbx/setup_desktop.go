@@ -2,27 +2,83 @@ package sbx
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/leevir7777/Lee-sandbox/internal/claudeinject"
 )
+
+func desktopDownloadIDs(r *http.Request) (string, string, error) {
+	if r.ContentLength == 0 {
+		return "", "", nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 4097))
+	var req struct {
+		Egress  string `json:"egress_id"`
+		Sandbox string `json:"sandbox_id"`
+	}
+	if err != nil || len(raw) > 4096 || json.Unmarshal(raw, &req) != nil || strings.TrimSpace(req.Egress) != req.Egress {
+		return "", "", ErrInvalid
+	}
+	keys := ""
+	if req.Sandbox != "" {
+		if !loginIdentifier.MatchString(req.Sandbox) {
+			return "", "", ErrInvalid
+		}
+		keys = "sandbox_id"
+	}
+	if !mcpExactObject(raw, keys+" egress_id") && (req.Egress != "" || !mcpExactObject(raw, keys)) {
+		return "", "", ErrInvalid
+	}
+	return req.Egress, req.Sandbox, nil
+}
 
 func (s *Server) downloadDesktop(w http.ResponseWriter, r *http.Request) {
 	if r.URL.RawQuery != "" {
 		writeError(w, http.StatusBadRequest, "下载线路参数无效")
 		return
 	}
-	id, ok := setupDownloadID(w, r)
-	if !ok {
-		return
+	var id, sandbox string
+	if limaARMGuest {
+		var err error
+		id, sandbox, err = desktopDownloadIDs(r)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "下载线路参数无效")
+			return
+		}
+	} else {
+		var ok bool
+		id, ok = setupDownloadID(w, r)
+		if !ok {
+			return
+		}
 	}
 	s.stream(w, r, func(ctx context.Context, log func(string)) (map[string]any, error) {
-		return s.installDesktop(ctx, id, log)
+		if sandbox == "" {
+			return s.installDesktop(ctx, id, log)
+		}
+		scoped, err := s.desktopScope(ctx, sandbox)
+		if err != nil {
+			return nil, err
+		}
+		result, err := s.installDesktop(scoped, id, log)
+		if err != nil {
+			return nil, err
+		}
+		fresh, err := s.desktopScope(ctx, sandbox)
+		if err != nil || fresh.Value(desktopScopeKey{}) != scoped.Value(desktopScopeKey{}) {
+			return nil, ErrLineRevisionConflict
+		}
+		status, _ := result["desktop"].(map[string]any)
+		addDesktopScope(scoped, status)
+		return result, nil
 	})
 }
 

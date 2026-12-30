@@ -66,7 +66,7 @@ function mount(hostOs) {
     section('function envItem(', 'function desktopInstallError('),
     section('function renderComponents(', 'function renderTransfer('),
     section('const sandboxTools =', 'function toolError('),
-    section('async function installSelectedTools(', 'function openFeatureDialog('),
+    section('async function installDesktopForSandbox(', 'function openFeatureDialog('),
   ].join('\n'), context);
   return {context, nodes, state};
 }
@@ -240,70 +240,122 @@ test('Apple Silicon allows the native audit to finish and reports a local timeou
   }
 });
 
-test('Apple Silicon isolation denial offers only an explicit same-sandbox browser action', async()=>{
-  const {context:ctx,state,nodes,sb,posts,progress,ready,blocked}=mountDesktop();
-  const actions=[];
+test('Apple Silicon isolation rejection only explains why Desktop was blocked', async()=>{
+  for(const features of [['desktop'],['desktop','browser']]) {
+    const {context:ctx,nodes,sb,posts,progress,ready}=mountDesktop();
+    sb.features=features;
+    ctx.leeOnAppleSilicon=true;
+    const actions=[];
+    ctx.runAction=async (item,action)=>actions.push([item.id,action]);
+    const el=ctx.el;
+    ctx.el=(...args)=>Object.assign(el(...args),{setAttribute:ctx.actionButton().setAttribute});
+    const box=ctx.desktopIsolationNotice();
+    assert.equal(box.hidden,true);
+    const desktop=ctx.desktopLaunchButton(sb);
+    await desktop.click();
+    assert.equal(desktop.disabled,true);
+    assert.equal(box.hidden,false);
+    assert.equal(box.kids.length,0);
+    assert.match(box.textContent,/macOS 拒绝.*网络隔离.*已阻止启动/);
+    assert.doesNotMatch(box.textContent,/浏览器|书签|claude\.ai|添加功能/);
+    assert.equal(progress[0][1],box.textContent);
+    assert.equal(desktop.title,box.textContent);
+    assert.equal(nodes['progress-retry'],undefined);
+    assert.deepEqual(posts,[]);
+    assert.deepEqual(actions,[]);
+    if (features.includes('browser')) {
+      await ctx.runDetailAction(sb.id,'browser');
+      assert.deepEqual(actions,[[sb.id,'browser']]);
+    }
+    ctx.rememberDesktopStatus(ready);
+    assert.equal(box.hidden,true);
+    assert.equal(desktop.disabled,false);
+  }
+});
+
+test('Apple Silicon incomplete isolation checks allow a fresh audit, never a launch',async()=>{
+  const {context:ctx,sb,posts,progress,blocked,ready}=mountDesktop();
   ctx.leeOnAppleSilicon=true;
-  ctx.runAction=async (item,action)=>actions.push([item.id,action]);
-  const el=ctx.el;
-  ctx.el=(...args)=>Object.assign(el(...args),{setAttribute:ctx.actionButton().setAttribute});
-  const box=ctx.desktopBrowserHelp(sb.id);
-  ctx.syncDetailHeader=()=>box.updateStatus();
-  const [text,browser]=box.kids;
-  assert.equal(box.hidden,true);
+  const transient={...blocked,issue:'isolation_check_failed'};
+  ctx.getJSON=async()=>transient;
   const desktop=ctx.desktopLaunchButton(sb);
   await desktop.click();
   assert.equal(desktop.disabled,true);
-  assert.equal(box.hidden,false);
-  assert.match(text.textContent,/Claude 书签.*claude\.ai/);
-  assert.match(progress[0][1],/claude\.ai/);
-  const choice=nodes['progress-retry'];
-  assert.equal(choice.textContent,'打开沙箱浏览器');
-  assert.deepEqual(actions,[]);
-  state.selectedId='other';
-  await choice.onclick();
-  await browser.click();
-  assert.deepEqual(actions,[]);
-  state.selectedId=sb.id;
-  await choice.onclick();
-  await browser.click();
-  assert.deepEqual(actions,[[sb.id,'browser'],[sb.id,'browser']]);
-  state.busy.add(sb.id);
-  box.updateStatus();
-  assert.equal(browser.disabled,true);
-  state.busy.clear();
-  for(const issue of ['audit_timeout','signature_invalid','isolation_check_failed']) {
-    ctx.rememberDesktopStatus({...blocked,issue});
-    assert.equal(box.hidden,true);
-    await choice.onclick();
-    await browser.click();
-  }
-  ctx.rememberDesktopStatus(ready);
-  assert.equal(box.hidden,true);
+  assert.equal(ctx.macDesktopRestriction(transient).retry,true);
+  assert.match(progress[0][1],/隔离检测未完成.*重新检测/);
+  assert.doesNotMatch(progress[0][1],/拒绝|浏览器|claude\.ai/);
+  ctx.getJSON=async()=>ready;
+  await ctx.readDesktopStatus();
   assert.equal(desktop.disabled,false);
-  assert.equal(actions.length,2);
   assert.deepEqual(posts,[]);
 });
 
-test('Apple Silicon shows how to enable the browser without installing or starting anything',async()=>{
-  const {context:ctx,sb,posts,progress,nodes,blocked}=mountDesktop();
+test('ARM desktop status cannot cross sandbox or mode boundaries', async()=>{
+  const {context:ctx,state,sb,blocked,ready,posts}=mountDesktop();
   ctx.leeOnAppleSilicon=true;
-  sb.features=['desktop'];
-  await ctx.desktopLaunchButton(sb).click();
-  assert.match(progress[0][1],/添加功能/);
-  assert.equal(nodes['progress-retry'],undefined);
-  const box=ctx.desktopBrowserHelp(sb.id);
-  const [text,button]=box.kids;
-  assert.equal(button.hidden,true);
-  assert.match(text.textContent,/添加功能/);
-  sb.features.push('browser');
-  sb.status='stopped';
-  box.updateStatus();
-  assert.equal(button.hidden,true);
-  assert.match(text.textContent,/启动沙箱/);
-  ctx.leeOnAppleSilicon=false;
-  assert.equal(ctx.macDesktopRestriction(blocked).browserAlternative,undefined);
-  assert.deepEqual(posts,[]);
+  const other={...sb,id:'strict',desktop_mode:'strict'};
+  state.sandboxes.push(other);
+  sb.desktop_mode='official_proxy';
+  const scoped={...ready,sandbox_id:sb.id,desktop_mode:'official_proxy'};
+  ctx.rememberDesktopStatus(blocked);
+  ctx.getJSON=async url=>{
+    assert.equal(url,'/api/desktop/status?sandbox_id=existing');
+    return scoped;
+  };
+  const strictButton=ctx.cardClaudeButtons(other)[0];
+  const proxyButton=ctx.desktopLaunchButton(sb);
+  assert.equal(proxyButton.disabled,true);
+  await ctx.readDesktopStatus(sb);
+  assert.equal(proxyButton.disabled,false);
+  assert.match(proxyButton.title,/未启用系统层限网/);
+  assert.equal(strictButton.disabled,true);
+  assert.equal(state.desktopStatus,blocked);
+  await proxyButton.click();
+  assert.deepEqual(posts,['/api/sandboxes/existing/claude-desktop']);
+  for(const patch of [{sandbox_id:other.id},{desktop_mode:'strict'}]) {
+    ctx.getJSON=async()=>({...scoped,...patch});
+    await assert.rejects(ctx.readDesktopStatus(sb),/重新检测/);
+    assert.equal(proxyButton.disabled,true);
+  }
+  ctx.getJSON=async()=>({...scoped,signature_valid:false});
+  await ctx.readDesktopStatus(sb);
+  assert.equal(proxyButton.disabled,true);
+  assert.match(proxyButton.title,/签名/);
+  let complete;
+  ctx.getJSON=()=>new Promise(resolve=>complete=resolve);
+  const pending=ctx.readDesktopStatus(sb);
+  state.sandboxes=[{...sb,desktop_mode:'strict'},other];
+  ctx.pruneDesktopAudits();
+  complete(scoped);
+  await assert.rejects(pending,/重新检测/);
+  assert.equal(state.desktopAudits.size,0);
+  assert.equal(state.desktopStatus,blocked);
+  assert.equal(posts.length,1);
+});
+
+test('ARM desktop install uses the selected sandbox only and rechecks existing files',async()=>{
+  const {context:ctx,state,sb,blocked,ready}=mountDesktop();
+  ctx.leeOnAppleSilicon=true;
+  ctx.rememberDesktopStatus(blocked);
+  sb.desktop_mode='official_proxy';
+  const installed={...ready,sandbox_id:sb.id,desktop_mode:sb.desktop_mode};
+  let status={...installed,package_ready:false,ready:false,installed:false,issue:'not_installed'};
+  ctx.getJSON=async url=>url.endsWith('?sandbox_id=existing')?status:blocked;
+  const calls=[];
+  ctx.postStream=async (url,request)=>{
+    calls.push([url,JSON.parse(JSON.stringify(request))]);
+    status=installed;
+    return {desktop:installed};
+  };
+  await ctx.installSelectedTools('feature',['desktop'],{egress_id:'sandbox-route'},sb);
+  await ctx.installSelectedTools('feature',['desktop'],{egress_id:'sandbox-route'},sb);
+  assert.deepEqual(calls,[['/api/setup/desktop/download',{egress_id:'sandbox-route',sandbox_id:sb.id}]]);
+  await assert.rejects(ctx.downloadDesktop('global'),/网络隔离/);
+  assert.equal(state.desktopStatus,blocked);
+  assert.equal(calls.length,1);
+  status={...installed,ready:false,package_ready:false,issue:'publisher_mismatch'};
+  await assert.rejects(ctx.downloadDesktop('sandbox-route',null,null,sb),/签名/);
+  assert.equal(calls.length,1);
 });
 
 test('Mac legacy Desktop launch and cached wake recheck isolation before offering a download',async()=>{
@@ -497,6 +549,51 @@ test('Mac mode changes require stopped state and recheck selection after confirm
   const terminal=nodes['feature-choices'].kids[0].kids.at(-1);
   assert.equal(terminal.checked,true);
   assert.equal(terminal.disabled,false);
+});
+
+test('ARM Desktop connection requires explicit choice and confirmed save in the active full sandbox',async()=>{
+  const {ctx,state,sb}=browserOnlyFixture('running');
+  const draw=()=>{
+    const body=ctx.el('div',{});
+    ctx.renderDesktopMode(body);
+    return body.kids[0];
+  };
+  ctx.detail.tab='environment';
+  ctx.leeOnAppleSilicon=true;
+  assert.equal(draw(),undefined);
+  Object.assign(sb,{web_only:false,features:['terminal']});
+  ctx.leeOnAppleSilicon=false;
+  assert.equal(draw(),undefined);
+  ctx.leeOnAppleSilicon=true;
+  const requests=[],errors=[];
+  let approved=false;
+  ctx.toast=message=>errors.push(message);
+  ctx.postJSON=async(url,payload)=>{
+    requests.push([url,JSON.parse(JSON.stringify(payload))]);
+    if (!approved) throw new Error('取消');
+    return {sandbox_id:sb.id, desktop_mode:payload.mode};
+  };
+  ctx.refresh=async()=>{sb.desktop_mode=requests.at(-1)[1].mode;};
+  ctx.getJSON=async()=>({sandbox_id:sb.id,desktop_mode:sb.desktop_mode,package_version:'20.3155.1',package_ready:false,issue:'not_installed'});
+  const strict=draw();
+  assert.match(JSON.stringify(strict),/严格隔离（默认）/);
+  assert.match(JSON.stringify(strict),/没有系统层限网，辅助进程可能直连/);
+  const button=strict.kids[1].kids.at(-1);
+  assert.deepEqual(requests,[]);
+  state.selectedId='other';
+  await button.click();
+  assert.deepEqual(requests,[]);
+  state.selectedId=sb.id;
+  await button.click();
+  assert.deepEqual(errors,['取消']);
+  assert.equal(ctx.usesDesktopProxy(sb),false);
+  approved=true;
+  await draw().kids[1].kids.at(-1).click();
+  assert.equal(ctx.usesDesktopProxy(sb),true);
+  assert.deepEqual(requests.at(-1),['/api/sandboxes/existing/desktop-mode',{mode:'official_proxy',confirm:true}]);
+  await draw().kids[1].kids.at(-1).click();
+  assert.deepEqual(requests.at(-1),['/api/sandboxes/existing/desktop-mode',{mode:'strict',confirm:true}]);
+  assert.equal(ctx.usesDesktopProxy(sb),false);
 });
 
 function resourcesFixture(status = 'stopped') {

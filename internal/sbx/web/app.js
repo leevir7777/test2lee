@@ -348,7 +348,7 @@ async function getJSON(url, timeoutMs) {
     if (!res.ok) throw new Error(body.error || `请求失败（HTTP ${res.status}）`);
     return body;
   } catch (err) {
-    if (err?.name === 'AbortError' && globalThis.leeOnAppleSilicon && url === '/api/desktop/status') {
+    if (err?.name === 'AbortError' && globalThis.leeOnAppleSilicon && url.split('?')[0] === '/api/desktop/status') {
       throw Object.assign(new Error('本机应用验证超时，请重试。'), {issue:'audit_timeout'});
     }
     if (err && err.name === 'AbortError') throw new Error(`请求超时（${Math.ceil(budget / 1000)} 秒），请检查出口节点或稍后重试`);
@@ -802,7 +802,7 @@ function cardClaudeButtons(sb) {
       return runDetailAction(sb.id, action, action === 'claude-code' ? '/workspace' : undefined, undefined, true);
     }, {title});
     button.disabled = sb.status !== 'running' || state.busy.has(sb.id) || detailActionsPending.has(sb.id);
-    if (globalThis.leeOnMac && feature === 'desktop') bindDesktopLaunch(button, sb);
+    if (globalThis.leeOnMac && feature === 'desktop') bindDesktopLaunch(button,sb);
     buttons.push(button);
   };
   add('desktop', 'desktop', state.clients?.desktop(sb.id) ? '唤醒 Claude Desktop' : 'Claude 桌面版', 'claude', '使用此沙箱的代理和语言打开已签名的 Claude Desktop');
@@ -1411,6 +1411,7 @@ async function refresh() {
   const [sandboxes, egresses] = await Promise.all([getJSON('/api/sandboxes'), getJSON('/api/egresses')]);
   if (request !== refresh.latest) return;
   state.sandboxes = sandboxes.sandboxes || [];
+  if (globalThis.leeOnAppleSilicon) pruneDesktopAudits();
   state.egresses = egresses.egresses || [];
   state.egressesReady = true;
   if (state.selectedId && !state.sandboxes.some((s) => s.id === state.selectedId)) {
@@ -1436,10 +1437,11 @@ async function refreshDetailList() {
     if (!dialog.open || detailSeq!==turn || detail.sb?.id!==id || previous!==state.sandboxes ||
         state.busy.size || detailActionsPending.size || !Array.isArray(list?.sandboxes)) return;
     const next=list.sandboxes;
-    const key=items=>JSON.stringify(items.map(s=>[s.id,s.name,s.status,s.egress_id,s.egress,s.locale,s.timezone,s.features,s.web_only]));
+    const key=items=>JSON.stringify(items.map(s=>[s.id,s.name,s.status,s.egress_id,s.egress,s.locale,s.timezone,s.features,s.web_only,s.desktop_mode]));
     if (key(previous)===key(next)) return;
     if (typeof refresh === 'function') refresh.latest = null;
     state.sandboxes=next;
+    if (globalThis.leeOnAppleSilicon) pruneDesktopAudits();
     state.clients?.sync();
     if(!next.some(s=>s.id===id)){state.selectedId=null;dialog.close();}
     else syncDetailHeader();
@@ -1922,11 +1924,15 @@ function macDesktopRestriction(st) {
   if (!st) return {label:'检测中…',hint:'正在检测本机版本…'};
   if (st.issue === 'isolation_unavailable') {
     if (globalThis.leeOnAppleSilicon) {
-      return {label:'隔离不可用',hint:'桌面版无法启用网络隔离，已阻止启动。可选用沙箱浏览器访问 claude.ai。',browserAlternative:true};
+      return {label:'隔离不可用',hint:'macOS 拒绝同时启用桌面版防护和沙箱网络隔离，已阻止启动。可在完整沙箱的「环境设置 → 桌面版连接」中查看模式。'};
     }
     return {label:'隔离不可用',hint:'当前系统无法同时启用桌面版防护和沙箱网络隔离，已阻止启动。'};
   }
   if (globalThis.leeOnAppleSilicon) {
+    if (st.desktop_mode === 'official_proxy' && st.package_ready && (st.ready !== true || st.signature_valid !== true)) {
+      return {label:'暂不可用',hint:'签名未通过验证',retry:true};
+    }
+    if (st.issue === 'isolation_check_failed') return {label:'检测失败',hint:'桌面版隔离检测未完成，已阻止启动。请重新检测。',retry:true};
     if (st.issue === 'audit_timeout') return {label:'检测失败',hint:'本机应用验证超时，请重试。',retry:true};
     if (st.issue === 'audit_cancelled') return {label:'检测失败',hint:'已取消本机应用验证。',retry:true};
     if (st.issue === 'audit_failed') return {label:'检测失败',hint:'本机应用验证未完成，请重试。',retry:true};
@@ -1947,16 +1953,39 @@ function macDesktopRestriction(st) {
   return null;
 }
 
-function bindDesktopStatus(node, paint) {
-  node.setAttribute?.('data-lee-desktop-control', '');
-  node.leeDesktopPaint = paint;
-  paint(macDesktopRestriction(state.desktopStatus));
+function usesDesktopProxy(sb) {
+  return !!(globalThis.leeOnAppleSilicon && sb?.id && !sb.web_only && sb.desktop_mode === 'official_proxy');
 }
 
-function desktopBrowserHint(sb) {
-  if (!hasFeature(sb,'browser')) return '桌面版隔离不可用。可在「添加功能」中启用浏览器。';
-  if (sb.status !== 'running') return '桌面版隔离不可用。启动沙箱后可用浏览器访问 claude.ai。';
-  return '桌面版隔离不可用。可在沙箱浏览器中选 Claude 书签或输入 claude.ai。';
+// Only the strict check is shared. Never let a sandbox-specific result
+// authorize a different sandbox, the creation wizard or the global installer.
+function desktopAudit(sb) {
+  if (!usesDesktopProxy(sb)) return state;
+  const audits = state.desktopAudits ||= new Map();
+  if (!audits.has(sb.id)) audits.set(sb.id, {id:sb.id,created:sb.created_at});
+  return audits.get(sb.id);
+}
+function pruneDesktopAudits() {
+  for (const [id,audit] of state.desktopAudits || []) {
+    if (!state.sandboxes.some(sb => sb.id === id && sb.created_at === audit.created && usesDesktopProxy(sb))) {
+      state.desktopAudits.delete(id);
+    }
+  }
+}
+function validateDesktopAudit(audit, st) {
+  if (!globalThis.leeOnAppleSilicon) return;
+  if (audit === state ? st?.desktop_mode !== 'official_proxy' && !st?.sandbox_id :
+      state.desktopAudits?.get(audit.id) === audit && st?.sandbox_id === audit.id && st.desktop_mode === 'official_proxy' &&
+      state.sandboxes.some(sb => sb.id === audit.id && sb.created_at === audit.created && usesDesktopProxy(sb))) return;
+  throw new Error('桌面版连接模式已变化，请重新检测。');
+}
+
+function bindDesktopStatus(node, paint, sb) {
+  node.setAttribute?.('data-lee-desktop-control', '');
+  const audit = desktopAudit(sb);
+  node.leeDesktopPaint = () => paint(macDesktopRestriction(audit.desktopStatus));
+  node.leeDesktopPaint();
+  if (audit !== state && !audit.desktopStatus && !audit.desktopChecking) readDesktopStatus(sb).catch(()=>{});
 }
 
 function bindDesktopLaunch(button, sb) {
@@ -1965,18 +1994,18 @@ function bindDesktopLaunch(button, sb) {
   const normal = label.textContent;
   bindDesktopStatus(button, blocked => {
     button.disabled = !!disabled || !!blocked;
-    button.title = blocked?.browserAlternative && sb ? desktopBrowserHint(sb) : blocked?.hint || title || '';
+    button.title = blocked?.hint || (usesDesktopProxy(sb) ? '官方客户端代理 · 未启用系统层限网' : title || '');
     label.textContent = blocked ? '桌面版 · ' + blocked.label : normal;
-  });
+  },sb);
 }
 
-function rememberDesktopStatus(st) {
-  state.desktopStatus = st;
+function rememberDesktopStatus(st, audit = state) {
+  audit.desktopStatus = st;
   const blocked = macDesktopRestriction(st);
-  if ((st.package_ready || blocked) && state.transfer?.key === 'desktop' && state.transfer.error) state.transfer = null;
+  if (audit === state && (st.package_ready || blocked) && state.transfer?.key === 'desktop' && state.transfer.error) state.transfer = null;
   if (!globalThis.leeOnMac) return;
-  for (const node of document.querySelectorAll?.('[data-lee-desktop-control]') || []) node.leeDesktopPaint?.(blocked);
-  if (state.tab === 'setup') renderEnvironment();
+  for (const node of document.querySelectorAll?.('[data-lee-desktop-control]') || []) node.leeDesktopPaint?.();
+  if (audit === state && state.tab === 'setup') renderEnvironment();
 }
 
 function desktopInstallError(message, st) {
@@ -1988,23 +2017,26 @@ function desktopInstallError(message, st) {
 
 // The status endpoint audits the installation. Share concurrent reads and
 // discard any result that predates the installer's final audit.
-function readDesktopStatus() {
-  if (state.desktopChecking) return state.desktopChecking;
+function readDesktopStatus(sb) {
+  const audit = desktopAudit(sb);
+  if (audit.desktopChecking) return audit.desktopChecking;
+  const url = '/api/desktop/status' + (audit === state ? '' : '?sandbox_id=' + encodeURIComponent(audit.id));
   // The native Apple Silicon audit allows 60 s for signatures and 4 s for isolation.
-  const pending = getJSON('/api/desktop/status', globalThis.leeOnAppleSilicon ? 70000 : undefined).then(st => {
+  const pending = getJSON(url, globalThis.leeOnAppleSilicon ? 70000 : undefined).then(st => {
+    validateDesktopAudit(audit,st);
     if (!st?.package_version || typeof st.package_ready !== 'boolean') throw new Error('检测失败，请重新检测');
-    if (state.desktopChecking === pending) rememberDesktopStatus(st);
-    else if (globalThis.leeOnMac) return state.desktopStatus;
+    if (audit.desktopChecking === pending) rememberDesktopStatus(st,audit);
+    else if (globalThis.leeOnMac) return audit.desktopStatus;
     return st;
   }).catch(err => {
-    if (globalThis.leeOnMac && state.desktopChecking === pending) {
-      rememberDesktopStatus(err?.issue === 'audit_timeout' ? {unavailable:true,issue:'audit_timeout'} : {unavailable:true});
+    if (globalThis.leeOnMac && audit.desktopChecking === pending) {
+      rememberDesktopStatus(err?.issue === 'audit_timeout' ? {unavailable:true,issue:'audit_timeout'} : {unavailable:true},audit);
     }
     throw err;
   }).finally(() => {
-    if (state.desktopChecking === pending) state.desktopChecking = null;
+    if (audit.desktopChecking === pending) audit.desktopChecking = null;
   });
-  state.desktopChecking = pending;
+  audit.desktopChecking = pending;
   return pending;
 }
 
@@ -2134,24 +2166,29 @@ function renderTransfer(t = state.transfer, target) {
   box.replaceChildren(...parts);
 }
 
-async function downloadDesktop(route, onProgress, onLog) {
-  const st = globalThis.leeOnMac ? await readDesktopStatus() : state.desktopStatus;
+async function downloadDesktop(route, onProgress, onLog, sb) {
+  const audit = desktopAudit(sb);
+  const st = globalThis.leeOnMac ? await readDesktopStatus(sb) : state.desktopStatus;
+  validateDesktopAudit(audit,st);
   const blocked = macDesktopRestriction(st);
   if (blocked) throw new Error(blocked.hint);
   if (globalThis.leeOnMac && st.package_ready) return {desktop:st};
   try {
-    const result = await postStream('/api/setup/desktop/download', {egress_id:route}, onLog, onProgress);
+    const request = {egress_id:route};
+    if (audit !== state) request.sandbox_id = audit.id;
+    const result = await postStream('/api/setup/desktop/download', request, onLog, onProgress);
     const installed = result.desktop;
+    validateDesktopAudit(audit,installed);
     if (globalThis.leeOnMac && installed && macDesktopRestriction(installed)) {
-      state.desktopChecking = null;
-      rememberDesktopStatus(installed);
+      audit.desktopChecking = null;
+      rememberDesktopStatus(installed,audit);
       throw new Error(desktopPackageHint(installed));
     }
     if (installed?.package_ready !== true || installed.ready !== true || installed.package_version !== st.package_version) {
       throw new Error('指定版未通过验证，无法继续。');
     }
-    state.desktopChecking = null;
-    rememberDesktopStatus(installed);
+    audit.desktopChecking = null;
+    rememberDesktopStatus(installed,audit);
     return result;
   } catch (err) {
     throw new Error(desktopInstallError(err.message, st));
@@ -2491,11 +2528,13 @@ function drawTools(id, sb) {
     if (globalThis.leeOnMac && tool.key === 'desktop') bindDesktopStatus(input, blocked => {
       input.disabled = active || locked || !!blocked || !!input.dataset?.locked;
       if ((locked || blocked) && !active) input.checked = false;
-      description.textContent = blocked?.label || (active ? '已添加' : input.checked ? desktopPackageHint(state.desktopStatus) : hint);
+      const status = desktopAudit(sb).desktopStatus;
+      description.textContent = globalThis.leeOnAppleSilicon && status?.issue === 'isolation_unavailable'
+        ? '严格隔离不可用 · 查看环境设置' : blocked?.label || (active ? '已添加' : input.checked ? desktopPackageHint(status) : hint);
       description.title = blocked?.hint || '';
-    });
+    },sb);
     if (!active && tool.key === 'desktop') input.onchange = () => {
-      if (input.checked) showDesktopHint(description);
+      if (input.checked) showDesktopHint(description,sb);
       else description.textContent = hint;
     };
     return el('label', {class:'feature-card'}, svgIcon(ICON[tool.icon],20),
@@ -2518,27 +2557,27 @@ function lockWizard(id, busy) {
     else if (!busy && n.dataset.locked) {
       delete n.dataset.locked;
       n.disabled = false;
-      if (globalThis.leeOnMac) n.leeDesktopPaint?.(macDesktopRestriction(state.desktopStatus));
+      if (globalThis.leeOnMac) n.leeDesktopPaint?.();
     }
   });
 }
-function showDesktopHint(node) {
-  const info = el('span', {text:desktopPackageHint(state.desktopStatus)});
+function showDesktopHint(node,sb) {
+  const info = el('span', {text:desktopPackageHint(desktopAudit(sb).desktopStatus)});
   node.replaceChildren(info);
-  readDesktopStatus().then(st => { info.textContent = desktopPackageHint(st); })
+  readDesktopStatus(sb).then(st => { info.textContent = desktopPackageHint(st); })
     .catch(() => { info.textContent = '检测失败，请重新检测'; });
 }
-async function installDesktopForSandbox(egressID, box, onLog) {
+async function installDesktopForSandbox(egressID, box, onLog, sb) {
   const started = Date.now();
-  const transfer = {key:'desktop', route:'Claude Desktop ' + state.desktopStatus.package_version,
+  const transfer = {key:'desktop', route:'Claude Desktop ' + desktopAudit(sb).desktopStatus.package_version,
     started, seen:started, phase:'preparing'};
   renderTransfer(transfer, box);
   await downloadDesktop(egressID, p => {
     Object.assign(transfer, p, {seen:Date.now()});
     renderTransfer(transfer, box);
-  }, onLog);
+  }, onLog, sb);
 }
-async function installSelectedTools(id, features, body) {
+async function installSelectedTools(id, features, body, sb) {
   const box = $(id+'-progress');
   box.replaceChildren();
   let browser = features.includes('browser') && !envItem('browser_engine')?.present;
@@ -2557,7 +2596,7 @@ async function installSelectedTools(id, features, body) {
     let desktop = false;
     if (features.includes('desktop')) {
       box.textContent = '正在检测本机版本…';
-      const status = await readDesktopStatus();
+      const status = await readDesktopStatus(sb);
       const blocked = macDesktopRestriction(status);
       if (blocked) throw new Error(blocked.hint);
       desktop = !status.package_ready;
@@ -2579,7 +2618,7 @@ async function installSelectedTools(id, features, body) {
       $('create-egress').dataset.locked = '1';
     }
     if (!body.egress_id) throw new Error('请先配置沙箱出口');
-    if (desktop) await installDesktopForSandbox(body.egress_id, box);
+    if (desktop) await installDesktopForSandbox(body.egress_id, box, undefined, sb);
     if (!browser) return;
     const bar = el('progress', {'aria-label':'安装浏览器'});
     const label = el('span', {text:'正在安装浏览器…'});
@@ -2615,8 +2654,10 @@ function openFeatureDialog(sb) {
     $('feature-error').hidden = true;
     lockWizard('feature',true);
     try {
-      await installSelectedTools('feature',features,{egress_id:sb.egress_id});
+      await installSelectedTools('feature',features,{egress_id:sb.egress_id},sb);
       const current = state.sandboxes.find(x=>x.id===sb.id);
+      if (globalThis.leeOnAppleSilicon && features.includes('desktop') &&
+          (!current || usesDesktopProxy(current) !== usesDesktopProxy(sb))) throw new Error('桌面版连接模式已变化，请重新检测。');
       if (webOnly && (!current?.web_only || current.status!=='stopped')) throw new Error('停止后可切换模式');
       const result = await postJSON('/api/sandboxes/'+encodeURIComponent(sb.id)+'/features',{features});
       if (globalThis.leeOnMac) {
@@ -3073,7 +3114,8 @@ function workspaceClients() {
       }
       if (!valid(owner)) return;
       if (globalThis.leeOnMac && action === 'window-show' && w?.kind === 'desktop') {
-        const blocked = macDesktopRestriction(await readDesktopStatus());
+        const sb = state.sandboxes.find(item=>item.id===id);
+        const blocked = macDesktopRestriction(await readDesktopStatus(sb));
         if (!valid(owner) || !job.windows?.includes(w)) return;
         if (blocked) throw new Error(blocked.hint);
       }
@@ -3107,7 +3149,7 @@ function workspaceClients() {
     const control = (text, action, w) => {
       const btn = actionButton(text, () => btn.isConnected && act(owner, action, w));
       btn.disabled = owner.busy || !idle(job.id) || serviceBusy() && ['allow','check'].includes(action);
-      if (globalThis.leeOnMac && (action === 'desktop' || (action === 'window-show' && w?.kind === 'desktop'))) bindDesktopLaunch(btn);
+      if (globalThis.leeOnMac && (action === 'desktop' || (action === 'window-show' && w?.kind === 'desktop'))) bindDesktopLaunch(btn, state.sandboxes.find(item=>item.id===job.id));
       return btn;
     };
     const row = (...children) => el('div', {class:'client-row'}, ...children);

@@ -63,11 +63,6 @@ func (s *Service) controlWindow(ctx context.Context, id clientWindowID, closing 
 	if id.kind != "desktop" {
 		return errClientWindowChanged
 	}
-	if !closing {
-		if e := s.requireMacDesktopIsolation(); e != nil {
-			return e
-		}
-	}
 	unlock, e := s.acquireSandboxOpLock(id.box, "client-window", "")
 	if e != nil {
 		return e
@@ -85,6 +80,13 @@ func (s *Service) controlWindow(ctx context.Context, id clientWindowID, closing 
 		return errClientWindowChanged
 	}
 	if !closing {
+		officialProxy, err := s.macLaunchUsesOfficialProxy(sb)
+		if err != nil {
+			return err
+		}
+		if limaARMGuest && !s.macDesktopSessionMatches(sb.ID, s.activeDesktop(sb.ID), officialProxy) {
+			return errClientWindowChanged
+		}
 		ev := s.watchDesktopRoute(ctx, sb, "", 0)
 		if e = desktopLaunchCheck(ev, sb); e != nil {
 			return e

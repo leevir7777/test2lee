@@ -35,7 +35,7 @@ func (b *desktopRelayBaseline) begin(t *desktopTunnel) (int64, bool) {
 	if t == nil || t.ctx == nil || t.ctx.Err() != nil {
 		return 0, false
 	}
-	count := t.received.Load()
+	count := t.observedBytes()
 	if b == nil {
 		return count, true
 	}

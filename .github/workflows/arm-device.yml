@@ -10,8 +10,8 @@ concurrency:
 jobs:
   device:
     name: ${{ github.ref_name == 'arm-device' && 'Build and verify Apple Silicon image' || 'Check Apple Silicon guest test inputs' }}
-    # Keep the target fixed. A re-run uses the native build host pool.
-    runs-on: ${{ github.run_attempt == 1 && 'macos-26-intel' || 'macos-26' }}
+    # Keep both the build and retry on native Apple Silicon.
+    runs-on: ${{ github.run_attempt == 1 && 'macos-26' || 'macos-15' }}
     timeout-minutes: 80
     defaults:
       run:
@@ -27,6 +27,7 @@ jobs:
       - name: Prepare and check the offline Linux ARM64 verification inputs
         run: |
           set -euo pipefail
+          test "$(uname -m)" = arm64
           # The offline fixture runs with GOPROXY=off. Cross-building the
           # application does not populate native test dependencies.
           go test -mod=readonly -count=1 -run '^TestArmGuestQAFixture$' ./internal/sbx

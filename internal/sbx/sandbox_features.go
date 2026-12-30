@@ -100,12 +100,27 @@ func (s *Service) updateSandboxFeatures(ctx context.Context, id string, requeste
 	if err != nil {
 		return nil, "", err
 	}
-	if err = checkNewDesktopSelection(next, old, macDesktopIsolationAvailable); err != nil {
+	available := macDesktopIsolationAvailable
+	if limaARMGuest && slices.Contains(next, "desktop") && !slices.Contains(old, "desktop") {
+		choice, e := s.desktopMode(sb)
+		if e != nil {
+			return nil, "", e
+		}
+		if choice == desktopModeOfficialProxy {
+			available = func() bool { return true }
+		}
+	}
+	if err = checkNewDesktopSelection(next, old, available); err != nil {
 		return nil, "", err
 	}
 	if mode != sb.Mode {
 		if err := s.checkBrowserModeSwitch(ctx, sb); err != nil {
 			return nil, "", err
+		}
+		if limaARMGuest && mode == ModeWebOnly {
+			if err := saveDesktopMode(s.Paths, sb, desktopModeStrict); err != nil {
+				return nil, "", err
+			}
 		}
 		return next, mode, s.Store.changeSandboxMode(ctx, sb, mode, next)
 	}

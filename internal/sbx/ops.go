@@ -262,6 +262,7 @@ func (s *Service) ListWithMeta() ([]SandboxListItem, error) {
 	for _, sb := range all {
 		m := s.SandboxMeta(sb.ID)
 		view := sandboxView(sb)
+		s.applyDesktopMode(sb, &view)
 		if s.limaStartPending(sb) {
 			// Display-only. Never save a transient phase to the status column.
 			view.Status = "starting"

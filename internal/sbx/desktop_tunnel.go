@@ -2,6 +2,7 @@ package sbx
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +29,7 @@ type desktopTunnel struct {
 	peer                                                         func(context.Context, string, string) bool
 	current                                                      func(context.Context) bool
 	accepted, vendor, received                                   atomic.Int64
+	applicationStreams, applicationReceived                      atomic.Int64
 	rejectedTarget, rejectedPeer, rejectedMethod, failedUpstream atomic.Int64
 }
 
@@ -98,6 +100,27 @@ func desktopConnectHost(q *http.Request) (string, bool) {
 }
 
 func (r *desktopTunnel) ServeHTTP(w http.ResponseWriter, q *http.Request) {
+	r.forwardDesktop(w, q, limaARMGuest)
+}
+
+// Update checks and static asset downloads must never establish app readiness.
+// This narrows proof only. It does not change which destinations may be used.
+func desktopApplicationHost(host string) bool {
+	switch host {
+	case "claude.ai", "www.claude.ai", "api.claude.ai", "api.anthropic.com":
+		return true
+	}
+	return false
+}
+
+func (r *desktopTunnel) observedBytes() int64 {
+	if limaARMGuest {
+		return r.applicationReceived.Load()
+	}
+	return r.received.Load()
+}
+
+func (r *desktopTunnel) forwardDesktop(w http.ResponseWriter, q *http.Request, applicationProof bool) {
 	if r.ctx.Err() != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		return
@@ -149,19 +172,24 @@ func (r *desktopTunnel) ServeHTTP(w http.ResponseWriter, q *http.Request) {
 	if vendor {
 		r.vendor.Add(1)
 	}
+	toServer, toApp := io.Writer(up), io.Writer(client)
+	if vendor {
+		toApp = desktopByteCounter{client, &r.received}
+		if applicationProof && desktopApplicationHost(host) {
+			flow := &desktopTLSFlow{relay: r}
+			toServer = &desktopTLSWriter{dst: toServer, flow: flow}
+			toApp = &desktopTLSWriter{dst: toApp, flow: flow, downstream: true}
+		}
+	}
 	go func() {
-		_, _ = io.Copy(up, buf.Reader)
+		_, _ = io.Copy(toServer, buf.Reader)
 		if stream, ok := up.(interface{ CloseWrite() error }); ok {
 			_ = stream.CloseWrite()
 		} else {
 			up.Close()
 		}
 	}()
-	dst := io.Writer(client)
-	if vendor {
-		dst = desktopByteCounter{client, &r.received}
-	}
-	_, _ = io.Copy(dst, up)
+	_, _ = io.Copy(toApp, up)
 }
 
 type desktopByteCounter struct {
@@ -173,4 +201,107 @@ func (c desktopByteCounter) Write(b []byte) (int, error) {
 	n, e := c.dst.Write(b)
 	c.total.Add(int64(n))
 	return n, e
+}
+
+// Track TLS framing on this CONNECT stream alone. Never decrypt, persist or
+// log payloads. A successful observation says nothing about the HTTP status,
+// account, or the contents of any window. Unknown framing is still forwarded.
+const (
+	desktopTLSStart uint32 = iota
+	desktopTLSClientHello
+	desktopTLSServerHello
+	desktopTLSFinished
+	desktopTLSRequest
+)
+
+type desktopTLSFlow struct {
+	relay *desktopTunnel
+	phase atomic.Uint32
+}
+
+// Each direction has one writer. Only the handshake progress is shared.
+type desktopTLSWriter struct {
+	dst        io.Writer
+	flow       *desktopTLSFlow
+	downstream bool
+	header     [5]byte
+	offset     int
+	before     uint32
+	hello      byte
+	changed    bool
+	counted    bool
+	pending    int
+}
+
+func (w *desktopTLSWriter) Write(p []byte) (int, error) {
+	// A loopback peer may reply before Write returns. Advance framing
+	// before forwarding, then publish only complete, delivered records.
+	w.pending = 0
+	if w.offset >= 0 {
+		w.observe(p)
+	}
+	n, err := w.dst.Write(p)
+	if n == len(p) && w.pending > 0 {
+		if !w.counted {
+			w.flow.relay.applicationStreams.Add(1)
+			w.counted = true
+		}
+		w.flow.relay.applicationReceived.Add(int64(w.pending))
+	}
+	return n, err
+}
+
+func (w *desktopTLSWriter) observe(p []byte) {
+	for len(p) > 0 {
+		if w.offset == 0 {
+			w.before, w.hello = w.flow.phase.Load(), 0
+		}
+		if w.offset < len(w.header) {
+			n := copy(w.header[w.offset:], p)
+			w.offset += n
+			p = p[n:]
+			if w.offset < len(w.header) {
+				return
+			}
+		}
+		kind, size := w.header[0], int(binary.BigEndian.Uint16(w.header[3:]))
+		if (kind != 20 && kind != 22 && kind != 23) || w.header[1] != 3 ||
+			w.header[2] < 1 || w.header[2] > 3 || size == 0 || size > 16384+2048 {
+			w.offset = -1
+			return
+		}
+		// The message type octet is read only for a cleartext hello.
+		if kind == 22 && w.before < desktopTLSServerHello && w.offset == len(w.header) && len(p) > 0 {
+			w.hello = p[0]
+		}
+		total := len(w.header) + size
+		n := min(len(p), total-w.offset)
+		w.offset += n
+		p = p[n:]
+		if w.offset == total {
+			w.complete(kind, size)
+			w.offset = 0
+		}
+	}
+}
+
+func (w *desktopTLSWriter) complete(kind byte, size int) {
+	switch {
+	case !w.downstream && w.before == desktopTLSStart && w.hello == 1 && size >= 38:
+		w.flow.phase.Store(desktopTLSClientHello)
+	case w.downstream && w.before == desktopTLSClientHello && w.hello == 2 && size >= 38:
+		w.flow.phase.Store(desktopTLSServerHello)
+	case !w.downstream && w.before == desktopTLSServerHello && kind == 20 && size == 1:
+		w.changed = true
+	case !w.downstream && w.before == desktopTLSServerHello && size >= 17 &&
+		(kind == 23 || kind == 22 && w.changed):
+		// TLS 1.3 wraps Finished as application data. TLS 1.2 sends it
+		// as a protected handshake record following ChangeCipherSpec.
+		w.flow.phase.Store(desktopTLSFinished)
+	case !w.downstream && w.before == desktopTLSFinished && kind == 23 && size >= 17:
+		w.flow.phase.Store(desktopTLSRequest)
+	case w.downstream && w.before == desktopTLSRequest && kind == 23 && size > 19:
+		// A TLS 1.3 close_notify can fit in a 19-byte ciphertext.
+		w.pending += len(w.header) + size
+	}
 }

@@ -20,6 +20,12 @@ func startBrowserShowRoute(t *testing.T, p Paths, sb *Sandbox, upstream int) (*S
 	r34must(t, err)
 	t.Cleanup(func() { db.Close() })
 	s := &Service{Paths: p, Store: db}
+	return s, addMacShowRoute(t, s, sb, upstream)
+}
+
+func addMacShowRoute(t *testing.T, s *Service, sb *Sandbox, upstream int) Ports {
+	t.Helper()
+	p, db := s.Paths, s.Store
 	eg := &Egress{ID: NewEgressID(), Name: "local check", CreatedAt: now(), UpdatedAt: now()}
 	out := map[string]any{"type": "socks", "version": "5", "server": "127.0.0.1", "server_port": upstream}
 	eg.ProxyConfigJSON = jsonText(out)
@@ -61,7 +67,7 @@ func startBrowserShowRoute(t *testing.T, p Paths, sb *Sandbox, upstream int) (*S
 	r34must(t, s.verifyLaunchRoute(sb, ports))
 	sb.Status = StatusRunning
 	r34must(t, db.SaveSandbox(sb))
-	return s, ports
+	return ports
 }
 
 func TestMacBundledBrowserShowSelection(t *testing.T) {

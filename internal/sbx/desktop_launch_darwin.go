@@ -416,10 +416,46 @@ func startMacDesktop(ctx context.Context, cmd *exec.Cmd, profile, exe string, re
 	return macDesktopIdentity{}, errors.New("未确认 Claude Desktop 独立进程，已取消启动")
 }
 
-func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log func(string)) (func() error, error) {
-	if e := s.requireMacDesktopIsolation(); e != nil {
-		return nil, e
+// Evaluate the local consent while holding the same sandbox lock as the
+// mode editor. A missing or rejected strict policy never selects app proxy.
+func (s *Service) macLaunchUsesOfficialProxy(sb *Sandbox) (bool, error) {
+	if limaARMGuest {
+		mode, err := s.desktopMode(sb)
+		if err != nil {
+			return false, err
+		}
+		switch mode {
+		case desktopModeOfficialProxy:
+			return true, nil
+		case desktopModeStrict:
+		default:
+			return false, errDesktopRouteChanged
+		}
 	}
+	return false, s.requireMacDesktopIsolation()
+}
+
+func (s *Service) macDesktopModeMatches(sb *Sandbox, officialProxy bool) bool {
+	if !limaARMGuest {
+		return !officialProxy
+	}
+	mode, err := s.desktopMode(sb)
+	return err == nil && (officialProxy && mode == desktopModeOfficialProxy || !officialProxy && mode == desktopModeStrict)
+}
+
+func (s *Service) macDesktopSessionMatches(id string, session *DesktopSession, officialProxy bool) bool {
+	s.desktopMu.Lock()
+	defer s.desktopMu.Unlock()
+	if session == nil || s.desktops[id] != session || session.cmd == nil || session.relay == nil || session.relay.ctx.Err() != nil {
+		return false
+	}
+	if officialProxy {
+		return limaARMGuest && session.image != "" && session.cmd.Path == session.image
+	}
+	return session.cmd.Path == macSandboxTool
+}
+
+func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log func(string)) (func() error, error) {
 	id := original.ID
 	unlock, e := s.acquireSandboxOpLock(id, "claude-desktop", "")
 	if e != nil {
@@ -435,6 +471,10 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	}
 	if sb.CreatedAt != original.CreatedAt || !desktopProfileSafe(s.Paths, id) {
 		return nil, s.desktopRouteError(errDesktopProfile)
+	}
+	officialProxy, e := s.macLaunchUsesOfficialProxy(sb)
+	if e != nil {
+		return nil, e
 	}
 	ports, e := s.Paths.LookupPorts(id)
 	if e != nil {
@@ -453,6 +493,9 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 		return nil, e
 	}
 	if sess := s.activeDesktop(id); sess != nil {
+		if limaARMGuest && !s.macDesktopSessionMatches(id, sess, officialProxy) {
+			return nil, s.desktopRouteError(errDesktopRouteChanged)
+		}
 		if e = s.checkDesktopSettings(sess, sb, ports); e != nil {
 			return nil, e
 		}
@@ -497,13 +540,16 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 		s.finishDesktopStartFailure(id, err)
 		return nil, err
 	}
-	cmd, profile, e := macDesktopCommand(s.Paths, id, st, launch, tunnel)
+	cmd, profile, e := macDesktopCommandForMode(s.Paths, id, st, launch, tunnel, officialProxy)
 	if e != nil {
 		return fail(e)
 	}
 	image, e := filepath.EvalSymlinks(st.Exe)
 	if e != nil {
 		return fail(errDesktopInventoryChanged)
+	}
+	if !s.macDesktopModeMatches(sb, officialProxy) {
+		return fail(errDesktopRouteChanged)
 	}
 	owner, e := startMacDesktop(ctx, cmd, profile, image, tunnel)
 	if e != nil {
@@ -523,9 +569,9 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	s.desktopMu.Unlock()
 	go func() { defer owner.releaseTemp(); s.waitDesktop(id, session, cmd, tunnel) }()
 	current := func(ctx context.Context) bool {
-		return owner.owns() && s.sameDesktopRoute(ctx, sb, ports, launch.routeKey) && s.verifyLaunchRoute(sb, ports) == nil
+		return owner.owns() && s.macDesktopModeMatches(sb, officialProxy) && s.sameDesktopRoute(ctx, sb, ports, launch.routeKey) && s.verifyLaunchRoute(sb, ports) == nil
 	}
-	baseline := desktopRelayBaseline{relay: tunnel, received: tunnel.received.Load()}
+	baseline := desktopRelayBaseline{relay: tunnel, received: tunnel.observedBytes()}
 	tunnel.start(owner.peer, current)
 	go func() {
 		ticker := time.NewTicker(4 * time.Second)
@@ -539,6 +585,12 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 					// Drop active streams immediately. Keep the port reserved
 					// until this client exits so a second process cannot reuse it.
 					tunnel.cancel()
+					if officialProxy && owner.owns() {
+						// Request a graceful exit of only this instance. Do not
+						// signal another launch, even if the ID was reused.
+						target := &workbenchDesktop{rec: desktopStartRecord{Sandbox: id, PID: owner.pid, CreatedMS: owner.started}, exe: owner.image}
+						_ = s.closeMacDesktop(context.Background(), id, target, workbenchExitProgress{})
+					}
 					return
 				}
 			}
@@ -564,7 +616,7 @@ waitReady:
 		case <-session.done:
 			return nil, errors.New(s.restartMessage("Claude Desktop 已在启动期间退出。", "Claude Desktop exited during startup."))
 		case <-ready.C:
-			if owner.owns() && macDesktopWindow(owner.pid, 3)&3 == 1 && tunnel.received.Load() > 0 {
+			if owner.owns() && macDesktopWindow(owner.pid, 3)&3 == 1 && tunnel.observedBytes() > 0 {
 				break waitReady
 			}
 		case <-timeout.C:
@@ -598,7 +650,11 @@ waitReady:
 		s.beginDesktopLaunchSample(*sb, session)
 	}
 	if log != nil {
-		log(launch.startMessage(s.Prefs().Language, st.Version, sb.Name, true))
+		if officialProxy {
+			log(s.restartMessage("已打开 Claude Desktop，已收到沙箱代理转发的应用响应。", "Claude Desktop opened and received application traffic through this sandbox’s proxy."))
+		} else {
+			log(launch.startMessage(s.Prefs().Language, st.Version, sb.Name, true))
+		}
 	}
 	return session.wait, nil
 }

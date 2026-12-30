@@ -24,16 +24,26 @@ func TestDesktopTunnelBoundariesArmStartAndIdle(t *testing.T) {
 	defer cancel()
 	relay := &desktopTunnel{ctx: ctx}
 	relay.received.Store(14)
-	initial := &desktopRelayBaseline{relay: relay, received: relay.received.Load()}
+	relay.applicationReceived.Store(8)
+	initial := &desktopRelayBaseline{relay: relay, received: relay.observedBytes()}
+	relay.received.Add(37) // an independent updater
+	if limaARMGuest && relay.observedBytes() != initial.received {
+		t.Fatal("update traffic changed the app launch baseline")
+	}
+	want := int64(1234)
+	if !limaARMGuest {
+		want += 37
+	}
 	// Initial traffic may have ended before the first window exists.
 	relay.received.Add(1234)
+	relay.applicationReceived.Add(1234)
 	start, ok := initial.begin(relay)
-	if !ok || relay.received.Load()-start != 1234 {
+	if !ok || relay.observedBytes()-start != want {
 		t.Fatal("lost launch traffic")
 	}
 	var fresh *desktopRelayBaseline
 	start, ok = fresh.begin(relay)
-	if !ok || relay.received.Load()-start != 0 {
+	if !ok || relay.observedBytes()-start != 0 {
 		t.Fatal("manual probe reused launch traffic")
 	}
 	other := &desktopTunnel{ctx: ctx}
@@ -42,6 +52,7 @@ func TestDesktopTunnelBoundariesArmStartAndIdle(t *testing.T) {
 		t.Fatal("different relay")
 	}
 	relay.received.Store(12)
+	relay.applicationReceived.Store(6)
 	if _, ok := initial.begin(relay); ok {
 		t.Fatal("counter went backwards")
 	}

@@ -485,7 +485,8 @@ function syncDetailHeader() {
   const sb = state.sandboxes.find(item => item.id === id);
   // Rebuild the sheet on a mode transition, invalidating any open VM reads.
   if (globalThis.leeOnMac && sb && $('detail-dialog').open &&
-      (!!sb.web_only !== !!detail.sb.web_only || JSON.stringify(sb.features) !== JSON.stringify(detail.sb.features))) {
+      (!!sb.web_only !== !!detail.sb.web_only || JSON.stringify(sb.features) !== JSON.stringify(detail.sb.features) ||
+       globalThis.leeOnAppleSilicon && sb.desktop_mode !== detail.sb.desktop_mode)) {
     openDetail(sb,detail.tab);
     return;
   }
@@ -516,7 +517,6 @@ function syncDetailHeader() {
   if (state.clients) $('detail-clients').replaceChildren(...(running ? [state.clients.button(sb)] : []));
   quick('desktop', 'claude', wake ? '唤醒 Claude Desktop' : 'Claude 桌面版', '使用此沙箱的代理和语言打开已签名的 Claude Desktop', 'desktop', busy || !running);
   if (globalThis.leeOnMac) bindDesktopLaunch($('detail-desktop'),sb);
-  if (globalThis.leeOnAppleSilicon) $('desktop-browser-help')?.updateStatus?.();
   const desktop = $('claude-open-desktop');
   if (desktop) {
     desktop.disabled = busy || !running;
@@ -542,6 +542,7 @@ function syncDetailHeader() {
     add.textContent = webOnly ? '启用完整沙箱' : '＋ 添加功能';
     add.title = !webOnly ? '' : sb.status !== 'stopped' ? '停止后可切换模式' : !state.env?.ready ? '需要可用的 Lima 虚拟机' : '';
     $('detail-mode-switch')?.updateMode?.();
+    if (globalThis.leeOnAppleSilicon) $('desktop-mode-switch')?.updateMode?.();
     $('vm-resources')?.updateStatus?.();
     if (detail.tab === 'assets') $('detail-assets')?.updateStatus?.(sb?.status || 'unknown');
   }
@@ -583,28 +584,19 @@ async function runDetailAction(id, action, cwd, desktopChoice, fromCard = false)
     } else if (action === 'claude-code') {
       await launchClaudeCodeFromDetail(sb, base, cwd, current, fromCard);
     } else if (action === 'desktop') {
-      const scope = box => eligible(box) && JSON.stringify([box.id,box.name,box.status,box.locale,box.timezone,box.egress_id,box.egress]);
+      const scope = box => eligible(box) && JSON.stringify([box.id,box.name,box.status,box.locale,box.timezone,box.egress_id,box.egress,box.desktop_mode]);
       const original = scope(sb), selected = state.selectedId;
       desktopProgress = openProgress(desktopTitle, '正在检查签名和沙箱代理…');
       desktopCurrent = () => desktopProgress() && current() && selected === id && state.selectedId === id &&
         !state.busy.has(id) && (fromCard || scope(detail.sb) === original) && scope(state.sandboxes.find(item => item.id === id)) === original;
-      const st = !globalThis.leeOnMac && state.clients?.desktop(id) ? {package_ready:true} : await readDesktopStatus();
+      const st = !globalThis.leeOnMac && state.clients?.desktop(id) ? {package_ready:true} : await readDesktopStatus(sb);
       if (!desktopCurrent()) {
         if (desktopProgress()) $('progress-dialog').close();
         return;
       }
       const blocked = globalThis.leeOnMac && macDesktopRestriction(st);
       if (blocked) {
-        finishProgress(desktopTitle, blocked.browserAlternative ? desktopBrowserHint(sb) : blocked.hint, false);
-        if (blocked.browserAlternative && hasFeature(sb,'browser')) {
-          const button = $('progress-retry');
-          button.hidden = false;
-          button.textContent = '打开沙箱浏览器';
-          button.onclick = () => {
-            if (button.disabled || !desktopCurrent() || detailActionsPending.has(id) || state.desktopStatus?.issue !== 'isolation_unavailable') return;
-            return runDetailAction(id, 'browser', undefined, undefined, fromCard);
-          };
-        }
+        finishProgress(desktopTitle, blocked.hint, false);
         return;
       }
       if (!st.package_ready && !(st.ready && desktopChoice?.existing === st.version && st.version)) {
@@ -628,7 +620,7 @@ async function runDetailAction(id, action, cwd, desktopChoice, fromCard = false)
         $('progress-dialog').classList.toggle('is-processing', false);
         $('progress-sub').replaceChildren(box);
         try {
-          await installDesktopForSandbox(sb.egress_id || '', box, line => { if (desktopProgress()) progressLog(line); });
+          await installDesktopForSandbox(sb.egress_id || '', box, line => { if (desktopProgress()) progressLog(line); },sb);
         } finally {
           state.envBusy = false;
           renderEnvironment();
@@ -669,7 +661,7 @@ async function runDetailAction(id, action, cwd, desktopChoice, fromCard = false)
   } catch (err) {
     if (desktopProgress?.()) {
       finishProgress(desktopTitle, err.message, false);
-      if (desktopCurrent?.() && !(globalThis.leeOnMac && macDesktopRestriction(state.desktopStatus))) {
+      if (desktopCurrent?.() && !(globalThis.leeOnMac && macDesktopRestriction(desktopAudit(sb).desktopStatus))) {
         offerDesktopAction('progress-retry', '重试', id, desktopCurrent, desktopChoice, fromCard);
       }
     }
@@ -685,26 +677,13 @@ async function runDetailAction(id, action, cwd, desktopChoice, fromCard = false)
   }
 }
 
-// Only offer the existing sandbox browser. Never navigate or launch on a status change.
-function desktopBrowserHelp(id) {
-  const turn = detailSeq;
-  const text = el('span', {});
-  const button = actionButton('打开沙箱浏览器', () => {
-    if (!button.isConnected || button.disabled || box.hidden || button.hidden || detailSeq !== turn ||
-        state.selectedId !== id || state.desktopStatus?.issue !== 'isolation_unavailable') return;
-    return runDetailAction(id, 'browser');
+function desktopIsolationNotice() {
+  if (usesDesktopProxy(detail.sb)) return noteBox(desktopProxyWarning(),'warn');
+  const box = el('div', {class:'note note-warn',role:'status'});
+  bindDesktopStatus(box, blocked => {
+    box.hidden = !['isolation_unavailable','isolation_check_failed'].includes(state.desktopStatus?.issue);
+    box.textContent = box.hidden ? '' : blocked.hint;
   });
-  const box = el('div', {id:'desktop-browser-help', class:'note note-warn client-row'}, text, button);
-  const paint = blocked => {
-    const sb = state.sandboxes.find(item => item.id === id);
-    box.hidden = !blocked?.browserAlternative || !sb || !hasFeature(sb,'desktop');
-    if (box.hidden) return;
-    text.textContent = desktopBrowserHint(sb);
-    button.hidden = !hasFeature(sb,'browser') || sb.status !== 'running';
-    button.disabled = state.busy.has(id) || detailActionsPending.has(id);
-  };
-  box.updateStatus = () => paint(macDesktopRestriction(state.desktopStatus));
-  bindDesktopStatus(box, paint);
   return box;
 }
 
@@ -898,7 +877,7 @@ function renderDetail() {
   body.replaceChildren();
   body.scrollTop=0;
   if (globalThis.leeOnAppleSilicon && hasFeature(detail.sb,'desktop') && ['overview','claude'].includes(detail.tab)) {
-    body.append(desktopBrowserHelp(detail.sb.id));
+    body.append(desktopIsolationNotice());
   }
   const map = { login:renderLogin, keys:renderKeysSection, overview: renderOverview, traffic: renderTrafficTab, usage: renderUsageTab, sessions: renderSessionsTab, lines: renderLinesTab, nodes: renderNodesTab, engine: renderEngineTab, egress: renderEgressTab, claude: renderClaudeTab, browser: renderBrowserTab, environment: renderEnvironmentTab };
   const fn = (window.DETAIL_RENDERERS && window.DETAIL_RENDERERS[detail.tab]) || map[detail.tab];
@@ -1542,7 +1521,7 @@ function renderClaudeTab(body) {
   const view = detail.claude;
   const desktopBox=noteBox('正在检查本机 Claude Desktop…');
   const showDesktop = hasFeature(detail.sb,'desktop');
-  if (showDesktop) readDesktopStatus().then(st=>{
+  if (showDesktop) readDesktopStatus(detail.sb).then(st=>{
     if(desktopBox.isConnected)desktopBox.replaceWith(noteBox(desktopPackageHint(st),st.package_ready?'':'warn'));
   }).catch(()=>{if(desktopBox.isConnected)desktopBox.textContent='暂时无法检查本机 Claude Desktop。';});
   const entries = claudeEntryMap();
@@ -2541,9 +2520,69 @@ function renderMacVMResources(body) {
   return load();
 }
 
+function desktopProxyWarning() {
+  return '启用官方客户端代理后，Claude Desktop 使用此沙箱的代理。没有系统层限网，辅助进程可能直连。';
+}
+
+function renderDesktopMode(body) {
+  if (!globalThis.leeOnAppleSilicon || detail.sb.web_only) return;
+  const sb = detail.sb, id = sb.id, turn = detailSeq;
+  const proxy = usesDesktopProxy(sb);
+  const mode = proxy ? 'strict' : 'official_proxy';
+  const status = el('span',{class:'muted small',role:'status'});
+  const current = () => detailSeq === turn && detail.tab === 'environment' && detail.sb?.id === id &&
+    state.selectedId === id && $('detail-dialog').open && state.sandboxes.some(live =>
+      live.id === id && live.created_at === sb.created_at && !live.web_only && usesDesktopProxy(live) === proxy);
+  const busy = () => state.busy.has(id) || detailActionsPending.has(id) || state.envBusy;
+  // Enabling proxy mode requires the native confirmation in the server.
+  // No optimistic mode change, client restart, installation or profile reset.
+  const button = actionButton(proxy ? '恢复严格隔离' : '启用官方客户端代理…',async()=>{
+    if (!button.isConnected || button.disabled || !current() || busy()) return;
+    detailActionsPending.add(id);
+    button.disabled = true;
+    syncDetailHeader();
+    renderSandboxes();
+    try {
+      const result = await postJSON('/api/sandboxes/'+encodeURIComponent(id)+'/desktop-mode',{mode,confirm:true});
+      if (result?.sandbox_id !== id || result.desktop_mode !== mode) throw new Error('未确认连接模式，请刷新后重试。');
+      state.desktopAudits?.delete(id);
+      await refresh();
+    } catch (err) {
+      if (current()) toast(err.message,true);
+    } finally {
+      detailActionsPending.delete(id);
+      renderSandboxes();
+      if (detail.sb?.id === id && $('detail-dialog').open) syncDetailHeader();
+    }
+  });
+  button.id = 'desktop-mode-switch';
+  let checking = false;
+  const check = actionButton('重新检测',async()=>{
+    if (!check.isConnected || check.disabled || !current() || busy()) return;
+    checking = check.disabled = true;
+    try { await readDesktopStatus(sb); }
+    catch (err) { if (current()) toast(err.message,true); }
+    finally { checking = false; if (current()) button.updateMode(); }
+  });
+  button.updateMode = () => {
+    button.disabled = check.disabled = !!busy() || checking;
+  };
+  bindDesktopStatus(status,blocked=>{
+    status.textContent = blocked?.label || (proxy && !hasFeature(sb,'desktop') ? '在「添加功能」中启用桌面版' : '');
+    status.title = blocked?.hint || '';
+    check.hidden = !blocked?.retry;
+    button.updateMode();
+  },sb);
+  body.append(section('桌面版连接',
+    el('div',{class:'client-row'},el('strong',{text:proxy ? '官方客户端代理' : '严格隔离（默认）'}),status,check,button),
+    noteBox(proxy ? desktopProxyWarning() : '严格隔离要求系统限制网络连接。切换前请完全退出此沙箱的 Claude Desktop。',proxy?'warn':''),
+    !proxy ? noteBox(desktopProxyWarning(),'warn') : null));
+}
+
 function renderEnvironmentTab(body) {
   const s = detail.settings;
   if (globalThis.leeOnMac) {
+    renderDesktopMode(body);
     renderMacSandboxMode(body);
     renderMacVMResources(body);
   }
