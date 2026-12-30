@@ -4,6 +4,7 @@ package sbx
 
 /*
 #cgo darwin LDFLAGS: -framework AppKit -framework CoreGraphics
+#cgo darwin,arm64 LDFLAGS: -framework ApplicationServices
 int leeDesktopWindow(int pid, int action);
 int leeAuthorizationVisible(void);
 */

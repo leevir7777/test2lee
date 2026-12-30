@@ -741,18 +741,26 @@ func observeWorkbenchStartup(t *testing.T, s *Service, id string, number int) fu
 	return func() { cancel(); <-done }
 }
 
-func macUITestClassification(parent context.Context, owner macDesktopIdentity) string {
+func macUITestClassification(parent context.Context, owner macDesktopIdentity, mode ...string) string {
 	if os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" || !owner.owns() {
 		return "unavailable-owner"
 	}
 	ctx, stop := context.WithTimeout(parent, 12*time.Second)
 	defer stop()
-	out, err := exec.CommandContext(ctx, filepath.Join(os.Getenv("RUNNER_TEMP"), "lee-login-evidence"), strconv.Itoa(owner.pid)).Output()
+	args := append([]string{strconv.Itoa(owner.pid)}, mode...)
+	out, err := exec.CommandContext(ctx, filepath.Join(os.Getenv("RUNNER_TEMP"), "lee-login-evidence"), args...).Output()
 	if ctx.Err() != nil {
 		return "unavailable-timeout"
 	}
 	if err != nil {
-		return "unavailable-helper"
+		var failure *exec.ExitError
+		if errors.As(err, &failure) {
+			if status, ok := failure.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+				return fmt.Sprintf("unavailable-helper-signal-%d", status.Signal())
+			}
+			return fmt.Sprintf("unavailable-helper-exit-%d", failure.ExitCode())
+		}
+		return "unavailable-helper-start"
 	}
 	if !owner.owns() {
 		return "unavailable-owner"
@@ -762,6 +770,8 @@ func macUITestClassification(parent context.Context, owner macDesktopIdentity) s
 		return v
 	}
 	switch v {
+	case "unavailable-ax-denied", "unavailable-ax-empty", "unavailable-ax-timeout", "unavailable-ax-failed", "unavailable-local-tool", "unavailable-local-capture", "unavailable-local-ocr":
+		return v
 	case "login-controls", "login-controls-ax", "no-window", "other-content", "error-content", "welcome-content", "sign-in-heading":
 		return v
 	}
@@ -770,8 +780,12 @@ func macUITestClassification(parent context.Context, owner macDesktopIdentity) s
 
 func verifyNativeLogin(t *testing.T, owner macDesktopIdentity) {
 	t.Helper()
-	for j := 0; j < 6 && owner.owns(); j++ {
-		phase := macUITestClassification(t.Context(), owner)
+	for _, mode := range []string{"buttons", "frame", "vision", "frame", "buttons", "frame", "vision", "frame"} {
+		if !owner.owns() {
+			break
+		}
+		phase := macUITestClassification(t.Context(), owner, mode)
+		t.Log("Native classification:", mode, phase)
 		if strings.HasPrefix(phase, "unavailable-") {
 			t.Log("Client window classification:", phase)
 			time.Sleep(2 * time.Second)

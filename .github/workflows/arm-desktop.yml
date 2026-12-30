@@ -25,6 +25,13 @@ jobs:
           sw_vers -productVersion
           swiftc -parse-as-library -target arm64-apple-macos14 packaging/lee-macos/arm-login-evidence.swift -o "$RUNNER_TEMP/lee-login-evidence"
           "$RUNNER_TEMP/lee-login-evidence" default-store-state
+      - name: Prepare local English OCR for the clean signed test window
+        run: |
+          set -euo pipefail
+          if [[ ! -x /opt/homebrew/bin/tesseract ]]; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install tesseract
+          fi
+          /opt/homebrew/bin/tesseract --version
       - name: Prepare the pinned Apple Silicon proxy core and test executable
         run: |
           set -euo pipefail

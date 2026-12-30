@@ -1,5 +1,5 @@
 // CI only. Classify the disposable signed client's own on-screen windows.
-// Never store pixels or text or request permissions on the user's Mac.
+// Never publish pixels or text or request permissions on the user's Mac.
 import AppKit
 import ApplicationServices
 import ScreenCaptureKit
@@ -162,6 +162,48 @@ import Vision
         return ProcessInfo.processInfo.systemUptime >= until ? "timeout" : "empty"
     }
 
+    // CI-only second implementation for virtual machines where the in-process
+    // graphics frameworks terminate before returning a result. Request just
+    // the verified window. Use a private, job-local directory, never an
+    // artifact. Remove the frame before parsing the local OCR output.
+    @MainActor private static func checkFrame(_ window: SCWindow, _ app: NSRunningApplication) -> String {
+        let fm = FileManager.default
+        guard let tmp = ProcessInfo.processInfo.environment["RUNNER_TEMP"], tmp.hasPrefix("/"),
+              CGPreflightScreenCaptureAccess(), !app.isTerminated, window.windowID != 0,
+              window.owningApplication?.processID == app.processIdentifier, window.isOnScreen,
+              window.owningApplication?.bundleIdentifier == "com.anthropic.claudefordesktop",
+              window.windowLayer == 0, window.frame.width >= 240, window.frame.height >= 160
+              else { return "no-window" }
+        let dir = URL(fileURLWithPath:tmp).appendingPathComponent("lee-frame-" + UUID().uuidString)
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes:[.posixPermissions:0o700])
+            defer { try? fm.removeItem(at:dir) }
+            let file = dir.appendingPathComponent("client.png")
+            let snap = Process()
+            snap.executableURL = URL(fileURLWithPath:"/usr/sbin/screencapture")
+            snap.arguments = ["-x", "-o", "-l", String(window.windowID), "-t", "png", file.path]
+            snap.standardOutput = FileHandle.nullDevice
+            snap.standardError = FileHandle.nullDevice
+            try snap.run()
+            snap.waitUntilExit()
+            guard snap.terminationStatus == 0, !app.isTerminated, fm.fileExists(atPath:file.path) else {
+                return "unavailable-local-capture"
+            }
+            let ocr = Process(), output = Pipe()
+            ocr.executableURL = URL(fileURLWithPath:"/opt/homebrew/bin/tesseract")
+            ocr.arguments = [file.path, "stdout", "-l", "eng", "--psm", "11"]
+            ocr.standardOutput = output
+            ocr.standardError = FileHandle.nullDevice
+            try ocr.run()
+            let bytes = output.fileHandleForReading.readDataToEndOfFile()
+            ocr.waitUntilExit()
+            try fm.removeItem(at:file)
+            guard !app.isTerminated, ocr.terminationStatus == 0, bytes.count <= 65536,
+                  let text = String(data:bytes, encoding:.utf8) else { return "unavailable-local-ocr" }
+            return classify(text.components(separatedBy:.newlines))
+        } catch { return "unavailable-local-tool" }
+    }
+
     static func main() async {
         let env = ProcessInfo.processInfo.environment
         guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-hosted" else {return}
@@ -229,6 +271,11 @@ import Vision
             let ax = axButtons(app, pid)
             print(ax == "login-controls-ax" ? ax : "unavailable-\(failure.stage)-\(failure.code)-ax-\(ax)")
         }
+        if args.last == "buttons" {
+            let state = axButtons(app,pid)
+            print(state == "login-controls-ax" ? state : "unavailable-ax-" + state)
+            return
+        }
         guard CGPreflightScreenCaptureAccess() else {
             reportFailure(ProbeFailure(stage: "access", code: 0))
             return
@@ -250,6 +297,10 @@ import Vision
                 $0.frame.width.isFinite && $0.frame.height.isFinite
             }.sorted { $0.frame.width * $0.frame.height > $1.frame.width * $1.frame.height }
             guard !eligible.isEmpty, !app.isTerminated else { print("no-window"); return }
+            if args.last == "frame", let main = eligible.first {
+                print(checkFrame(main,app))
+                return
+            }
             // Inspect one client window at a time within the runner's
             // timeout. A disappearing secondary window is not a page.
             var results = Set<String>()

@@ -3,6 +3,24 @@
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 
+#if defined(__arm64__)
+#import <ApplicationServices/ApplicationServices.h>
+
+// NSWorkspace can keep a stale frontmostApplication when called without
+// an AppKit event loop. Isolate the deprecated, synchronous Process Manager
+// query here. Never infer focus from window order or a shared bundle ID.
+static BOOL leeDesktopFrontmost(pid_t expected) {
+    ProcessSerialNumber front = {0};
+    pid_t current = -1;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    BOOL match = expected > 1 && GetFrontProcess(&front) == noErr &&
+                 GetProcessPID(&front, &current) == noErr && current == expected;
+#pragma clang diagnostic pop
+    return match;
+}
+#endif
+
 // Presence only. An authorization sheet may belong to another application.
 // Never read its title or contents, activate it or answer it for the user.
 int leeAuthorizationVisible(void) {
@@ -52,7 +70,7 @@ int leeDesktopWindow(int pid, int action) {
                 // two instances of the same app. Always address the exact PID.
                 // A request is not proof of focus. Go checks action 4 below.
                 if ([app activateWithOptions:NSApplicationActivateAllWindows]) return 1;
-                return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == pid ? 1 : 0;
+                return leeDesktopFrontmost(pid) ? 1 : 0;
 #else
                 if (app.active) return 1;
                 return [app activateWithOptions:NSApplicationActivateAllWindows] ? 1 : 0;
@@ -63,7 +81,7 @@ int leeDesktopWindow(int pid, int action) {
             case 4:
                 // A cached hidden flag can outlive an asynchronous unhide.
                 // Require a real on-screen window and foreground PID instead.
-                if (NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != pid) return 0;
+                if (!leeDesktopFrontmost(pid)) return 0;
                 break;
 #endif
             default: return 0;
@@ -93,7 +111,7 @@ int leeDesktopWindow(int pid, int action) {
         }
         CFRelease(windows);
 #if defined(__arm64__)
-        if (action == 4 && NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != pid) return 0;
+        if (action == 4 && !leeDesktopFrontmost(pid)) return 0;
 #endif
         if (action == 0) return kind ? 1 : 2;
         return kind;
