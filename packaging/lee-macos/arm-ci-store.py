@@ -11,7 +11,7 @@ import time
 def main():
     env = os.environ
     if (env.get("GITHUB_ACTIONS") != "true" or env.get("RUNNER_ENVIRONMENT") != "github-hosted"
-            or env.get("GITHUB_REF_NAME") not in {"arm-desktop-store", "arm-compat-store", "arm-compare-store"}
+            or env.get("GITHUB_REF_NAME") not in {"arm-desktop-store", "arm-compat-store", "arm-compare-store", "arm-home-store"}
             or platform.system() != "Darwin" or platform.machine() != "arm64"):
         raise SystemExit("Disposable Apple Silicon runner required")
     tmp = Path(env["RUNNER_TEMP"]).resolve(strict=True)
@@ -22,6 +22,9 @@ def main():
         raise SystemExit("Select a pinned release")
     if env["GITHUB_REF_NAME"] == "arm-compat-store" or (combined and env["LEE_COMPARE_RELEASE"] == "historical"):
         binary = binary.with_name("check-compat")
+    if env["GITHUB_REF_NAME"] == "arm-home-store":
+        binary = binary.with_name("check-home")
+        print("Hosted account HOME comparison. Separate app profiles and proxy endpoints retained.", flush=True)
 
     def test():
         def auth():
@@ -43,13 +46,16 @@ def main():
         if status and final == "present":
             # Only count predefined operating-system event classes in the
             # test interval. No dialog, client, or keychain contents.
-            seconds = min(100, max(1, int(time.monotonic() - begin)))
+            seconds = min(200, max(1, int(time.monotonic() - begin)))
             for label, terms in [
                 ("store interaction", ["keychain", "SecItem", "SecKey", "KeychainAuth"]),
                 ("administrative authorization", ["system.privilege.admin", "authenticate-admin",
                                                   "install-helper", "install-software"]),
                 ("code approval", ["developer tools", "DeveloperTool", "system.run"]),
                 ("privacy authorization", ["kTCCService", "accessibility"]),
+                ("store creation", ["create keychain", "create a keychain", "new keychain"]),
+                ("store unavailable", ["keychain not found", "no keychain", "keychain does not exist"]),
+                ("store lock", ["unlock keychain", "unlock the keychain", "locked keychain"]),
             ]:
                 event = " OR ".join(f'eventMessage CONTAINS[c] "{s}"' for s in terms)
                 query = ('process IN {"SecurityAgent", "authd", "SecurityAgentHelper"} AND (' + event + ')')
@@ -58,9 +64,15 @@ def main():
                                            "--style", "ndjson", "--info", "--predicate", query],
                                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as logs:
                         try:
-                            count = subprocess.check_output(["/usr/bin/wc", "-l"], stdin=logs.stdout,
-                                                            timeout=6).strip()
-                            print(label, int(count) if logs.wait(timeout=2) == 0 else "unknown", flush=True)
+                            with subprocess.Popen(["/usr/bin/grep", "-c", '"eventMessage"'], stdin=logs.stdout,
+                                                  stdout=subprocess.PIPE) as tally:
+                                try:
+                                    count = tally.communicate(timeout=6)[0].strip()
+                                finally:
+                                    if tally.poll() is None:
+                                        tally.kill()
+                            valid = logs.wait(timeout=2) == 0 and tally.returncode in (0,1)
+                            print(label, int(count) if valid else "unknown", flush=True)
                         finally:
                             if logs.poll() is None:
                                 logs.kill()

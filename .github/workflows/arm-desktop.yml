@@ -1,7 +1,7 @@
 name: Apple Silicon native desktop
 on:
   push:
-    branches: [arm-desktop-qa, arm-desktop-compat, arm-desktop-store, arm-compat-store, arm-compare-store]
+    branches: [arm-desktop-qa, arm-desktop-compat, arm-desktop-store, arm-compat-store, arm-compare-store, arm-home-store]
 permissions:
   contents: read
 jobs:
@@ -70,6 +70,25 @@ jobs:
           (work/"compat.json").write_text(json.dumps({"Replace":{str(source):str(pin)}}))
           PY
           go test -overlay="$RUNNER_TEMP/compat.json" -mod=readonly -c -o "$RUNNER_TEMP/DesktopTest/MacOS/check-compat" ./internal/sbx
+      - name: Compare the unmodified hosted account home in a disposable test binary
+        if: github.ref_name == 'arm-home-store'
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          import json,os
+          from pathlib import Path
+          assert os.environ["RUNNER_ENVIRONMENT"]=="github-hosted"
+          assert not (Path.home()/"Library/Application Support/Claude").exists()
+          work=Path(os.environ["RUNNER_TEMP"])
+          source=Path("internal/sbx/desktop_launch_darwin.go").resolve()
+          contents=source.read_text()
+          pattern='"HOME=" + home, "LANG=" + locale'
+          assert contents.count(pattern)==1
+          overlay=work/"desktop-home-control.go"
+          overlay.write_text(contents.replace(pattern, '"HOME=" + host, "LANG=" + locale'))
+          (work/"home.json").write_text(json.dumps({"Replace":{str(source):str(overlay)}}))
+          PY
+          go test -overlay="$RUNNER_TEMP/home.json" -mod=readonly -c -o "$RUNNER_TEMP/DesktopTest/MacOS/check-home" ./internal/sbx
       - name: Check signed client, session identity and assigned relay
         if: ${{ !cancelled() && steps.checks.outcome != 'skipped' }}
         env:
