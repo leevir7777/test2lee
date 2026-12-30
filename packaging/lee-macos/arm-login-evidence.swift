@@ -187,17 +187,6 @@ import Vision
         } catch { return }
     }
 
-    // NSWorkspace.frontmostApplication can keep a stale value when no AppKit
-    // run loop is pumping, so the Go harness already reads the front process
-    // directly. Mirror that query so the welcome button gate sees the real
-    // foreground PID on a headless runner.
-    private static func frontmostPID() -> pid_t {
-        var front = ProcessSerialNumber(highLongOfPSN: 0, lowLongOfPSN: 0)
-        var pid: pid_t = 0
-        guard GetFrontProcess(&front) == noErr, GetProcessPID(&front, &pid) == noErr else { return 0 }
-        return pid
-    }
-
     // Only the public, English "Get started" welcome screen of a fresh app.
     // No actions on sign-in controls, web pages or sheets. Require the
     // exact verified window to be topmost at the button immediately before use.
@@ -240,24 +229,14 @@ import Vision
         tool.waitUntilExit()
         guard tool.terminationStatus == 0, let word=String(data:data,encoding:.utf8),
               normalized(word)=="getstarted" else {return "welcome-unreadable"}
-        // The signed client can briefly yield foreground to its own helper
-        // processes on a headless runner. Retry the verified topmost gate
-        // without ever relaxing the exact-window requirement.
-        var gate: CGRect? = nil
-        for _ in 0..<12 {
-            guard CGPreflightPostEventAccess(), !app.isTerminated, app.isActive,
-                  frontmostPID() == app.processIdentifier,
-                  let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, window.windowID) as? [[String: Any]],
-                  let row = list.first, (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier,
-                  let bounds = row[kCGWindowBounds as String] as? NSDictionary,
-                  let candidate = CGRect(dictionaryRepresentation: bounds as CFDictionary), candidate == window.frame
-                  else { Thread.sleep(forTimeInterval: 0.4); continue }
-            gate = candidate
-            break
-        }
-        guard let gate = gate else { return "welcome-not-active" }
-        let point = CGPoint(x: gate.midX, y: gate.minY + 532)
-        func unobstructed() -> Bool {
+        // NSWorkspace.frontmostApplication is stale without a pumping run
+        // loop, and the Process Manager front-process API is unavailable in
+        // Swift. Gate the click on the exact window instead: the topmost
+        // on-screen window at the button must be this 600x600 welcome window.
+        // The signed client can briefly yield foreground to its own helpers
+        // on a headless runner, so retry the verified gate without ever
+        // relaxing the exact-window requirement.
+        func unobstructed(_ point: CGPoint, _ gate: CGRect) -> Bool {
             guard !app.isTerminated, app.isActive, !app.isHidden,
                   let stack = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else {return false}
             for item in stack {
@@ -270,21 +249,31 @@ import Vision
             }
             return false
         }
-        guard unobstructed(),
-              let source=CGEventSource(stateID:.combinedSessionState),
-              let move=CGEvent(mouseEventSource:source,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left),
-              let down=CGEvent(mouseEventSource:source,mouseType:.leftMouseDown,mouseCursorPosition:point,mouseButton:.left),
-              let up=CGEvent(mouseEventSource:source,mouseType:.leftMouseUp,mouseCursorPosition:point,mouseButton:.left)
-              else {return "welcome-not-active"}
-        move.post(tap:.cgSessionEventTap)
-        Thread.sleep(forTimeInterval:0.15)
-        guard unobstructed() else {return "welcome-not-active"}
-        down.setIntegerValueField(.mouseEventClickState,value:1)
-        up.setIntegerValueField(.mouseEventClickState,value:1)
-        down.post(tap:.cgSessionEventTap)
-        Thread.sleep(forTimeInterval:0.08)
-        up.post(tap:.cgSessionEventTap)
-        return "welcome-requested"
+        for _ in 0..<12 {
+            guard CGPreflightPostEventAccess(), !app.isTerminated, app.isActive, !app.isHidden,
+                  let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, window.windowID) as? [[String: Any]],
+                  let row = list.first, (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier,
+                  let bounds = row[kCGWindowBounds as String] as? NSDictionary,
+                  let gate = CGRect(dictionaryRepresentation: bounds as CFDictionary), gate == window.frame
+                  else { Thread.sleep(forTimeInterval: 0.4); continue }
+            let point = CGPoint(x: gate.midX, y: gate.minY + 532)
+            guard unobstructed(point, gate),
+                  let source = CGEventSource(stateID: .combinedSessionState),
+                  let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
+                  let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+                  let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
+                  else { Thread.sleep(forTimeInterval: 0.4); continue }
+            move.post(tap: .cgSessionEventTap)
+            Thread.sleep(forTimeInterval: 0.15)
+            guard unobstructed(point, gate) else { Thread.sleep(forTimeInterval: 0.4); continue }
+            down.setIntegerValueField(.mouseEventClickState, value: 1)
+            up.setIntegerValueField(.mouseEventClickState, value: 1)
+            down.post(tap: .cgSessionEventTap)
+            Thread.sleep(forTimeInterval: 0.08)
+            up.post(tap: .cgSessionEventTap)
+            return "welcome-requested"
+        }
+        return "welcome-not-active"
     }
 
     // Read a captured frame through Tesseract, optionally inverting it first.
