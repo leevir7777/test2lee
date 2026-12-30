@@ -623,6 +623,7 @@ async function runDetailAction(id, action, cwd, desktopChoice, fromCard = false)
           await installDesktopForSandbox(sb.egress_id || '', box, line => { if (desktopProgress()) progressLog(line); },sb);
         } finally {
           state.envBusy = false;
+          if (globalThis.leeOnAppleSilicon) $('desktop-mode-switch')?.updateMode?.();
           renderEnvironment();
         }
         if (!desktopCurrent()) {
@@ -2545,8 +2546,14 @@ function renderDesktopMode(body) {
     try {
       const result = await postJSON('/api/sandboxes/'+encodeURIComponent(id)+'/desktop-mode',{mode,confirm:true});
       if (result?.sandbox_id !== id || result.desktop_mode !== mode) throw new Error('未确认连接模式，请刷新后重试。');
+      // A separate egress-list read can fail after native confirmation.
+      // Preserve the server's choice only for the original sandbox generation.
+      state.sandboxes = state.sandboxes.map(live =>
+        live.id === id && live.created_at === sb.created_at && !live.web_only && usesDesktopProxy(live) === proxy
+          ? {...live,desktop_mode:mode} : live);
       state.desktopAudits?.delete(id);
-      await refresh();
+      try { await refresh(); }
+      catch { if (state.selectedId === id) toast('连接模式已保存，请刷新列表。',true); }
     } catch (err) {
       if (current()) toast(err.message,true);
     } finally {

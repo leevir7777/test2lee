@@ -28,6 +28,7 @@
   "严格隔离要求系统限制网络连接。切换前请完全退出此沙箱的 Claude Desktop。": "Strict isolation requires system network restrictions. Quit Claude Desktop in this sandbox before switching.",
   "启用官方客户端代理后，Claude Desktop 使用此沙箱的代理。没有系统层限网，辅助进程可能直连。": "With the official client proxy enabled, Claude Desktop uses this sandbox’s proxy. There is no system-level network restriction. Helper processes may connect directly.",
   "未确认连接模式，请刷新后重试。": "Connection mode was not confirmed. Refresh and try again.",
+  "连接模式已保存，请刷新列表。": "Connection mode saved. Refresh the list.",
   "重新检测": "Check again",
   "运行模式": "Mode",
   "请核对 Lima 与内置组件。": "Check Lima and the bundled components.",

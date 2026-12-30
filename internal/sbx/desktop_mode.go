@@ -194,6 +194,17 @@ func officialDesktopScope(ctx context.Context) bool {
 	return limaARMGuest && ok && scope.ID != "" && scope.Created != "" && scope.Mode == desktopModeOfficialProxy
 }
 
+// Package audit and download can outlive a mode change or a sandbox.
+// Never return a stale "ready" result to a new generation.
+func (s *Server) desktopScopeCurrent(ctx context.Context) bool {
+	scope, ok := ctx.Value(desktopScopeKey{}).(desktopConsent)
+	if !ok {
+		return true
+	}
+	now, err := s.desktopScope(ctx, scope.ID)
+	return err == nil && now.Value(desktopScopeKey{}) == scope
+}
+
 func addDesktopScope(ctx context.Context, status map[string]any) {
 	if scope, ok := ctx.Value(desktopScopeKey{}).(desktopConsent); ok && status != nil {
 		status["sandbox_id"], status["desktop_mode"] = scope.ID, scope.Mode

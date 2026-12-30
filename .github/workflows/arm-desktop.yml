@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   compare:
-    runs-on: ${{ github.run_attempt == 1 && 'macos-26' || 'macos-15' }}
+    runs-on: ${{ github.run_attempt == 1 && 'macos-15' || 'macos-26' }}
     timeout-minutes: 22
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -45,7 +45,7 @@ jobs:
           LEE_ARM_NATIVE_COMPARISON: '1'
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/DesktopTest/MacOS/check" -test.timeout=14m -test.count=1 -test.v -test.run '^TestMacDesktopOfficial$/^Workbench$' | tee "$RUNNER_TEMP/arm-workbench.log"
+          "$RUNNER_TEMP/DesktopTest/MacOS/check" -test.timeout=14m -test.count=1 -test.v -test.run '^TestMacDesktopOfficial$/^(NativeProxy|Workbench)$' | tee "$RUNNER_TEMP/arm-workbench.log"
           for name in SignIn1 SignIn2; do
             grep -Eq "^[[:space:]]*--- PASS: TestMacDesktopOfficial/Workbench/$name " "$RUNNER_TEMP/arm-workbench.log"
           done

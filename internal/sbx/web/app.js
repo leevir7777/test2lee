@@ -2249,6 +2249,7 @@ async function runEnvInstall(key, endpoint, label) {
   } finally {
     clearInterval(timer);
     state.envBusy = false;
+    if (globalThis.leeOnAppleSilicon) $('desktop-mode-switch')?.updateMode?.();
     renderEnvironment();
     renderSetup();
     renderHeroAndStatus();
@@ -2633,6 +2634,7 @@ async function installSelectedTools(id, features, body, sb) {
   } finally {
     box.replaceChildren();
     state.envBusy = false;
+    if (globalThis.leeOnAppleSilicon) $('desktop-mode-switch')?.updateMode?.();
     renderEnvironment();
   }
 }

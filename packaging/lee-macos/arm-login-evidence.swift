@@ -8,13 +8,20 @@ import Vision
     static func main() async {
         let env = ProcessInfo.processInfo.environment
         guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-hosted",
-              CommandLine.arguments.count == 2, let pid = Int32(CommandLine.arguments[1]),
+              CommandLine.arguments.count >= 2, let pid = Int32(CommandLine.arguments[1]),
               let app = NSRunningApplication(processIdentifier: pid),
               app.bundleIdentifier == "com.anthropic.claudefordesktop",
               CGPreflightScreenCaptureAccess() else { print("unavailable"); return }
         do {
-            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-            let eligible = content.windows.filter { $0.owningApplication?.processID == pid &&
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+            let mine = content.windows.filter { $0.owningApplication?.processID == pid }
+            if CommandLine.arguments.last == "state" {
+                let auth = content.windows.contains { $0.isOnScreen &&
+                    ["com.apple.SecurityAgent","com.apple.security.agent","com.apple.CoreServicesUIAgent","com.apple.UserNotificationCenter"].contains($0.owningApplication?.bundleIdentifier ?? "") }
+                print("state started=\(app.isFinishedLaunching) active=\(app.isActive) hidden=\(app.isHidden) all=\(mine.count) shown=\(mine.filter{$0.isOnScreen}.count) system-prompt=\(auth)")
+                return
+            }
+            let eligible = mine.filter { $0.isOnScreen &&
                 $0.windowLayer == 0 && $0.frame.width >= 240 && $0.frame.height >= 160 }
             guard let window = eligible.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }),
                   !app.isTerminated else { print("no-window"); return }
@@ -34,6 +41,10 @@ import Vision
             } else if text.contains("continue with google") && (text.contains("email") || text.contains("sign in")) ||
                       text.contains("continue with email") && text.contains("sign in") {
                 print("login-controls")
+            } else if text.contains("get started") || text.contains("welcome to claude") {
+                print("welcome-content")
+            } else if text.contains("sign in") || text.contains("log in") {
+                print("sign-in-heading")
             } else {
                 print("other-content")
             }

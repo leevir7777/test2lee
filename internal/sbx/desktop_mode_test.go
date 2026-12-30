@@ -154,6 +154,9 @@ func TestLimaArmDesktopModeAPI(t *testing.T) {
 	if err != nil || !officialDesktopScope(scope) || officialDesktopScope(t.Context()) {
 		t.Fatal("incorrect scoped status")
 	}
+	if !srv.desktopScopeCurrent(scope) {
+		t.Fatal("current confirmation was lost")
+	}
 	st := s.desktopStatusContext(scope)
 	if st.Issue != "not_installed" || st.packageReady() {
 		t.Fatal("approval cannot replace package verification", st.Issue)
@@ -165,6 +168,9 @@ func TestLimaArmDesktopModeAPI(t *testing.T) {
 	delete(s.desktops, sb.ID)
 	if post(desktopModeStrict, srv.URL()) != 200 {
 		t.Fatal("failed to revoke")
+	}
+	if srv.desktopScopeCurrent(scope) {
+		t.Fatal("stale package check survived revocation")
 	}
 	scope, err = srv.desktopScope(t.Context(), sb.ID)
 	if err != nil || officialDesktopScope(scope) {

@@ -72,8 +72,7 @@ func (s *Server) downloadDesktop(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		fresh, err := s.desktopScope(ctx, sandbox)
-		if err != nil || fresh.Value(desktopScopeKey{}) != scoped.Value(desktopScopeKey{}) {
+		if !s.desktopScopeCurrent(scoped) {
 			return nil, ErrLineRevisionConflict
 		}
 		status, _ := result["desktop"].(map[string]any)

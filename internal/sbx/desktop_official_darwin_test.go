@@ -515,7 +515,17 @@ func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopSt
 			attempts.Load(), matched.Load(), tunnel.vendor.Load(), tunnel.received.Load(), desktopWindowState(owner.pid, owner.started))
 		t.Logf("Relay rejections: method=%d, destination=%d, owner=%d, upstream failure=%d", tunnel.rejectedMethod.Load(), tunnel.rejectedTarget.Load(), tunnel.rejectedPeer.Load(), tunnel.failedUpstream.Load())
 		logMacDesktopStartup(t, owner, cmd)
+		if officialProxy && owner.owns() {
+			nativeAppState(t, owner, cmd)
+		}
 	}()
+	if officialProxy {
+		time.Sleep(5 * time.Second)
+		if owner.owns() {
+			nativeAppState(t, owner, cmd)
+			t.Logf("Activate signed app with AppKit: %t", macDesktopWindow(owner.pid, 1) == 1)
+		}
+	}
 	select {
 	case <-seen:
 		if !owner.owns() || tunnel.vendor.Load() < 1 {
@@ -569,7 +579,7 @@ func verifyNativeLogin(t *testing.T, owner macDesktopIdentity) {
 			}
 		case "unavailable":
 			t.Fatal("Window content is not accessible in the runner")
-		case "no-window", "other-content", "error-content":
+		case "no-window", "other-content", "error-content", "welcome-content", "sign-in-heading":
 			t.Log("Client window classification:", strings.TrimSpace(string(out)))
 		default:
 			t.Fatal("Window inspection unavailable")
@@ -577,6 +587,37 @@ func verifyNativeLogin(t *testing.T, owner macDesktopIdentity) {
 		time.Sleep(2 * time.Second)
 	}
 	t.Fatal("Sign-in controls unverified")
+}
+
+// Inspect only a fresh test app and its own diagnostics on a disposable
+// runner. No raw log messages, filenames or user data leave the host.
+func nativeAppState(t *testing.T, owner macDesktopIdentity, cmd *exec.Cmd) {
+	if os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" || !owner.owns() {
+		return
+	}
+	ctx, stop := context.WithTimeout(t.Context(), 8*time.Second)
+	defer stop()
+	out, err := exec.CommandContext(ctx, filepath.Join(os.Getenv("RUNNER_TEMP"), "lee-login-evidence"), strconv.Itoa(owner.pid), "state").Output()
+	if err == nil && regexp.MustCompile(`^state [a-z0-9 =-]+$`).Match(bytes.TrimSpace(out)) {
+		t.Logf("AppKit %s", bytes.TrimSpace(out))
+	}
+	home, _ := os.UserHomeDir()
+	for index, dir := range []string{filepath.Join(owner.profile, "logs"), filepath.Join(cmd.Dir, "Library", "Logs", "Claude"), filepath.Join(home, "Library", "Logs", "Claude"), filepath.Join(owner.profile, "Logs")} {
+		var tags []string
+		f, e := os.Open(filepath.Join(dir, "main.log"))
+		if e != nil {
+			continue
+		}
+		raw, _ := io.ReadAll(io.LimitReader(f, 512*1024))
+		f.Close()
+		lower := strings.ToLower(string(raw))
+		for _, word := range []string{"app ready", "ready", "launch", "loading", "window", "creating main", "navigation", "update", "user data", "error", "offline", "warn", "uncaught", "error:", "file not found", "enoent", "permission", "access denied", "failed", "timeout", "timed out", "proxy", "certificate", "keychain", "safe storage", "safeStorage", "auth", "network", "main window", "init", "fatal", "protocol", "renderer", "migration", "lock", "shell", "exception", "login", "configuration", "not supported", "crash", "connection refused", "net::err_", "server", "sandbox", "crashpad"} {
+			if strings.Contains(lower, strings.ToLower(word)) {
+				tags = append(tags, word)
+			}
+		}
+		t.Logf("Test app diagnostic category %d: lines=%d, markers=%s", index, bytes.Count(raw, []byte{'\n'}), strings.Join(tags, ","))
+	}
 }
 
 func logMacDesktopStartup(t *testing.T, owner macDesktopIdentity, cmd *exec.Cmd) {

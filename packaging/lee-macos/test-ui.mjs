@@ -596,6 +596,57 @@ test('ARM Desktop connection requires explicit choice and confirmed save in the 
   assert.equal(ctx.usesDesktopProxy(sb),false);
 });
 
+test('ARM failed Desktop addition releases retry and mode controls on a stopped sandbox',async()=>{
+  const {ctx,state,sb,nodes}=browserOnlyFixture('stopped');
+  ctx.leeOnAppleSilicon=true;
+  ctx.detail.tab='environment';
+  Object.assign(sb,{web_only:false,features:['terminal'],desktop_mode:'official_proxy'});
+  const controls=[];
+  const el=ctx.el;
+  ctx.el=(...args)=>Object.assign(el(...args),{
+    setAttribute(name){ if(name==='data-lee-desktop-control') controls.push(this); }
+  });
+  ctx.document.querySelectorAll=()=>controls;
+  const missing={sandbox_id:sb.id,desktop_mode:sb.desktop_mode,package_version:'20.3155.1',package_ready:false,issue:'not_installed'};
+  ctx.getJSON=async()=>missing;
+  await ctx.readDesktopStatus(sb);
+  const body=ctx.el('div',{});
+  ctx.renderDesktopMode(body);
+  const [,,check,button]=body.kids[0].kids[1].kids;
+  nodes['desktop-mode-switch']=button;
+  assert.equal(button.disabled,false);
+  ctx.renderEnvironment=()=>{};
+  ctx.getJSON=async()=>{throw new Error('audit timed out');};
+  await assert.rejects(ctx.installSelectedTools('feature',['desktop'],{egress_id:'test'},sb),/audit timed out/);
+  assert.equal(state.envBusy,false);
+  assert.equal(button.disabled,false);
+  assert.equal(check.hidden,false);
+  assert.equal(check.disabled,false);
+  ctx.getJSON=async()=>missing;
+  await check.click();
+  assert.equal(check.hidden,true);
+  assert.equal(button.disabled,false);
+});
+
+test('ARM native mode confirmation survives a failed list refresh without changing a replacement sandbox', async()=>{
+  for(const replaced of [false,true]) {
+    const {ctx,state,sb}=browserOnlyFixture('running');
+    ctx.leeOnAppleSilicon=true;
+    ctx.detail.tab='environment';
+    Object.assign(sb,{web_only:false,created_at:'first',features:['terminal'],desktop_mode:'strict'});
+    ctx.syncDetailHeader=()=>{};
+    ctx.postJSON=async()=>{
+      if(replaced) state.sandboxes=[{...sb,created_at:'replacement'}];
+      return {sandbox_id:sb.id,desktop_mode:'official_proxy'};
+    };
+    ctx.refresh=async()=>{ throw new Error('egress list unavailable'); };
+    const body=ctx.el('div',{});
+    ctx.renderDesktopMode(body);
+    await body.kids[0].kids[1].kids.at(-1).click();
+    assert.equal(state.sandboxes[0].desktop_mode,replaced?'strict':'official_proxy');
+  }
+});
+
 function resourcesFixture(status = 'stopped') {
   const {ctx,sb,nodes}=browserOnlyFixture(status);
   const limits={cpus:3,memory_gib:7,max_cpus:8,max_memory_gib:11,editable:true,pending:false,active_cpus:3,active_memory_gib:7};

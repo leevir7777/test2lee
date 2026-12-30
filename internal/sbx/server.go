@@ -415,6 +415,10 @@ func (s *Server) buildHandler() http.Handler {
 			if limaARMGuest && r.Context().Err() != nil {
 				return
 			}
+			if limaARMGuest && !s.desktopScopeCurrent(ctx) {
+				adminErr(w, ErrLineRevisionConflict)
+				return
+			}
 			status := st.publicDesktopStatus()
 			addDesktopScope(ctx, status)
 			if limaARMGuest && macAuditMessage(st.Issue, false) != "" && s.dialogEnglish() {
