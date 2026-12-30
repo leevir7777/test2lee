@@ -6,7 +6,8 @@ permissions:
   contents: read
 jobs:
   compare:
-    runs-on: ${{ github.run_attempt == 1 && 'macos-15' || 'macos-26' }}
+    # Compare historical releases on both supported ARM runner images.
+    runs-on: ${{ (github.ref_name == 'arm-compat-store' || github.run_attempt > 1) && 'macos-26' || 'macos-15' }}
     timeout-minutes: 22
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
