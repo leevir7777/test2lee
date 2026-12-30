@@ -2,6 +2,7 @@
 // Never store pixels or text or request permissions on the user's Mac.
 import AppKit
 import ScreenCaptureKit
+import Security
 import Vision
 
 @main struct LoginEvidence {
@@ -9,6 +10,15 @@ import Vision
         let env = ProcessInfo.processInfo.environment
         guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-hosted" else {return}
         let args = CommandLine.arguments
+        if args.last == "default-store-state" {
+            // Query lock state only. Do not open, search or read any items.
+            var store: SecKeychain?
+            var status: SecKeychainStatus = 0
+            guard SecKeychainCopyDefault(&store) == errSecSuccess, let store = store,
+                  SecKeychainGetStatus(store, &status) == errSecSuccess else {print("unknown");return}
+            print(status & SecKeychainStatus(kSecUnlockStateStatus) != 0 ? "available" : "locked")
+            return
+        }
         if args.count == 6 && args[1] == "launch" {
             let url = URL(fileURLWithPath: args[2], isDirectory: true)
             guard Bundle(url:url)?.bundleIdentifier == "com.anthropic.claudefordesktop",
@@ -47,9 +57,11 @@ import Vision
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
             let mine = content.windows.filter { $0.owningApplication?.processID == pid }
             if CommandLine.arguments.last == "state" {
-                let auth = content.windows.contains { $0.isOnScreen &&
-                    ["com.apple.SecurityAgent","com.apple.security.agent","com.apple.CoreServicesUIAgent","com.apple.UserNotificationCenter"].contains($0.owningApplication?.bundleIdentifier ?? "") }
-                print("state started=\(app.isFinishedLaunching) active=\(app.isActive) hidden=\(app.isHidden) all=\(mine.count) shown=\(mine.filter{$0.isOnScreen}.count) system-prompt=\(auth)")
+                let visible = Set(content.windows.compactMap { $0.isOnScreen ? $0.owningApplication?.bundleIdentifier : nil })
+                let auth = !visible.isDisjoint(with: ["com.apple.SecurityAgent","com.apple.security.agent"])
+                let services = visible.contains("com.apple.CoreServicesUIAgent")
+                let notice = visible.contains("com.apple.UserNotificationCenter")
+                print("state started=\(app.isFinishedLaunching) active=\(app.isActive) hidden=\(app.isHidden) all=\(mine.count) shown=\(mine.filter{$0.isOnScreen}.count) authorization=\(auth) services=\(services) notification=\(notice)")
                 return
             }
             let eligible = mine.filter { $0.isOnScreen &&
