@@ -61,15 +61,12 @@ def main():
         return [resolve(v) for v in security("list-keychains", "-d", "user").splitlines() if v.strip()]
 
     initial = state()
-    if initial == b"available":
-        print("Default test store already available. No settings changed.", flush=True)
-        return test()
-    if initial != b"locked":
-        raise SystemExit("Unable to confirm default store lock. No settings changed.")
+    if initial not in (b"available", b"locked"):
+        raise SystemExit("Unable to confirm default store state. No settings changed.")
     original, before = current(), search()
     if not before or original not in before:
         raise SystemExit("Unexpected store inventory. No settings changed.")
-    print("Default store locked. Using a new empty CI-only user store.", flush=True)
+    print("Initial state:", initial.decode(), "Using a new empty CI-only user store.", flush=True)
     with tempfile.TemporaryDirectory(prefix="lee-store-", dir=tmp) as work:
         path = Path(work) / "desktop.keychain-db"
         try:
@@ -81,6 +78,7 @@ def main():
             security("default-keychain", "-d", "user", "-s", path)
             if current() != path or search() != [path] or state() != b"available":
                 raise SystemExit("Temporary store could not be confirmed")
+            print("Verified the new empty user store is the only selected store.", flush=True)
             return test()
         finally:
             security("list-keychains", "-d", "user", "-s", *before)
