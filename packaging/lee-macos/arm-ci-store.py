@@ -27,7 +27,11 @@ def main():
             result = subprocess.check_output([str(probe), "authorization-state"], timeout=15).strip()
             return result.decode() if result in (b"present", b"absent") else "unavailable"
 
-        print("System authorization before launch:", auth(), flush=True)
+        starting = auth()
+        print("System authorization before launch:", starting, flush=True)
+        if starting != "absent":
+            print("An independent UI baseline could not be established. No client launched.", flush=True)
+            return 1
         status = subprocess.call([str(binary), "-test.timeout=12m", "-test.count=1", "-test.v",
                                   "-test.run", "^TestMacDesktopOfficial$/^(Workbench|NativeProxy)$"])
         print("System authorization after exit:", auth(), flush=True)

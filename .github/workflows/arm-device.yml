@@ -11,7 +11,7 @@ jobs:
   device:
     name: ${{ github.ref_name == 'arm-device' && 'Build and verify Apple Silicon image' || 'Check Apple Silicon guest test inputs' }}
     # Keep both the build and retry on native Apple Silicon.
-    runs-on: ${{ github.run_attempt == 1 && 'macos-26' || 'macos-15' }}
+    runs-on: ${{ github.run_attempt == 1 && 'macos-latest' || 'macos-15' }}
     timeout-minutes: 80
     defaults:
       run:
