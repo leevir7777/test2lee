@@ -301,6 +301,14 @@ func TestMacDesktopOfficial(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	p := macTestDesktopPaths(t)
+	if limaARMGuest && os.Getenv("LEE_ARM_SHORT_ROOT") == "1" {
+		short, err := os.MkdirTemp("/private/tmp", "ld")
+		r34must(t, err)
+		t.Cleanup(func() { os.RemoveAll(short) })
+		p = Paths{Local: filepath.Join(short, "a"), Roaming: filepath.Join(short, "b")}
+		r34must(t, os.MkdirAll(filepath.Dir(macDesktopRoot(p.Local)), 0700))
+		r34must(t, os.MkdirAll(p.Roaming, 0700))
+	}
 	client := downloadClient()
 	defer client.CloseIdleConnections()
 	archive := filepath.Join(p.Local, macDesktopArchive)
@@ -313,6 +321,9 @@ func TestMacDesktopOfficial(t *testing.T) {
 	}
 	t.Logf("Official universal ZIP %s, SHA-256 and Anthropic signature verified", st.Version)
 	if limaARMGuest && os.Getenv("LEE_ARM_NATIVE_COMPARISON") == "1" {
+		if os.Getenv("LEE_ARM_SHORT_ROOT") == "1" {
+			t.Run("LaunchServices", func(t *testing.T) { runMacDesktopLaunchServices(t, ctx, p, st) })
+		}
 		t.Run("Workbench", func(t *testing.T) { runMacDesktopWorkbench(t, ctx, p) })
 		t.Run("NativeProxy", func(t *testing.T) { runMacDesktopProbe(t, ctx, p, st, true, true) })
 	}
@@ -320,9 +331,75 @@ func TestMacDesktopOfficial(t *testing.T) {
 	t.Run("OfficialTLS", func(t *testing.T) { runMacDesktopProbe(t, ctx, p, st, true, false) })
 }
 
+// Test only the operating system's standard application launcher against
+// the same signed bundle. No shell, app modifications or account actions.
+func runMacDesktopLaunchServices(t *testing.T, ctx context.Context, p Paths, st DesktopStatus) {
+	port, _ := desktopTestSOCKS(t, true, officialDesktopTLS)
+	tunnel, err := newDesktopTunnel(port)
+	r34must(t, err)
+	defer tunnel.Close()
+	settings := &desktopLaunchSettings{lang: "en-US", timezone: "UTC", socks: port}
+	cmd, profile, err := macDesktopCommandForMode(p, "ci-launch", st, settings, tunnel, true)
+	r34must(t, err)
+	cleanup, err := macDesktopTemp(cmd)
+	r34must(t, err)
+	defer cleanup()
+	clientTest := func(args ...string) string {
+		c, stop := context.WithTimeout(ctx, 20*time.Second)
+		defer stop()
+		probe := exec.CommandContext(c, filepath.Join(os.Getenv("RUNNER_TEMP"), "lee-login-evidence"), args...)
+		probe.Dir = cmd.Dir
+		probe.Env = append(append([]string{}, cmd.Env...), "GITHUB_ACTIONS=true", "RUNNER_ENVIRONMENT=github-hosted")
+		out, e := probe.Output()
+		r34must(t, e)
+		return strings.TrimSpace(string(out))
+	}
+	if paths := clientTest("paths"); regexp.MustCompile(`^paths [a-z =]+$`).MatchString(paths) {
+		t.Log("Foundation", paths)
+	}
+	bundle := filepath.Dir(filepath.Dir(filepath.Dir(cmd.Path)))
+	birth := time.Now().UnixMilli()
+	pid, err := strconv.Atoi(clientTest(append([]string{"launch", bundle}, cmd.Args[1:]...)...))
+	if err != nil || pid <= 1 {
+		t.Fatal("Launch Services did not return the signed app")
+	}
+	owner := macDesktopIdentity{pid: pid, started: processCreationMS(pid), profile: profile, image: cmd.Path, endpoint: tunnel.endpoint()}
+	if owner.started < birth-1000 || !owner.owns() || !owner.acceptsPeer(pid, macStart(pid)) {
+		t.Fatal("Launch Services did not start the expected new instance")
+	}
+	defer func() {
+		if owner.owns() {
+			macDesktopWindow(pid, 2)
+		}
+		for j := 0; j < 60 && owner.owns(); j++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if owner.owns() {
+			t.Error("Control instance has not exited")
+		}
+	}()
+	tunnel.start(owner.peer, func(context.Context) bool { return owner.owns() })
+	defer func() {
+		t.Logf("Launch Services: accepted=%d, owner rejected=%d, received=%d, application=%d", tunnel.accepted.Load(), tunnel.rejectedPeer.Load(), tunnel.received.Load(), tunnel.observedBytes())
+		logMacDesktopStartup(t, owner, cmd)
+		nativeAppState(t, owner, cmd)
+	}()
+	for until := time.Now().Add(36 * time.Second); time.Now().Before(until) && owner.owns(); {
+		if tunnel.observedBytes() > 0 && macDesktopWindow(pid, 3)&3 == 1 {
+			break
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	t.Run("SignIn", func(t *testing.T) { verifyNativeLogin(t, owner) })
+	if !owner.owns() || tunnel.observedBytes() == 0 {
+		t.Error("No application exchange via Launch Services")
+	}
+}
+
 // No synthetic success hooks. Both sandbox records use the release core
 // and two different loopback lab nodes on the disposable Actions machine.
 func runMacDesktopWorkbench(t *testing.T, ctx context.Context, p Paths) {
+	setR07BrowserHook(t, nil)
 	var lab [2]atomic.Int64
 	var service *Service
 	type instance struct {
@@ -432,6 +509,16 @@ func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopSt
 	}
 	defer tunnel.Close()
 	launch := &desktopLaunchSettings{lang: "en-US", timezone: "UTC", socks: port}
+	var totalConn, activeConn atomic.Int64
+	tunnel.server.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			totalConn.Add(1)
+		}
+		if state == http.StateActive {
+			activeConn.Add(1)
+		}
+	}
+	defer func() { t.Logf("Relay TCP sockets=%d, HTTP requests=%d", totalConn.Load(), activeConn.Load()) }()
 	instance := "ci-offline"
 	if live {
 		instance = "ci-official"
@@ -601,8 +688,8 @@ func nativeAppState(t *testing.T, owner macDesktopIdentity, cmd *exec.Cmd) {
 	if err == nil && regexp.MustCompile(`^state [a-z0-9 =-]+$`).Match(bytes.TrimSpace(out)) {
 		t.Logf("AppKit %s", bytes.TrimSpace(out))
 	}
-	home, _ := os.UserHomeDir()
-	for index, dir := range []string{filepath.Join(owner.profile, "logs"), filepath.Join(cmd.Dir, "Library", "Logs", "Claude"), filepath.Join(home, "Library", "Logs", "Claude"), filepath.Join(owner.profile, "Logs")} {
+	t.Logf("Private path lengths: executable=%d, profile=%d", len(owner.image), len(owner.profile))
+	for index, dir := range []string{filepath.Join(owner.profile, "logs"), filepath.Join(cmd.Dir, "Library", "Logs", "Claude"), filepath.Join(owner.profile, "Logs")} {
 		var tags []string
 		f, e := os.Open(filepath.Join(dir, "main.log"))
 		if e != nil {

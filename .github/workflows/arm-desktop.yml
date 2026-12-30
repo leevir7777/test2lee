@@ -43,9 +43,10 @@ jobs:
         env:
           LEE_TEST_MAC_DESKTOP: '1'
           LEE_ARM_NATIVE_COMPARISON: '1'
+          LEE_ARM_SHORT_ROOT: '1'
         run: |
           set -euo pipefail
-          "$RUNNER_TEMP/DesktopTest/MacOS/check" -test.timeout=14m -test.count=1 -test.v -test.run '^TestMacDesktopOfficial$/^(NativeProxy|Workbench)$' | tee "$RUNNER_TEMP/arm-workbench.log"
+          "$RUNNER_TEMP/DesktopTest/MacOS/check" -test.timeout=14m -test.count=1 -test.v -test.run '^TestMacDesktopOfficial$/^(NativeProxy|Workbench|LaunchServices)$' | tee "$RUNNER_TEMP/arm-workbench.log"
           for name in SignIn1 SignIn2; do
             grep -Eq "^[[:space:]]*--- PASS: TestMacDesktopOfficial/Workbench/$name " "$RUNNER_TEMP/arm-workbench.log"
           done

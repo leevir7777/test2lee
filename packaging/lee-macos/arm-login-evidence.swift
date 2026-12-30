@@ -7,8 +7,39 @@ import Vision
 @main struct LoginEvidence {
     static func main() async {
         let env = ProcessInfo.processInfo.environment
-        guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-hosted",
-              CommandLine.arguments.count >= 2, let pid = Int32(CommandLine.arguments[1]),
+        guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-hosted" else {return}
+        let args = CommandLine.arguments
+        if args.count == 6 && args[1] == "launch" {
+            let url = URL(fileURLWithPath: args[2], isDirectory: true)
+            guard Bundle(url:url)?.bundleIdentifier == "com.anthropic.claudefordesktop",
+                let home = env["HOME"], home.hasPrefix("/private/tmp/"),
+                let proxy = env["HTTPS_PROXY"], proxy.hasPrefix("http://127.0.0.1:"),
+                args[3] == "--user-data-dir=" + home + "/user-data",
+                args[4] == "--proxy-server=" + proxy, args[5] == "--lang=en-US" else {return}
+            let config = NSWorkspace.OpenConfiguration()
+            config.createsNewApplicationInstance = true
+            config.activates = true
+            config.addsToRecentItems = false
+            config.arguments = Array(args.dropFirst(3))
+            let names = Set(["HOME","PATH","LANG","LC_ALL","HTTP_PROXY","HTTPS_PROXY","http_proxy","https_proxy","TMPDIR","TZ"])
+            config.environment = env.filter {names.contains($0.key)}
+            do {
+                let client = try await NSWorkspace.shared.openApplication(at:url,configuration:config)
+                guard client.bundleURL?.standardizedFileURL == url.standardizedFileURL,
+                      client.bundleIdentifier == "com.anthropic.claudefordesktop" else {return}
+                print(client.processIdentifier)
+            } catch {print("launch-failed")}
+            return
+        }
+        if args.last == "paths", let home = env["HOME"] {
+            let fm = FileManager.default
+            let support = fm.urls(for:.applicationSupportDirectory,in:.userDomainMask).first?.path
+            let cache = fm.urls(for:.cachesDirectory,in:.userDomainMask).first?.path
+            let base = home + "/"
+            print("paths home=\(NSHomeDirectory() == home) support=\(support?.hasPrefix(base) == true) cache=\(cache?.hasPrefix(base) == true)")
+            return
+        }
+        guard CommandLine.arguments.count >= 2, let pid = Int32(CommandLine.arguments[1]),
               let app = NSRunningApplication(processIdentifier: pid),
               app.bundleIdentifier == "com.anthropic.claudefordesktop",
               CGPreflightScreenCaptureAccess() else { print("unavailable"); return }
