@@ -10,6 +10,16 @@ import Vision
         let env = ProcessInfo.processInfo.environment
         guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-hosted" else {return}
         let args = CommandLine.arguments
+        if args.last == "authorization-state" {
+            guard CGPreflightScreenCaptureAccess() else { print("unavailable"); return }
+            do {
+                let screen = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+                let prompt = screen.windows.contains { $0.isOnScreen &&
+                    ["com.apple.SecurityAgent", "com.apple.security.agent"].contains($0.owningApplication?.bundleIdentifier ?? "") }
+                print(prompt ? "present" : "absent")
+            } catch { print("unavailable") }
+            return
+        }
         if args.last == "default-store-state" {
             // Query lock state only. Do not open, search or read any items.
             var store: SecKeychain?

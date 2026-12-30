@@ -23,8 +23,15 @@ def main():
         binary = binary.with_name("check-compat")
 
     def test():
-        return subprocess.call([str(binary), "-test.timeout=12m", "-test.count=1", "-test.v",
-                                "-test.run", "^TestMacDesktopOfficial$/^(Workbench|NativeProxy)$"])
+        def auth():
+            result = subprocess.check_output([str(probe), "authorization-state"], timeout=15).strip()
+            return result.decode() if result in (b"present", b"absent") else "unavailable"
+
+        print("System authorization before launch:", auth(), flush=True)
+        status = subprocess.call([str(binary), "-test.timeout=12m", "-test.count=1", "-test.v",
+                                  "-test.run", "^TestMacDesktopOfficial$/^(Workbench|NativeProxy)$"])
+        print("System authorization after exit:", auth(), flush=True)
+        return status
 
     def state():
         result = subprocess.check_output([str(probe), "default-store-state"], timeout=15)
