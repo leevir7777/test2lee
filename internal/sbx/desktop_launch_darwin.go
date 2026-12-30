@@ -192,8 +192,17 @@ func macDesktopPolicyArgs(local, roaming, home, id, hostClaude string, port int)
 }
 
 func macDesktopCommand(p Paths, id string, st DesktopStatus, settings *desktopLaunchSettings, t *desktopTunnel) (*exec.Cmd, string, error) {
+	return macDesktopCommandForMode(p, id, st, settings, t, false)
+}
+
+// The native proxy mode is a separate explicit choice. It never results
+// from a failed launch, a failed confinement check or a missing tool.
+func macDesktopCommandForMode(p Paths, id string, st DesktopStatus, settings *desktopLaunchSettings, t *desktopTunnel, officialProxy bool) (*exec.Cmd, string, error) {
 	if !st.packageReady() || !desktopProfileSafe(p, id) || settings == nil || t == nil {
 		return nil, "", errDesktopProfile
+	}
+	if officialProxy && (!limaARMGuest || t.ctx.Err() != nil || t.listener == nil) {
+		return nil, "", errDesktopRouteChanged
 	}
 	local, e := filepath.EvalSymlinks(p.Local)
 	if e != nil || local == "/" {
@@ -234,8 +243,14 @@ func macDesktopCommand(p Paths, id string, st DesktopStatus, settings *desktopLa
 		return nil, "", errDesktopProfile
 	}
 	endpoint := t.endpoint()
-	args := macDesktopPolicyArgs(local, roaming, home, id, hostClaude, t.listener.Addr().(*net.TCPAddr).Port)
-	cmd := exec.Command(macSandboxTool, append(args, exe, "--user-data-dir="+profile, "--proxy-server="+endpoint, "--lang="+settings.lang)...)
+	appArgs := []string{"--user-data-dir=" + profile, "--proxy-server=" + endpoint, "--lang=" + settings.lang}
+	var cmd *exec.Cmd
+	if officialProxy {
+		cmd = exec.Command(exe, appArgs...)
+	} else {
+		args := macDesktopPolicyArgs(local, roaming, home, id, hostClaude, t.listener.Addr().(*net.TCPAddr).Port)
+		cmd = exec.Command(macSandboxTool, append(append(args, exe), appArgs...)...)
+	}
 	cmd.Dir = home
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	locale := strings.ReplaceAll(settings.lang, "-", "_") + ".UTF-8"

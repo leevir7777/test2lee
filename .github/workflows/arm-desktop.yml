@@ -1,0 +1,32 @@
+name: Apple Silicon native desktop
+on:
+  push:
+    branches: [arm-desktop-qa]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ${{ github.run_attempt == 1 && 'macos-15' || 'macos-26' }}
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify native host and build the sign-in window classifier
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sw_vers -productVersion
+          swiftc -parse-as-library -target arm64-apple-macos14 packaging/lee-macos/arm-login-evidence.swift -o "$RUNNER_TEMP/lee-login-evidence"
+      - name: Check signed client, session identity and assigned relay
+        env:
+          LEE_TEST_MAC_DESKTOP: '1'
+          LEE_ARM_NATIVE_COMPARISON: '1'
+        run: |
+          set -euo pipefail
+          go test -mod=readonly -timeout=14m -count=1 -v -run '^TestMacDesktopOfficial$/(NativeProxy|OfficialTLS)$' ./internal/sbx

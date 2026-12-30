@@ -312,14 +312,36 @@ func TestMacDesktopOfficial(t *testing.T) {
 		t.Fatalf("official package %s (stage %s): %v", macDesktopVersion, st.Issue, e)
 	}
 	t.Logf("Official universal ZIP %s, SHA-256 and Anthropic signature verified", st.Version)
-	t.Run("LocalSOCKS", func(t *testing.T) { runMacDesktopProbe(t, ctx, p, st, false) })
-	t.Run("OfficialTLS", func(t *testing.T) { runMacDesktopProbe(t, ctx, p, st, true) })
+	if limaARMGuest && os.Getenv("LEE_ARM_NATIVE_COMPARISON") == "1" {
+		t.Run("NativeProxy", func(t *testing.T) { runMacDesktopProbe(t, ctx, p, st, true, true) })
+	}
+	t.Run("LocalSOCKS", func(t *testing.T) { runMacDesktopProbe(t, ctx, p, st, false, false) })
+	t.Run("OfficialTLS", func(t *testing.T) { runMacDesktopProbe(t, ctx, p, st, true, false) })
 }
 
-func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopStatus, live bool) {
+func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopStatus, live, officialProxy bool) {
+	var loginHosts, apiHosts, otherHosts, loginTLS atomic.Int64
 	var fwd func(net.Conn, string) bool
 	if live {
-		fwd = officialDesktopTLS
+		fwd = func(client net.Conn, host string) bool {
+			login := host == "claude.ai" || host == "www.claude.ai"
+			switch {
+			case login:
+				loginHosts.Add(1)
+			case host == "api.claude.ai" || host == "api.anthropic.com":
+				apiHosts.Add(1)
+			default:
+				otherHosts.Add(1)
+			}
+			ok := officialDesktopTLS(client, host)
+			if ok && login {
+				loginTLS.Add(1)
+			}
+			return ok && (login || !officialProxy)
+		}
+		defer func() {
+			t.Logf("Signed relay destinations: application=%d, API=%d, other=%d, application TLS responses=%d", loginHosts.Load(), apiHosts.Load(), otherHosts.Load(), loginTLS.Load())
+		}()
 	}
 	port, seen := desktopTestSOCKS(t, true, fwd)
 	tunnel, e := newDesktopTunnel(port)
@@ -332,7 +354,10 @@ func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopSt
 	if live {
 		instance = "ci-official"
 	}
-	cmd, profile, e := macDesktopCommand(p, instance, st, launch, tunnel)
+	if officialProxy {
+		instance = "ci-native"
+	}
+	cmd, profile, e := macDesktopCommandForMode(p, instance, st, launch, tunnel, officialProxy)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -345,8 +370,15 @@ func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopSt
 			t.Fatal("launch environment inherited host variables")
 		}
 	}
-	checkMacDesktopNetworkPolicy(t, cmd, tunnel.listener.Addr().(*net.TCPAddr).Port)
-	t.Log("OS policy admitted the assigned loopback relay and rejected an unrelated listener")
+	if officialProxy {
+		if cmd.Path != st.Exe {
+			t.Fatal("expected publisher-signed native client")
+		}
+		t.Log("Explicit app proxy control, fresh profile, no extra system confinement")
+	} else {
+		checkMacDesktopNetworkPolicy(t, cmd, tunnel.listener.Addr().(*net.TCPAddr).Port)
+		t.Log("OS policy admitted the assigned loopback relay and rejected an unrelated listener")
+	}
 	var stderr desktopTestErrors
 	cmd.Stderr = &stderr
 	cmd.WaitDelay = 2 * time.Second
@@ -422,6 +454,9 @@ func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopSt
 				t.Fatal("no visible client window after a verified TLS response")
 			}
 			t.Logf("Signed app received %d encrypted bytes through allowed official TLS connection. Rendered sign-in page and account access unverified.", tunnel.received.Load())
+			if officialProxy {
+				verifyNativeLogin(t, owner)
+			}
 		} else {
 			t.Log("Confirmed signed app, PID/profile and TLS initiation through offline loopback relay.")
 		}
@@ -431,8 +466,35 @@ func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopSt
 		logDesktopCrash(t, owner, started)
 		t.Fatalf("signed Claude exited before a vendor CONNECT: %v", e)
 	case <-time.After(50 * time.Second):
+		if officialProxy && owner.owns() {
+			verifyNativeLogin(t, owner)
+		}
 		t.Fatal("no verified vendor TLS exchange on this sandbox's SOCKS relay")
 	}
+}
+
+func verifyNativeLogin(t *testing.T, owner macDesktopIdentity) {
+	t.Helper()
+	for j := 0; j < 4 && owner.owns(); j++ {
+		ctx, stop := context.WithTimeout(t.Context(), 12*time.Second)
+		out, err := exec.CommandContext(ctx, filepath.Join(os.Getenv("RUNNER_TEMP"), "lee-login-evidence"), strconv.Itoa(owner.pid)).Output()
+		stop()
+		switch strings.TrimSpace(string(out)) {
+		case "login-controls":
+			if err == nil && owner.owns() {
+				t.Log("Sign-in controls verified in the native client window")
+				return
+			}
+		case "unavailable":
+			t.Fatal("Window content is not accessible in the runner")
+		case "no-window", "other-content", "error-content":
+			t.Log("Client window classification:", strings.TrimSpace(string(out)))
+		default:
+			t.Fatal("Window inspection unavailable")
+		}
+		time.Sleep(2 * time.Second)
+	}
+	t.Fatal("Sign-in controls unverified")
 }
 
 func logMacDesktopStartup(t *testing.T, owner macDesktopIdentity, cmd *exec.Cmd) {
