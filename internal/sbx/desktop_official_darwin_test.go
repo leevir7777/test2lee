@@ -745,7 +745,14 @@ func macUITestClassification(parent context.Context, owner macDesktopIdentity, m
 	if os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" || !owner.owns() {
 		return "unavailable-owner"
 	}
-	ctx, stop := context.WithTimeout(parent, 12*time.Second)
+	timeout := 12 * time.Second
+	if len(mode) > 0 && mode[0] == "welcome" {
+		// The welcome path re-verifies and activates the exact window across
+		// its retry loop; give it headroom so a slow headless OCR pass never
+		// masks the safe stage code as an unavailable-timeout.
+		timeout = 30 * time.Second
+	}
+	ctx, stop := context.WithTimeout(parent, timeout)
 	defer stop()
 	args := append([]string{strconv.Itoa(owner.pid)}, mode...)
 	out, err := exec.CommandContext(ctx, filepath.Join(os.Getenv("RUNNER_TEMP"), "lee-login-evidence"), args...).Output()
