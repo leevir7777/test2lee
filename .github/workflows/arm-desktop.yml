@@ -91,6 +91,19 @@ jobs:
             openssl x509 -in "$RUNNER_TEMP/frame-recipient.pem" -noout -checkend 3600
             mkdir -m 700 "$RUNNER_TEMP/review-frames"
           fi
+      - name: Keep the dock out of the signed window click path
+        if: ${{ !cancelled() && steps.checks.outcome != 'skipped' }}
+        run: |
+          set -euo pipefail
+          # The hosted arm64 image keeps the Dock on screen. A fresh client
+          # places its 600x600 welcome window low enough that the "Get started"
+          # button sits under the Dock (window layer 20), so the exact-window
+          # click gate reports welcome-not-covered-20. Auto-hide the Dock so the
+          # signed window is the topmost window at the button before we click.
+          defaults write com.apple.dock autohide -bool true
+          defaults write com.apple.dock autohide-delay -float 0
+          killall Dock || true
+          sleep 2
       - name: Check signed client, session identity and assigned relay
         if: ${{ !cancelled() && steps.checks.outcome != 'skipped' }}
         env:
