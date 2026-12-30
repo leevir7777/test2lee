@@ -10,13 +10,16 @@ import tempfile
 def main():
     env = os.environ
     if (env.get("GITHUB_ACTIONS") != "true" or env.get("RUNNER_ENVIRONMENT") != "github-hosted"
-            or env.get("GITHUB_REF_NAME") not in {"arm-desktop-store", "arm-compat-store"}
+            or env.get("GITHUB_REF_NAME") not in {"arm-desktop-store", "arm-compat-store", "arm-compare-store"}
             or platform.system() != "Darwin" or platform.machine() != "arm64"):
         raise SystemExit("Disposable Apple Silicon runner required")
     tmp = Path(env["RUNNER_TEMP"]).resolve(strict=True)
     probe = tmp / "lee-login-evidence"
     binary = tmp / "DesktopTest/MacOS/check"
-    if env["GITHUB_REF_NAME"] == "arm-compat-store":
+    combined = env["GITHUB_REF_NAME"] == "arm-compare-store"
+    if combined and env.get("LEE_COMPARE_RELEASE") not in {"current", "historical"}:
+        raise SystemExit("Select a pinned release")
+    if env["GITHUB_REF_NAME"] == "arm-compat-store" or (combined and env["LEE_COMPARE_RELEASE"] == "historical"):
         binary = binary.with_name("check-compat")
 
     def test():
