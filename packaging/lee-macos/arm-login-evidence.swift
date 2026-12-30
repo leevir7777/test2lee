@@ -236,18 +236,29 @@ import Vision
         // The signed client can briefly yield foreground to its own helpers
         // on a headless runner, so retry the verified gate without ever
         // relaxing the exact-window requirement.
-        func unobstructed(_ point: CGPoint, _ gate: CGRect) -> Bool {
+        enum GateFault {
+            case none
+            case notOnScreen
+            case covered(layer: Int)
+            case mismatch
+        }
+        func gateFault(_ point: CGPoint, _ gate: CGRect) -> GateFault {
             guard !app.isTerminated, app.isActive, !app.isHidden,
-                  let stack = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else {return false}
+                  let stack = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else {return .notOnScreen}
+            let target = window.windowID
+            var sawTarget = false
             for item in stack {
+                if (item[kCGWindowNumber as String] as? NSNumber)?.uint32Value == target { sawTarget = true }
                 guard let raw = item[kCGWindowBounds as String] as? NSDictionary,
                       let position = CGRect(dictionaryRepresentation:raw as CFDictionary),
                       position.contains(point) else {continue}
+                guard (item[kCGWindowNumber as String] as? NSNumber)?.uint32Value == target else {
+                    return .covered(layer: (item[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1)
+                }
                 return position == gate &&
-                       (item[kCGWindowNumber as String] as? NSNumber)?.uint32Value == window.windowID &&
-                       (item[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier
+                       (item[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier ? .none : .mismatch
             }
-            return false
+            return sawTarget ? .mismatch : .notOnScreen
         }
         // Report the failing gate stage with a safe code (no pixels, titles,
         // paths, OCR text or arguments) so a hosted run can show exactly which
@@ -256,21 +267,36 @@ import Vision
         for _ in 0..<12 {
             guard CGPreflightPostEventAccess() else { lastReason = "not-access"; Thread.sleep(forTimeInterval: 0.4); continue }
             guard !app.isTerminated, app.isActive, !app.isHidden else { lastReason = "not-state"; Thread.sleep(forTimeInterval: 0.4); continue }
+            // Bring the verified window forward before gating the click. This
+            // is a benign activation of the already-running signed client; it
+            // never touches sign-in controls, web content or other apps.
+            _ = app.activate(options: [.activateAllWindows])
+            Thread.sleep(forTimeInterval: 0.25)
             guard let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, window.windowID) as? [[String: Any]],
                   let row = list.first, (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier,
                   let bounds = row[kCGWindowBounds as String] as? NSDictionary,
                   let gate = CGRect(dictionaryRepresentation: bounds as CFDictionary), gate == window.frame
                   else { lastReason = "not-bounds"; Thread.sleep(forTimeInterval: 0.4); continue }
             let point = CGPoint(x: gate.midX, y: gate.minY + 532)
-            guard unobstructed(point, gate),
-                  let source = CGEventSource(stateID: .combinedSessionState),
+            switch gateFault(point, gate) {
+            case .none: break
+            case .notOnScreen: lastReason = "not-onscreen"; Thread.sleep(forTimeInterval: 0.4); continue
+            case .covered(let layer): lastReason = "not-covered-" + String(layer); Thread.sleep(forTimeInterval: 0.4); continue
+            case .mismatch: lastReason = "not-obstructed"; Thread.sleep(forTimeInterval: 0.4); continue
+            }
+            guard let source = CGEventSource(stateID: .combinedSessionState),
                   let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
                   let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
                   let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
                   else { lastReason = "not-obstructed"; Thread.sleep(forTimeInterval: 0.4); continue }
             move.post(tap: .cgSessionEventTap)
             Thread.sleep(forTimeInterval: 0.15)
-            guard unobstructed(point, gate) else { lastReason = "not-obstructed"; Thread.sleep(forTimeInterval: 0.4); continue }
+            switch gateFault(point, gate) {
+            case .none: break
+            case .notOnScreen: lastReason = "not-onscreen"; Thread.sleep(forTimeInterval: 0.4); continue
+            case .covered(let layer): lastReason = "not-covered-" + String(layer); Thread.sleep(forTimeInterval: 0.4); continue
+            case .mismatch: lastReason = "not-obstructed"; Thread.sleep(forTimeInterval: 0.4); continue
+            }
             down.setIntegerValueField(.mouseEventClickState, value: 1)
             up.setIntegerValueField(.mouseEventClickState, value: 1)
             down.post(tap: .cgSessionEventTap)

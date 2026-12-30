@@ -769,8 +769,11 @@ func macUITestClassification(parent context.Context, owner macDesktopIdentity, m
 	if regexp.MustCompile(`^unavailable-(identity|access|list|capture|vision)-[-]?[0-9]{1,19}-ax-(denied|empty|timeout|failed)$`).MatchString(v) {
 		return v
 	}
+	if regexp.MustCompile(`^welcome-not-covered-[0-9]+$`).MatchString(v) {
+		return v
+	}
 	switch v {
-	case "welcome-not-target", "welcome-not-title", "welcome-unreadable", "welcome-not-active", "welcome-not-access", "welcome-not-state", "welcome-not-bounds", "welcome-not-obstructed", "welcome-requested":
+	case "welcome-not-target", "welcome-not-title", "welcome-unreadable", "welcome-not-active", "welcome-not-access", "welcome-not-state", "welcome-not-bounds", "welcome-not-onscreen", "welcome-not-obstructed", "welcome-requested":
 		return v
 	case "unavailable-ax-denied", "unavailable-ax-empty", "unavailable-ax-timeout", "unavailable-ax-failed", "unavailable-local-tool", "unavailable-local-capture", "unavailable-local-ocr":
 		return v
