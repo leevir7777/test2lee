@@ -249,23 +249,28 @@ import Vision
             }
             return false
         }
+        // Report the failing gate stage with a safe code (no pixels, titles,
+        // paths, OCR text or arguments) so a hosted run can show exactly which
+        // of access, app state, bounds or topmost-window is blocking the click.
+        var lastReason = "not-active"
         for _ in 0..<12 {
-            guard CGPreflightPostEventAccess(), !app.isTerminated, app.isActive, !app.isHidden,
-                  let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, window.windowID) as? [[String: Any]],
+            guard CGPreflightPostEventAccess() else { lastReason = "not-access"; Thread.sleep(forTimeInterval: 0.4); continue }
+            guard !app.isTerminated, app.isActive, !app.isHidden else { lastReason = "not-state"; Thread.sleep(forTimeInterval: 0.4); continue }
+            guard let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, window.windowID) as? [[String: Any]],
                   let row = list.first, (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier,
                   let bounds = row[kCGWindowBounds as String] as? NSDictionary,
                   let gate = CGRect(dictionaryRepresentation: bounds as CFDictionary), gate == window.frame
-                  else { Thread.sleep(forTimeInterval: 0.4); continue }
+                  else { lastReason = "not-bounds"; Thread.sleep(forTimeInterval: 0.4); continue }
             let point = CGPoint(x: gate.midX, y: gate.minY + 532)
             guard unobstructed(point, gate),
                   let source = CGEventSource(stateID: .combinedSessionState),
                   let move = CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
                   let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
                   let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
-                  else { Thread.sleep(forTimeInterval: 0.4); continue }
+                  else { lastReason = "not-obstructed"; Thread.sleep(forTimeInterval: 0.4); continue }
             move.post(tap: .cgSessionEventTap)
             Thread.sleep(forTimeInterval: 0.15)
-            guard unobstructed(point, gate) else { Thread.sleep(forTimeInterval: 0.4); continue }
+            guard unobstructed(point, gate) else { lastReason = "not-obstructed"; Thread.sleep(forTimeInterval: 0.4); continue }
             down.setIntegerValueField(.mouseEventClickState, value: 1)
             up.setIntegerValueField(.mouseEventClickState, value: 1)
             down.post(tap: .cgSessionEventTap)
@@ -273,7 +278,7 @@ import Vision
             up.post(tap: .cgSessionEventTap)
             return "welcome-requested"
         }
-        return "welcome-not-active"
+        return "welcome-" + lastReason
     }
 
     // Read a captured frame through Tesseract, optionally inverting it first.

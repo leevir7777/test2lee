@@ -770,7 +770,7 @@ func macUITestClassification(parent context.Context, owner macDesktopIdentity, m
 		return v
 	}
 	switch v {
-	case "welcome-not-target", "welcome-not-title", "welcome-unreadable", "welcome-not-active", "welcome-requested":
+	case "welcome-not-target", "welcome-not-title", "welcome-unreadable", "welcome-not-active", "welcome-not-access", "welcome-not-state", "welcome-not-bounds", "welcome-not-obstructed", "welcome-requested":
 		return v
 	case "unavailable-ax-denied", "unavailable-ax-empty", "unavailable-ax-timeout", "unavailable-ax-failed", "unavailable-local-tool", "unavailable-local-capture", "unavailable-local-ocr":
 		return v
