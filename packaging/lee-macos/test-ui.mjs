@@ -204,6 +204,161 @@ function mountDesktop(hostOs = 'darwin') {
   return {context, state, nodes, sb, posts, progress, ready, blocked};
 }
 
+function stoppedDesktop(mode='strict') {
+  const fixture=mountDesktop();
+  const {context:ctx,sb,state,nodes,ready,posts}=fixture;
+  Object.assign(sb,{status:'stopped',desktop_mode:mode,created_at:'first',features:['terminal','browser','desktop'],egress_id:'route'});
+  const calls=[];
+  nodes['progress-dialog']={open:true,close(){this.open=false;},classList:{toggle(){}}};
+  Object.assign(ctx,{
+    leeOnAppleSilicon:true,
+    selectSandbox:id=>{state.selectedId=id;},
+    openProgress:()=>()=>nodes['progress-dialog'].open,
+    offerDesktopAction(){},
+    getJSON:async url=>{
+      calls.push(url);
+      if(url==='/api/sandboxes') return {sandboxes:state.sandboxes};
+      return mode==='strict'?ready:{...ready,desktop_mode:mode,sandbox_id:sb.id};
+    },
+    postJSON:async (url,body)=>{
+      calls.push([url,body.action,...body.ids]);
+      return {results:[{id:sb.id,ok:true,status:'running'}]};
+    },
+    refresh:async ()=>{
+      calls.push('refresh');
+      ctx.detail.sb={...sb,status:'running'};
+      state.sandboxes=[ctx.detail.sb];
+    },
+    postStream:async url=>{posts.push(url);calls.push(url);return {};}
+  });
+  return {...fixture,calls};
+}
+
+test('Apple Silicon starts only the chosen sandbox, rechecks Desktop, then opens it once', async()=>{
+  for(const mode of ['strict','official_proxy']) {
+    const {context:ctx,sb,calls,nodes,state,posts}=stoppedDesktop(mode);
+    const status='/api/desktop/status'+(mode==='strict'?'':'?sandbox_id=existing');
+    await ctx.readDesktopStatus(sb);
+    calls.length=0;
+    const fromCard=mode==='strict';
+    nodes['detail-dialog'].open=!fromCard;
+    const [card,cli]=ctx.cardClaudeButtons(sb);
+    assert.equal(cli.disabled,true);
+    const button=fromCard?card:ctx.desktopLaunchButton(sb);
+    assert.equal(button.disabled,false);
+    assert.equal(button.textContent,'启动并打开 Claude');
+    await Promise.all([button.click(),button.click()]);
+    assert.deepEqual(calls,[status,'/api/sandboxes',['/api/sandboxes/batch','start',sb.id],'refresh',
+      status,'/api/sandboxes','/api/sandboxes/existing/claude-desktop']);
+    assert.equal(state.sandboxes[0].desktop_mode,mode);
+    assert.deepEqual(posts,['/api/sandboxes/existing/claude-desktop']);
+    assert.equal(ctx.detailActionsPending.size,0);
+  }
+});
+
+test('A macOS permission wait is visible without diagnostics and cannot rewrite a later dialog',async()=>{
+  const {context:ctx,sb,nodes}=stoppedDesktop('official_proxy');
+  const updates=[];
+  ctx.progressLog=()=>{};
+  ctx.postStream=async (_url,_body,onLog)=>{
+    for(const line of ['Waiting for the Claude Desktop window. Check for pending macOS permission prompts.',
+      'macOS 有待处理的授权窗口，请核对请求来源。']) {
+      nodes['progress-sub'].textContent='';
+      onLog(line);
+      updates.push(nodes['progress-sub'].textContent);
+    }
+    nodes['progress-dialog'].close();
+    nodes['progress-sub'].textContent='other';
+    onLog('A macOS authorization dialog is open. Check which app requested it.');
+    updates.push(nodes['progress-sub'].textContent);
+    return {};
+  };
+  await ctx.readDesktopStatus(sb);
+  await ctx.desktopLaunchButton(sb).click();
+  assert.equal(updates.length,3);
+  assert.match(updates[0],/macOS/);
+  assert.equal(updates[0],updates[1]);
+  assert.equal(updates[2],'other');
+});
+
+test('A stopped Desktop never starts on Intel, incomplete configuration or failed isolation', async()=>{
+  for(const change of [{intel:true},{web_only:true},{desktop_mode:''},{egress_id:''},{features:['browser']},{status:'failed'},{blocked:true}]) {
+    const {context:ctx,sb,blocked,calls}=stoppedDesktop();
+    Object.assign(sb,change);
+    if(change.intel) ctx.leeOnAppleSilicon=false;
+    if(change.blocked) ctx.rememberDesktopStatus(blocked);
+    const button=ctx.desktopLaunchButton(sb);
+    assert.equal(button.disabled,true,JSON.stringify(change));
+    await button.click();
+    assert.deepEqual(calls,[]);
+  }
+});
+
+test('Apple Silicon quick action requests installation consent before starting a stopped sandbox', async()=>{
+  const {context:ctx,state,sb,nodes,calls,ready,posts}=stoppedDesktop();
+  delete state.clients;
+  ctx.statusBadge=status=>status;
+  vm.runInContext(detailScript.slice(detailScript.indexOf('function syncDetailHeader('),detailScript.indexOf('async function runDetailAction(')),ctx);
+  vm.runInContext(detailScript.slice(detailScript.indexOf('function offerDesktopAction('),detailScript.indexOf('async function launchClaudeCodeFromDetail(')),ctx);
+  const verified={...ready};
+  Object.assign(ready,{ready:false,package_ready:false,signature_valid:false,issue:'not_installed'});
+  ctx.syncDetailHeader();
+  assert.equal(nodes['detail-desktop'].disabled,false);
+  assert.equal(nodes['detail-terminal'].disabled,true);
+  assert.equal(nodes['detail-browser'].disabled,true);
+  await nodes['detail-desktop'].onclick();
+  assert.deepEqual(calls,['/api/desktop/status']);
+  assert.equal(nodes['progress-retry'].textContent,'安装指定版并打开');
+  ctx.installDesktopForSandbox=async(id,box,log,item)=>{
+    calls.push(['install',id,item.id]);
+    Object.assign(ready,verified,{issue:''});
+  };
+  ctx.renderEnvironment=()=>{};
+  await nodes['progress-retry'].onclick();
+  assert.deepEqual(calls.slice(1,6),['/api/desktop/status',['install',sb.egress_id,sb.id],'/api/desktop/status',
+    '/api/sandboxes',['/api/sandboxes/batch','start',sb.id]]);
+  assert.deepEqual(posts,['/api/sandboxes/existing/claude-desktop']);
+  assert.equal(nodes['detail-desktop'].disabled,false);
+  assert.equal(nodes['detail-terminal'].disabled,false);
+});
+
+test('Apple Silicon never opens Desktop after cancelled, failed, stale or unverified sandbox startup', async()=>{
+  for(const issue of ['cancel','foreign','failed','starting','switch','tab','egress','mode','features','identity','signature','late-change','preflight']) {
+    const {context:ctx,sb,state,nodes,calls,ready,posts}=stoppedDesktop();
+    const start=ctx.postJSON, refresh=ctx.refresh, get=ctx.getJSON;
+    ctx.postJSON=async(...args)=>{
+      const data=await start(...args),result=data.results[0];
+      if(issue==='cancel') nodes['progress-dialog'].close();
+      if(issue==='foreign') result.id='elsewhere';
+      if(issue==='failed') result.ok=false;
+      if(issue==='starting') result.status='starting';
+      if(issue==='switch') state.selectedId='other';
+      if(issue==='tab') ctx.detail.tab='overview';
+      return data;
+    };
+    ctx.refresh=async()=>{
+      await refresh();
+      const current=state.sandboxes[0];
+      if(issue==='egress') current.egress_id='changed';
+      if(issue==='mode') current.desktop_mode='official_proxy';
+      if(issue==='features') current.features=['browser'];
+      if(issue==='identity') current.created_at='new';
+      if(issue==='signature') ready.signature_valid=false;
+    };
+    ctx.getJSON=async url=>{
+      const reply=await get(url);
+      if(url==='/api/sandboxes' && (issue==='preflight'||(issue==='late-change' && calls.includes('refresh')))) {
+        return {sandboxes:[{...state.sandboxes[0],locale:'changed'}]};
+      }
+      return reply;
+    };
+    await ctx.desktopLaunchButton(sb).click();
+    assert.deepEqual(posts,[],issue);
+    assert.equal(calls.filter(Array.isArray).length,issue==='preflight'?0:1,issue);
+    assert.equal(ctx.detailActionsPending.size,0,issue);
+  }
+});
+
 test('Apple Silicon allows the native audit to finish and reports a local timeout', async()=>{
   for(const [host,arch,ms] of [['darwin','arm64',70000],['darwin','amd64',45000],['windows','arm64',45000]]) {
     const {context:ctx,state,posts,ready}=mountDesktop(host);

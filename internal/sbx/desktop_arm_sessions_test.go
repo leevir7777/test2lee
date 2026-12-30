@@ -7,6 +7,24 @@ import (
 	"time"
 )
 
+func TestDesktopTunnelArmAuthorizationWait(t *testing.T) {
+	for _, tt := range []struct {
+		eligible, pending bool
+		window            int
+		accepted          int64
+		want              bool
+	}{
+		{false, true, 0, 0, false}, {true, false, 0, 0, false},
+		{true, true, 1, 0, false}, {true, true, 0, 1, false},
+		{true, true, 0, 0, true},
+	} {
+		wait := armLaunchWait{eligible: tt.eligible}
+		if wait.extend(tt.pending, tt.window, tt.accepted) != tt.want || wait.extend(tt.pending, tt.window, tt.accepted) {
+			t.Fatalf("invalid permission wait for %+v", tt)
+		}
+	}
+}
+
 func TestDesktopTunnelBoundariesArmRestore(t *testing.T) {
 	for _, scenario := range []string{"foreground", "hidden", "stale-id", "exit", "replaced", "relay-lost", "wrong-owner"} {
 		t.Run(scenario, func(t *testing.T) {

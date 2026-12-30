@@ -6,6 +6,7 @@
   "macOS 拒绝同时启用桌面版防护和沙箱网络隔离，已阻止启动。可在完整沙箱的「环境设置 → 桌面版连接」中查看模式。": "macOS rejected combined app and network isolation. Launch blocked. See Environment → Desktop connection in a full sandbox.",
   "桌面版连接模式已变化，请重新检测。": "The Desktop connection mode changed. Check again.",
   "官方客户端代理 · 未启用系统层限网": "Official client proxy · No system network restriction",
+  "启动并打开 Claude": "Start and open Claude",
   "严格隔离不可用 · 查看环境设置": "Strict isolation unavailable · See settings",
   "桌面版隔离检测未完成，已阻止启动。请重新检测。": "The Desktop isolation check did not finish. Launch blocked. Check again.",
   "当前系统无法同时启用桌面版防护和沙箱网络隔离，已阻止启动。": "This Mac could not apply both app and network isolation. Launch blocked.",

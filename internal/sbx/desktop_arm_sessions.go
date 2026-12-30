@@ -6,6 +6,21 @@ import (
 	"time"
 )
 
+// Only the first appearance of an OS prompt during a verified, windowless
+// launch can lengthen the wait. This is never evidence of client readiness.
+type armLaunchWait struct {
+	eligible bool
+	extended bool
+}
+
+func (w *armLaunchWait) extend(pending bool, window int, accepted int64) bool {
+	if !w.eligible || w.extended || !pending || window&1 != 0 || accepted != 0 {
+		return false
+	}
+	w.extended = true
+	return true
+}
+
 // Apple Silicon only. Keep these session checks independent of AppKit so
 // disappearing windows and asynchronous exits can be tested deterministically.
 func (s *Service) restoreArmSession(id string, ev desktopRouteEvidence, owns func(*DesktopSession) bool, activate func(int) bool) bool {

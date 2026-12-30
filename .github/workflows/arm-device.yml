@@ -48,6 +48,7 @@ jobs:
           echo "LEE_VERSION=$version" >> "$GITHUB_ENV"
           for js in internal/sbx/web/*.js; do node --check "$js"; done
           node --test packaging/lee-macos/test-ui.mjs
+          go test -mod=readonly -count=1 -run '^Test(LimaArmDesktopMode.*|DesktopMode.*|DesktopTunnel.*|MacDesktopIdentityBoundaries|MacDesktopIsolationCache|MacDesktopRestoreNeedsWindow)$' ./internal/sbx
           go mod verify
           python3 -B packaging/lee-macos/test_bundle.py
       - name: Create ARM64 DMG and verify both packages without executing target code

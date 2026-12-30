@@ -3,6 +3,32 @@
 #import <AppKit/AppKit.h>
 #import <CoreGraphics/CoreGraphics.h>
 
+// Presence only. An authorization sheet may belong to another application.
+// Never read its title or contents, activate it or answer it for the user.
+int leeAuthorizationVisible(void) {
+#if defined(__arm64__)
+    @autoreleasepool {
+        CFArrayRef windows = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+        if (!windows) return -1;
+        int visible = 0;
+        for (NSDictionary *info in (__bridge NSArray *)windows) {
+            pid_t pid = [info[(id)kCGWindowOwnerPID] intValue];
+            if (pid < 2) continue;
+            NSRunningApplication *owner = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            if ([owner.bundleIdentifier isEqualToString:@"com.apple.SecurityAgent"] ||
+                [owner.bundleIdentifier isEqualToString:@"com.apple.security.agent"]) {
+                visible = 1;
+                break;
+            }
+        }
+        CFRelease(windows);
+        return visible;
+    }
+#else
+    return -1;
+#endif
+}
+
 // Never use application names or bundle-wide activation, which can select
 // an unrelated instance of the same signed app in another sandbox.
 int leeDesktopWindow(int pid, int action) {

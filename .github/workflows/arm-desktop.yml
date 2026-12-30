@@ -43,7 +43,7 @@ jobs:
       - name: Verify the production settings and relay checks
         id: checks
         run: |
-          "$RUNNER_TEMP/DesktopTest/MacOS/check" -test.timeout=3m -test.count=1 -test.v -test.run '^Test(LimaArmDesktopMode.*|DesktopMode.*|DesktopTunnel.*|MacDesktopIdentityBoundaries|MacDesktopIsolationCache)$'
+          "$RUNNER_TEMP/DesktopTest/MacOS/check" -test.timeout=3m -test.count=1 -test.v -test.run '^Test(LimaArmDesktopMode.*|DesktopMode.*|DesktopTunnel.*|MacDesktopIdentityBoundaries|MacDesktopIsolationCache|MacDesktopRestoreNeedsWindow)$'
       - name: Prepare pinned historical client comparison in an isolated test build
         if: (contains(github.ref_name, 'compat') || github.ref_name == 'arm-compare-store') && !cancelled() && steps.checks.outcome != 'skipped'
         run: |

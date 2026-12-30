@@ -514,12 +514,13 @@ function syncDetailHeader() {
   quick('browser', 'browser', '浏览器', '打开沙箱浏览器，已运行时新开同指纹窗口', 'browser', busy || !browserAvailable);
   quick('terminal', 'terminal', '隔离终端', '通过 Lee Sandbox 进入工作区', 'terminal', busy || !running);
   const wake = state.clients?.desktop(id);
+  const desktopAvailable = running || (globalThis.leeOnAppleSilicon && desktopColdStart(sb));
   if (state.clients) $('detail-clients').replaceChildren(...(running ? [state.clients.button(sb)] : []));
-  quick('desktop', 'claude', wake ? '唤醒 Claude Desktop' : 'Claude 桌面版', '使用此沙箱的代理和语言打开已签名的 Claude Desktop', 'desktop', busy || !running);
+  quick('desktop', 'claude', wake ? '唤醒 Claude Desktop' : 'Claude 桌面版', '使用此沙箱的代理和语言打开已签名的 Claude Desktop', 'desktop', busy || !desktopAvailable);
   if (globalThis.leeOnMac) bindDesktopLaunch($('detail-desktop'),sb);
   const desktop = $('claude-open-desktop');
   if (desktop) {
-    desktop.disabled = busy || !running;
+    desktop.disabled = busy || !desktopAvailable;
     desktop.textContent = wake ? '唤醒 Claude Desktop' : '打开 Claude 桌面版';
     if (globalThis.leeOnMac) { desktop.title = ''; bindDesktopLaunch(desktop,sb); }
   }
@@ -566,7 +567,8 @@ async function runDetailAction(id, action, cwd, desktopChoice, fromCard = false)
     : detail.sb?.id === id && $('detail-dialog').open);
   if (!current() || !eligible(sb) || sb.status === 'creating' || sb.status === 'starting' || state.busy.has(id) || detailActionsPending.has(id)) return;
   const startOnDemand = globalThis.leeOnMac && sb.web_only === true && sb.status === 'stopped' && feature === 'browser';
-  if (action === 'start' ? sb.status === 'running' : action !== 'stop' && sb.status !== 'running' && !startOnDemand) return;
+  const coldDesktop = action === 'desktop' && globalThis.leeOnAppleSilicon && desktopColdStart(sb);
+  if (action === 'start' ? sb.status === 'running' : action !== 'stop' && sb.status !== 'running' && !startOnDemand && !coldDesktop) return;
   const base = '/api/sandboxes/' + encodeURIComponent(id);
   const desktopTitle = 'Claude 桌面版 · ' + sb.name;
   let desktopProgress;
@@ -584,12 +586,17 @@ async function runDetailAction(id, action, cwd, desktopChoice, fromCard = false)
     } else if (action === 'claude-code') {
       await launchClaudeCodeFromDetail(sb, base, cwd, current, fromCard);
     } else if (action === 'desktop') {
-      const scope = box => eligible(box) && JSON.stringify([box.id,box.name,box.status,box.locale,box.timezone,box.egress_id,box.egress,box.desktop_mode]);
-      const original = scope(sb), selected = state.selectedId;
+      const scope = box => eligible(box) && JSON.stringify([box.id,box.name,box.locale,box.timezone,box.egress_id,box.egress,box.desktop_mode,
+        coldDesktop && [box.created_at,!!box.web_only,box.features]]);
+      const original = scope(sb), selected = state.selectedId, tab = detail.tab;
+      let expectedStatus = sb.status;
+      const matches = box => box?.status === expectedStatus && scope(box) === original;
       desktopProgress = openProgress(desktopTitle, '正在检查签名和沙箱代理…');
+      if (coldDesktop) $('progress-close').textContent = '取消打开桌面版';
       desktopCurrent = () => desktopProgress() && current() && selected === id && state.selectedId === id &&
-        !state.busy.has(id) && (fromCard || scope(detail.sb) === original) && scope(state.sandboxes.find(item => item.id === id)) === original;
-      const st = !globalThis.leeOnMac && state.clients?.desktop(id) ? {package_ready:true} : await readDesktopStatus(sb);
+        !state.busy.has(id) && (fromCard || (matches(detail.sb) && (!coldDesktop || detail.tab === tab))) &&
+        matches(state.sandboxes.find(item => item.id === id));
+      let st = !globalThis.leeOnMac && state.clients?.desktop(id) ? {package_ready:true} : await readDesktopStatus(sb);
       if (!desktopCurrent()) {
         if (desktopProgress()) $('progress-dialog').close();
         return;
@@ -632,8 +639,48 @@ async function runDetailAction(id, action, cwd, desktopChoice, fromCard = false)
         }
         $('progress-dialog').classList.toggle('is-processing', true);
         $('progress-sub').textContent = '正在检查签名和沙箱代理…';
+        if (coldDesktop) st = await readDesktopStatus(sb);
       }
-      const send = body => postStream(base + '/claude-desktop', body, line => { if (desktopProgress()) progressLog(line); });
+      if (coldDesktop) {
+        const verify = async status => {
+          const restriction = macDesktopRestriction(status);
+          if (restriction || status?.package_ready !== true || status.ready !== true || status.signature_valid !== true) {
+            throw new Error(restriction?.hint || '指定版未通过验证，无法继续。');
+          }
+          const list = await getJSON('/api/sandboxes');
+          if (!desktopCurrent() || !matches(list?.sandboxes?.find(item => item.id === id))) {
+            throw new Error('沙箱状态或设置已变化，未打开 Claude Desktop。请重新检查。');
+          }
+        };
+        await verify(st);
+        if (!desktopCurrent()) return;
+        $('progress-sub').textContent = '正在启动沙箱…';
+        // A normal Start may also launch the browser. Batch Start runs just the sandbox.
+        let reply;
+        try {
+          reply = await postJSON('/api/sandboxes/batch', {action:'start',ids:[id]});
+        } finally {
+          await refresh();
+        }
+        if (!desktopProgress()) return;
+        const result = Array.isArray(reply?.results) && reply.results.length === 1 && reply.results[0];
+        if (!result || result.id !== id || result.ok !== true || result.status !== 'running') {
+          throw new Error(result?.id === id && result.error || '未确认沙箱启动成功，未打开 Claude Desktop。');
+        }
+        expectedStatus = 'running';
+        if (!desktopCurrent()) throw new Error('沙箱状态或设置已变化，未打开 Claude Desktop。请重新检查。');
+        $('progress-sub').textContent = '正在检查签名和沙箱代理…';
+        await verify(await readDesktopStatus(sb));
+        if (!desktopCurrent()) return;
+        $('progress-close').textContent = '后台运行';
+      }
+      const send = body => postStream(base + '/claude-desktop', body, line => {
+        if (!desktopProgress()) return;
+        if (globalThis.leeOnAppleSilicon && /^(等待 Claude Desktop 显示窗口|Waiting for the Claude Desktop window|macOS 有待处理的授权窗口|A macOS authorization dialog is open)/.test(line)) {
+          $('progress-sub').textContent = '正在等待 Claude Desktop 窗口。如果 macOS 请求授权，请先核对来源。';
+        }
+        progressLog(line);
+      });
       let result = await send({});
       if (Object.hasOwn(result, 'desktop_restart')) {
         const request = result.desktop_restart;
@@ -660,6 +707,7 @@ async function runDetailAction(id, action, cwd, desktopChoice, fromCard = false)
       await runAction(sb, action);
     }
   } catch (err) {
+    if (coldDesktop && desktopProgress && !desktopProgress()) return;
     if (desktopProgress?.()) {
       finishProgress(desktopTitle, err.message, false);
       if (desktopCurrent?.() && !(globalThis.leeOnMac && macDesktopRestriction(desktopAudit(sb).desktopStatus))) {
@@ -670,7 +718,7 @@ async function runDetailAction(id, action, cwd, desktopChoice, fromCard = false)
   } finally {
     detailActionsPending.delete(id);
     state.clients?.refresh(id);
-    if (fromCard) renderSandboxes();
+    if (fromCard || coldDesktop) renderSandboxes();
     if (action === 'browser-show' && current()) queueBrowserStatusRefresh(id);
     if (detail.sb?.id === id && $('detail-dialog').open) {
       syncDetailHeader();
@@ -1445,7 +1493,8 @@ function desktopLaunchButton(sb) {
     return runDetailAction(id, 'desktop');
   });
   button.id = 'claude-open-desktop';
-  button.disabled = sb.status !== 'running' || state.busy.has(id) || detailActionsPending.has(id);
+  button.disabled = (sb.status !== 'running' && !(globalThis.leeOnAppleSilicon && desktopColdStart(sb))) ||
+    state.busy.has(id) || detailActionsPending.has(id);
   if (globalThis.leeOnMac) bindDesktopLaunch(button,sb);
   return button;
 }

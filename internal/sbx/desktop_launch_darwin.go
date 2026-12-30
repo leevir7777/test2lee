@@ -565,6 +565,7 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	if !s.macDesktopModeMatches(sb, officialProxy) {
 		return fail(errDesktopRouteChanged)
 	}
+	authWait := armLaunchWait{eligible: limaARMGuest && officialProxy && macDesktopAuthorization() == 0}
 	owner, e := startMacDesktop(ctx, cmd, profile, image, tunnel)
 	if e != nil {
 		return fail(e)
@@ -654,7 +655,20 @@ waitReady:
 			}
 		case <-timeout.C:
 			if officialProxy && owner.owns() {
-				return startupError(s.macProxyStartupError(macDesktopWindow(owner.pid, 3), tunnel))
+				window := macDesktopWindow(owner.pid, 3)
+				pending := authWait.eligible && macDesktopAuthorization() == 1
+				if authWait.extend(pending, window, tunnel.accepted.Load()) {
+					if log != nil {
+						log(s.restartMessage("macOS 有待处理的授权窗口，请核对请求来源。", "A macOS authorization dialog is open. Check which app requested it."))
+					}
+					// Preserve all owner, proxy and route checks during this wait.
+					timeout.Reset(75 * time.Second)
+					continue
+				}
+				if authWait.extended && pending && window&1 == 0 && tunnel.accepted.Load() == 0 {
+					return startupError(errors.New(s.restartMessage("macOS 授权窗口仍在显示，客户端未连接代理。本次连接已停止，请核对请求来源后重试。", "A macOS authorization dialog is still open. The app did not connect to the proxy. Connection stopped. Verify the request before retrying.")))
+				}
+				return startupError(s.macProxyStartupError(window, tunnel))
 			}
 			if owner.owns() && macDesktopWindow(owner.pid, 3)&3 == 1 {
 				return startupError(errors.New(s.restartMessage("未能确认 Claude Desktop 经沙箱代理收到响应，已停止连接。", "No application response verified through the sandbox proxy. Connection stopped.")))

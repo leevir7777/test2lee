@@ -797,11 +797,13 @@ function cardClaudeButtons(sb) {
     const button = cardButton(label, icon, () => {
       if (!button.isConnected || button.disabled || $('detail-dialog').open) return;
       const live = state.sandboxes.find(item => item.id === sb.id);
-      if (!live || !hasFeature(live, feature) || live.status !== 'running' || state.busy.has(sb.id) || detailActionsPending.has(sb.id)) return;
+      if (!live || !hasFeature(live, feature) || (live.status !== 'running' && !(action === 'desktop' && globalThis.leeOnAppleSilicon && desktopColdStart(live))) ||
+          state.busy.has(sb.id) || detailActionsPending.has(sb.id)) return;
       selectSandbox(sb.id);
       return runDetailAction(sb.id, action, action === 'claude-code' ? '/workspace' : undefined, undefined, true);
     }, {title});
-    button.disabled = sb.status !== 'running' || state.busy.has(sb.id) || detailActionsPending.has(sb.id);
+    button.disabled = (sb.status !== 'running' && !(action === 'desktop' && globalThis.leeOnAppleSilicon && desktopColdStart(sb))) ||
+      state.busy.has(sb.id) || detailActionsPending.has(sb.id);
     if (globalThis.leeOnMac && feature === 'desktop') bindDesktopLaunch(button,sb);
     buttons.push(button);
   };
@@ -1957,6 +1959,12 @@ function usesDesktopProxy(sb) {
   return !!(globalThis.leeOnAppleSilicon && sb?.id && !sb.web_only && sb.desktop_mode === 'official_proxy');
 }
 
+function desktopColdStart(sb) {
+  return !!(globalThis.leeOnAppleSilicon && sb?.status === 'stopped' && sb.id && sb.created_at && sb.egress_id &&
+    !sb.web_only && Array.isArray(sb.features) && sb.features.includes('desktop') &&
+    (sb.desktop_mode === 'strict' || usesDesktopProxy(sb)));
+}
+
 // Only the strict check is shared. Never let a sandbox-specific result
 // authorize a different sandbox, the creation wizard or the global installer.
 function desktopAudit(sb) {
@@ -1991,7 +1999,7 @@ function bindDesktopStatus(node, paint, sb) {
 function bindDesktopLaunch(button, sb) {
   const label = button.querySelector?.('span') || button;
   const {disabled, title} = button;
-  const normal = label.textContent;
+  const normal = desktopColdStart(sb) ? '启动并打开 Claude' : label.textContent;
   bindDesktopStatus(button, blocked => {
     button.disabled = !!disabled || !!blocked;
     button.title = blocked?.hint || (usesDesktopProxy(sb) ? '官方客户端代理 · 未启用系统层限网' : title || '');

@@ -5,6 +5,7 @@ package sbx
 /*
 #cgo darwin LDFLAGS: -framework AppKit -framework CoreGraphics
 int leeDesktopWindow(int pid, int action);
+int leeAuthorizationVisible(void);
 */
 import "C"
 
@@ -12,6 +13,8 @@ import (
 	"runtime"
 	"time"
 )
+
+func macDesktopAuthorization() int { return int(C.leeAuthorizationVisible()) }
 
 func macDesktopWindow(pid, action int) int {
 	if pid <= 1 {
