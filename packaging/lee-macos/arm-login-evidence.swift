@@ -187,6 +187,63 @@ import Vision
         } catch { return }
     }
 
+    // Only the public, English "Get started" welcome screen of a fresh app.
+    // No global events or actions on sign-in controls, web pages or sheets.
+    @MainActor private static func welcome(_ window: SCWindow, _ app: NSRunningApplication,
+                                         _ text: String, _ file: URL) -> String {
+        guard ["arm-home-store","arm-compat-store"].contains(ProcessInfo.processInfo.environment["GITHUB_REF_NAME"] ?? ""),
+              window.frame.width == 600, window.frame.height == 600,
+              app.isActive, !app.isHidden, !app.isTerminated,
+              let bitmap = NSBitmapImageRep(contentsOf:file), let full = bitmap.cgImage,
+              full.width == full.height, [600,1200].contains(full.width)
+              else { return "welcome-not-target" }
+        let page = normalized(text)
+        guard (page.contains("claudeformac") || page.contains("fastestwaytotalkwithclaude")),
+              !page.contains("google"), !page.contains("email"), !page.contains("signin")
+              else { return "welcome-not-title" }
+        let scale = CGFloat(full.width) / 600
+        let area = CGRect(x:230*scale,y:517*scale,width:140*scale,height:30*scale)
+        guard let label = full.cropping(to:area),
+              let canvas = CGContext(data:nil,width:560,height:120,bitsPerComponent:8,bytesPerRow:560,
+                                     space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue) else {return "welcome-unreadable"}
+        canvas.interpolationQuality = .high
+        canvas.draw(label, in:CGRect(x:0,y:0,width:560,height:120))
+        guard let raw = canvas.data?.assumingMemoryBound(to:UInt8.self) else {return "welcome-unreadable"}
+        for i in 0..<(560*120) {raw[i] = 255 - raw[i]}
+        guard let crop = canvas.makeImage(),
+              let png = NSBitmapImageRep(cgImage:crop).representation(using:.png,properties:[:]) else {return "welcome-unreadable"}
+        let input=Pipe(), out=Pipe(), tool=Process()
+        tool.executableURL=URL(fileURLWithPath:"/opt/homebrew/bin/tesseract")
+        tool.arguments=["stdin","stdout","-l","eng","--psm","7"]
+        tool.standardInput=input
+        tool.standardOutput=out
+        tool.standardError=FileHandle.nullDevice
+        do {
+            try tool.run()
+            try input.fileHandleForWriting.write(contentsOf:png)
+            try input.fileHandleForWriting.close()
+        } catch {return "welcome-unreadable"}
+        let data=out.fileHandleForReading.readDataToEndOfFile()
+        tool.waitUntilExit()
+        guard tool.terminationStatus == 0, let word=String(data:data,encoding:.utf8),
+              normalized(word)=="getstarted" else {return "welcome-unreadable"}
+        guard CGPreflightPostEventAccess(), !app.isTerminated, app.isActive,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
+              let list=CGWindowListCopyWindowInfo(.optionIncludingWindow,window.windowID) as? [[String:Any]],
+              let row=list.first, (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier,
+              let bounds=row[kCGWindowBounds as String] as? NSDictionary,
+              let rect=CGRect(dictionaryRepresentation:bounds as CFDictionary), rect == window.frame
+              else {return "welcome-not-active"}
+        let point=CGPoint(x:rect.midX,y:rect.minY+532)
+        for kind: CGEventType in [.leftMouseDown,.leftMouseUp] {
+            guard let event=CGEvent(mouseEventSource:nil,mouseType:kind,mouseCursorPosition:point,mouseButton:.left)
+            else {return "welcome-not-active"}
+            event.setIntegerValueField(.mouseEventClickState,value:1)
+            event.postToPid(app.processIdentifier)
+        }
+        return "welcome-requested"
+    }
+
     // CI-only second implementation for virtual machines where the in-process
     // graphics frameworks terminate before returning a result. Request just
     // the verified window. Use a private, job-local directory, never an
@@ -223,9 +280,11 @@ import Vision
             let bytes = output.fileHandleForReading.readDataToEndOfFile()
             ocr.waitUntilExit()
             sealForReview(file,app,tmp)
-            try fm.removeItem(at:file)
             guard !app.isTerminated, ocr.terminationStatus == 0, bytes.count <= 65536,
                   let text = String(data:bytes, encoding:.utf8) else { return "unavailable-local-ocr" }
+            if CommandLine.arguments.last == "welcome" {
+                return welcome(window,app,text,file)
+            }
             return classify(text.components(separatedBy:.newlines))
         } catch { return "unavailable-local-tool" }
     }
@@ -323,7 +382,7 @@ import Vision
                 $0.frame.width.isFinite && $0.frame.height.isFinite
             }.sorted { $0.frame.width * $0.frame.height > $1.frame.width * $1.frame.height }
             guard !eligible.isEmpty, !app.isTerminated else { print("no-window"); return }
-            if args.last == "frame", let main = eligible.first {
+            if (args.last == "frame" || args.last == "welcome"), let main = eligible.first {
                 print(checkFrame(main,app))
                 return
             }

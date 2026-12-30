@@ -770,6 +770,8 @@ func macUITestClassification(parent context.Context, owner macDesktopIdentity, m
 		return v
 	}
 	switch v {
+	case "welcome-not-target", "welcome-not-title", "welcome-unreadable", "welcome-not-active", "welcome-requested":
+		return v
 	case "unavailable-ax-denied", "unavailable-ax-empty", "unavailable-ax-timeout", "unavailable-ax-failed", "unavailable-local-tool", "unavailable-local-capture", "unavailable-local-ocr":
 		return v
 	case "login-controls", "login-controls-ax", "no-window", "other-content", "error-content", "welcome-content", "sign-in-heading":
@@ -780,12 +782,16 @@ func macUITestClassification(parent context.Context, owner macDesktopIdentity, m
 
 func verifyNativeLogin(t *testing.T, owner macDesktopIdentity) {
 	t.Helper()
-	for _, mode := range []string{"buttons", "frame", "frame", "buttons", "frame", "frame"} {
+	for _, mode := range []string{"buttons", "frame", "welcome", "frame", "buttons", "frame", "frame"} {
 		if !owner.owns() {
 			break
 		}
 		phase := macUITestClassification(t.Context(), owner, mode)
 		t.Log("Native classification:", mode, phase)
+		if mode == "welcome" && strings.HasPrefix(phase, "welcome-") {
+			time.Sleep(2 * time.Second)
+			continue
+		}
 		if strings.HasPrefix(phase, "unavailable-") {
 			t.Log("Client window classification:", phase)
 			time.Sleep(2 * time.Second)
