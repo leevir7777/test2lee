@@ -455,6 +455,17 @@ func (s *Service) macDesktopSessionMatches(id string, session *DesktopSession, o
 	return session.cmd.Path == macSandboxTool
 }
 
+func (s *Service) macDesktopAwaitingExit(id string) bool {
+	s.desktopMu.Lock()
+	defer s.desktopMu.Unlock()
+	sess := s.desktops[id]
+	return sess != nil && desktopStateActive(sess.State) && sess.relay != nil && sess.relay.ctx.Err() != nil
+}
+
+func (s *Service) macDesktopExitPendingMessage() string {
+	return s.restartMessage("此沙箱的 Claude Desktop 已断开代理，仍在等待退出。请在「窗口与会话」中完全退出后再打开。", "Claude Desktop in this sandbox is disconnected and still waiting to exit. Quit it in Windows and Sessions before reopening.")
+}
+
 func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log func(string)) (func() error, error) {
 	id := original.ID
 	unlock, e := s.acquireSandboxOpLock(id, "claude-desktop", "")
@@ -471,6 +482,9 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	}
 	if sb.CreatedAt != original.CreatedAt || !desktopProfileSafe(s.Paths, id) {
 		return nil, s.desktopRouteError(errDesktopProfile)
+	}
+	if limaARMGuest && s.macDesktopAwaitingExit(id) {
+		return nil, errors.New(s.macDesktopExitPendingMessage())
 	}
 	officialProxy, e := s.macLaunchUsesOfficialProxy(sb)
 	if e != nil {
@@ -589,7 +603,14 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 						// Request a graceful exit of only this instance. Do not
 						// signal another launch, even if the ID was reused.
 						target := &workbenchDesktop{rec: desktopStartRecord{Sandbox: id, PID: owner.pid, CreatedMS: owner.started}, exe: owner.image}
-						_ = s.closeMacDesktop(context.Background(), id, target, workbenchExitProgress{})
+						if e := s.closeMacDesktop(context.Background(), id, target, workbenchExitProgress{}); e != nil {
+							message := s.macDesktopExitPendingMessage()
+							s.desktopMu.Lock()
+							if s.desktops[id] == session && desktopStateActive(session.State) && session.relay == tunnel {
+								session.LastError = message
+							}
+							s.desktopMu.Unlock()
+						}
 					}
 					return
 				}
@@ -601,7 +622,11 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	// signed process tree before reporting a successful launch.
 	startupError := func(reason error) (func() error, error) {
 		tunnel.cancel()
-		if err := s.closeMacDesktop(context.Background(), id, nil, workbenchExitProgress{}); err != nil {
+		target := &workbenchDesktop{rec: desktopStartRecord{Sandbox: id, PID: owner.pid, CreatedMS: owner.started}, exe: owner.image}
+		if err := s.closeMacDesktop(context.Background(), id, target, workbenchExitProgress{}); err != nil {
+			if officialProxy && s.macDesktopAwaitingExit(id) {
+				return nil, errors.Join(reason, errors.New(s.macDesktopExitPendingMessage()))
+			}
 			return nil, errors.Join(reason, err)
 		}
 		return nil, reason

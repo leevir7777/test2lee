@@ -25,6 +25,11 @@ int leeDesktopWindow(int pid, int action) {
                 return [app activateWithOptions:NSApplicationActivateAllWindows] ? 1 : 0;
             case 2: return [app terminate] ? 1 : 0;
             case 3: break;
+#if defined(__arm64__)
+            case 4:
+                if (app.hidden || NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != pid) return 0;
+                break;
+#endif
             default: return 0;
         }
         // Only classify on-screen windows for this verified PID.
@@ -41,7 +46,7 @@ int leeDesktopWindow(int pid, int action) {
             if ([info[(id)kCGWindowAlpha] doubleValue] <= 0 || !rect ||
                 !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)rect, &bounds) ||
                 bounds.size.width < 240 || bounds.size.height < 160) continue;
-            if (action == 0) { kind = 1; break; }
+            if (action == 0 || action == 4) { kind = 1; break; }
 #endif
             NSString *title=[info[(id)kCGWindowName] lowercaseString];
             kind |= 1;

@@ -1,4 +1,4 @@
-// CI only. Classify the disposable signed client's own on-screen window.
+// CI only. Classify the disposable signed client's own on-screen windows.
 // Never store pixels or text or request permissions on the user's Mac.
 import AppKit
 import ScreenCaptureKit
@@ -6,6 +6,80 @@ import Security
 import Vision
 
 @main struct LoginEvidence {
+    // The runner requests en-US. Match standalone labels, allowing for
+    // punctuation, OCR spacing and an icon next to a provider button.
+    // Never join evidence from separate windows or from different frames.
+    private static func classify(_ lines: [String]) -> String {
+        let labels = lines.map {
+            $0.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).joined()
+        }.filter { !$0.isEmpty }
+        let page = labels.joined()
+        let failures = [
+            "unabletoconnect", "couldnotconnect", "couldntconnect", "cannotconnect",
+            "unabletoload", "couldntload", "failedto", "networkerror", "somethingwentwrong",
+            "accessdenied", "connectiontimedout", "youreoffline", "temporarilyunavailable",
+            "notavailabletonewusers", "notavailableinyour", "errinternetdisconnected",
+            "errproxyconnectionfailed", "errtunnelconnectionfailed", "errconnectionrefused"
+        ]
+        if failures.contains(where: { page.contains($0) }) { return "error-content" }
+
+        // A label can be split into two adjacent Vision observations.
+        var controls = [String: String]()
+        for provider in ["google", "apple", "microsoft", "sso", "email"] {
+            for verb in ["continuewith", "signinwith", "loginwith", "signupwith"] {
+                let label = verb + provider
+                controls[label] = provider
+                if provider == "google" { controls["g" + label] = provider }
+            }
+        }
+        controls["continuewithemailaddress"] = "email"
+        controls["sendloginlink"] = "email"
+        // "Sign in" alone is a heading. An arbitrary mention of "email"
+        // in instructions or a policy notice is not a second control.
+        for field in ["enteryouremail", "enteryouremailaddress", "emailaddress", "workemailaddress"] {
+            controls[field] = "email-field"
+        }
+        var seen = [(kind: String, rows: Range<Int>)]()
+        var heading = false
+        for i in labels.indices {
+            for end in (i + 1)...min(labels.count, i + 2) {
+                let label = labels[i..<end].joined()
+                if label == "signin" || label == "login" { heading = true }
+                guard let kind = controls[label] else { continue }
+                // Two parts of one split label must never count twice.
+                let rows = i..<end
+                if seen.contains(where: { $0.kind != kind && !$0.rows.overlaps(rows) }) {
+                    return "login-controls"
+                }
+                seen.append((kind, rows))
+            }
+        }
+        if page.contains("getstarted") || page.contains("welcometoclaude") ||
+            page.contains("welcomebacktoclaude") || page.contains("startusingclaude") {
+            return "welcome-content"
+        }
+        if !seen.isEmpty || heading ||
+            page.contains("signintoclaude") || page.contains("logintoclaude") {
+            return "sign-in-heading"
+        }
+        return "other-content"
+    }
+
+    @MainActor private static func inspect(_ window: SCWindow) async throws -> String {
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let config = SCStreamConfiguration()
+        let scale: CGFloat = min(2.0, 2048.0 / max(window.frame.width, window.frame.height))
+        config.width = max(1, Int(window.frame.width * scale))
+        config.height = max(1, Int(window.frame.height * scale))
+        config.showsCursor = false
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLanguages = ["en-US"]
+        request.recognitionLevel = .accurate
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        return classify((request.results ?? []).compactMap { $0.topCandidates(1).first?.string })
+    }
+
     static func main() async {
         let env = ProcessInfo.processInfo.environment
         guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-hosted" else {return}
@@ -74,33 +148,29 @@ import Vision
                 print("state started=\(app.isFinishedLaunching) active=\(app.isActive) hidden=\(app.isHidden) all=\(mine.count) shown=\(mine.filter{$0.isOnScreen}.count) authorization=\(auth) services=\(services) notification=\(notice)")
                 return
             }
-            let eligible = mine.filter { $0.isOnScreen &&
-                $0.windowLayer == 0 && $0.frame.width >= 240 && $0.frame.height >= 160 }
-            guard let window = eligible.max(by: { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height }),
-                  !app.isTerminated else { print("no-window"); return }
-            let filter = SCContentFilter(desktopIndependentWindow: window)
-            let config = SCStreamConfiguration()
-            config.width = Int(window.frame.width * 1.5)
-            config.height = Int(window.frame.height * 1.5)
-            config.showsCursor = false
-            let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-            let request = VNRecognizeTextRequest()
-            request.recognitionLanguages = ["en-US"]
-            request.recognitionLevel = .accurate
-            try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-            let text = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string.lowercased() }.joined(separator: " ")
-            if ["unable to connect", "failed to", "network error", "something went wrong", "access denied"].contains(where: {text.contains($0)}) {
-                print("error-content")
-            } else if text.contains("continue with google") && (text.contains("email") || text.contains("sign in")) ||
-                      text.contains("continue with email") && text.contains("sign in") {
-                print("login-controls")
-            } else if text.contains("get started") || text.contains("welcome to claude") {
-                print("welcome-content")
-            } else if text.contains("sign in") || text.contains("log in") {
-                print("sign-in-heading")
-            } else {
-                print("other-content")
+            let eligible = mine.filter {
+                $0.owningApplication?.bundleIdentifier == "com.anthropic.claudefordesktop" &&
+                $0.isOnScreen && $0.windowLayer == 0 && !$0.frame.isEmpty &&
+                $0.frame.width.isFinite && $0.frame.height.isFinite
+            }.sorted { $0.frame.width * $0.frame.height > $1.frame.width * $1.frame.height }
+            guard !eligible.isEmpty, !app.isTerminated else { print("no-window"); return }
+            // Inspect one client window at a time within the runner's
+            // timeout. A disappearing secondary window is not a page.
+            var results = Set<String>()
+            for window in eligible.prefix(6) {
+                guard !app.isTerminated else { print("no-window"); return }
+                do {
+                    let category = try await inspect(window)
+                    results.insert(category)
+                } catch {
+                    results.insert("unavailable")
+                }
             }
+            guard !app.isTerminated else { print("no-window"); return }
+            // A visible error takes precedence over controls behind it.
+            let order = ["error-content", "login-controls", "welcome-content",
+                         "sign-in-heading", "other-content", "unavailable"]
+            print(order.first(where: { results.contains($0) }) ?? "unavailable")
         } catch { print("unavailable") }
     }
 }

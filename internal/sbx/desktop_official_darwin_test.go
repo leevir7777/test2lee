@@ -320,7 +320,14 @@ func TestMacDesktopOfficial(t *testing.T) {
 	defer cancel()
 	p := macTestDesktopPaths(t)
 	if limaARMGuest && os.Getenv("LEE_ARM_SHORT_ROOT") == "1" {
-		short, err := os.MkdirTemp("/private/tmp", "ld")
+		base := "/private/tmp"
+		if os.Getenv("GITHUB_REF_NAME") == "arm-desktop-store" && os.Getenv("RUNNER_ENVIRONMENT") == "github-hosted" {
+			// Keep both the app and profile owned by this one disposable job.
+			// Avoid a move-to-Applications prompt in the install-location control.
+			base = "/Applications"
+			t.Log("Testing the workbench with a temporary installation under Applications")
+		}
+		short, err := os.MkdirTemp(base, "ld")
 		r34must(t, err)
 		t.Cleanup(func() { os.RemoveAll(short) })
 		p = Paths{Local: filepath.Join(short, "a"), Roaming: filepath.Join(short, "b")}
@@ -450,7 +457,10 @@ func runMacDesktopWorkbench(t *testing.T, ctx context.Context, p Paths) {
 			_ = service.closeMacDesktop(context.Background(), box.ID, nil, workbenchExitProgress{})
 		})
 		t.Logf("Sandbox %d: verified assigned sing-box, opening through the workbench", index+1)
-		if _, err := service.openClaudeDesktop(ctx, box.ID, nil, nil); err != nil {
+		endObservation := observeWorkbenchStartup(t, service, box.ID, index+1)
+		_, err := service.openClaudeDesktop(ctx, box.ID, nil, nil)
+		endObservation()
+		if err != nil {
 			t.Fatalf("Sandbox %d: workbench launch: %v", index+1, err)
 		}
 		sess := service.activeDesktop(box.ID)
@@ -488,6 +498,9 @@ func runMacDesktopWorkbench(t *testing.T, ctx context.Context, p Paths) {
 	r34must(t, service.closeMacDesktop(ctx, a.box.ID, nil, workbenchExitProgress{}))
 	if a.owner.owns() || a.session.relay.ctx.Err() == nil || !b.owner.owns() || b.session.relay.ctx.Err() != nil {
 		t.Fatal("Wrong process or tunnel affected when closing one desktop")
+	}
+	if _, err := service.openClaudeDesktop(ctx, b.box.ID, nil, nil); err != nil || service.activeDesktop(b.box.ID) != b.session || !b.owner.owns() || macDesktopWindow(b.owner.pid, 4)&3 != 1 {
+		t.Fatal("Remaining client did not return to the foreground on its original session")
 	}
 	r34must(t, service.closeMacDesktop(ctx, b.box.ID, nil, workbenchExitProgress{}))
 	if b.owner.owns() || b.session.relay.ctx.Err() == nil {
@@ -670,22 +683,80 @@ func runMacDesktopProbe(t *testing.T, ctx context.Context, p Paths, st DesktopSt
 	}
 }
 
+// Observe the same signed instance while the real startup check is waiting.
+// This classifier supplies diagnostics only. A transient or blank window
+// can never satisfy the separate post-start sign-in assertion.
+func observeWorkbenchStartup(t *testing.T, s *Service, id string, number int) func() {
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(2 * time.Second)
+		defer tick.Stop()
+		last := ""
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+			}
+			s.desktopMu.Lock()
+			session := s.desktops[id]
+			if session == nil || session.relay == nil || session.cmd == nil || session.PID < 2 {
+				s.desktopMu.Unlock()
+				continue
+			}
+			relay, cmd := session.relay, session.cmd
+			owner := macDesktopIdentity{pid: session.PID, started: session.StartedMS, profile: session.Profile, image: session.image, endpoint: relay.endpoint()}
+			s.desktopMu.Unlock()
+			if !owner.owns() || !owner.acceptsPeer(owner.pid, macStart(owner.pid)) {
+				continue
+			}
+			phase := macUITestClassification(ctx, owner)
+			if ctx.Err() != nil {
+				return
+			}
+			if phase != last {
+				last = phase
+				t.Logf("Sandbox %d starting: UI=%s, relay accepted=%d, owner rejected=%d, upstream errors=%d, application bytes=%d", number, phase, relay.accepted.Load(), relay.rejectedPeer.Load(), relay.failedUpstream.Load(), relay.observedBytes())
+				nativeAppState(t, owner, cmd)
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
+}
+
+func macUITestClassification(parent context.Context, owner macDesktopIdentity) string {
+	if os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" || !owner.owns() {
+		return "unavailable"
+	}
+	ctx, stop := context.WithTimeout(parent, 12*time.Second)
+	defer stop()
+	out, err := exec.CommandContext(ctx, filepath.Join(os.Getenv("RUNNER_TEMP"), "lee-login-evidence"), strconv.Itoa(owner.pid)).Output()
+	if err != nil || !owner.owns() {
+		return "unavailable"
+	}
+	switch v := strings.TrimSpace(string(out)); v {
+	case "login-controls", "no-window", "other-content", "error-content", "welcome-content", "sign-in-heading":
+		return v
+	}
+	return "unavailable"
+}
+
 func verifyNativeLogin(t *testing.T, owner macDesktopIdentity) {
 	t.Helper()
 	for j := 0; j < 4 && owner.owns(); j++ {
-		ctx, stop := context.WithTimeout(t.Context(), 12*time.Second)
-		out, err := exec.CommandContext(ctx, filepath.Join(os.Getenv("RUNNER_TEMP"), "lee-login-evidence"), strconv.Itoa(owner.pid)).Output()
-		stop()
-		switch strings.TrimSpace(string(out)) {
+		phase := macUITestClassification(t.Context(), owner)
+		switch phase {
 		case "login-controls":
-			if err == nil && owner.owns() {
+			if owner.owns() {
 				t.Log("Sign-in controls verified in the native client window")
 				return
 			}
 		case "unavailable":
 			t.Fatal("Window content is not accessible in the runner")
 		case "no-window", "other-content", "error-content", "welcome-content", "sign-in-heading":
-			t.Log("Client window classification:", strings.TrimSpace(string(out)))
+			t.Log("Client window classification:", phase)
 		default:
 			t.Fatal("Window inspection unavailable")
 		}

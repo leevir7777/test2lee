@@ -5,6 +5,7 @@ import platform
 import secrets
 import subprocess
 import tempfile
+import time
 
 
 def main():
@@ -32,9 +33,39 @@ def main():
         if starting != "absent":
             print("An independent UI baseline could not be established. No client launched.", flush=True)
             return 1
+        # Workbench is the only launch in this fixture. A pending macOS
+        # authorization dialog must never become another test's baseline.
+        begin = time.monotonic()
         status = subprocess.call([str(binary), "-test.timeout=12m", "-test.count=1", "-test.v",
-                                  "-test.run", "^TestMacDesktopOfficial$/^(Workbench|NativeProxy)$"])
-        print("System authorization after exit:", auth(), flush=True)
+                                  "-test.run", "^TestMacDesktopOfficial$/^Workbench$"])
+        final = auth()
+        print("System authorization after exit:", final, flush=True)
+        if status and final == "present":
+            # Only count predefined operating-system event classes in the
+            # test interval. No dialog, client, or keychain contents.
+            seconds = min(100, max(1, int(time.monotonic() - begin)))
+            for label, terms in [
+                ("store interaction", ["keychain", "SecItem", "SecKey", "KeychainAuth"]),
+                ("administrative authorization", ["system.privilege.admin", "authenticate-admin",
+                                                  "install-helper", "install-software"]),
+                ("code approval", ["developer tools", "DeveloperTool", "system.run"]),
+                ("privacy authorization", ["kTCCService", "accessibility"]),
+            ]:
+                event = " OR ".join(f'eventMessage CONTAINS[c] "{s}"' for s in terms)
+                query = ('process IN {"SecurityAgent", "authd", "SecurityAgentHelper"} AND (' + event + ')')
+                try:
+                    with subprocess.Popen(["/usr/bin/log", "show", "--last", f"{seconds}s",
+                                           "--style", "ndjson", "--info", "--predicate", query],
+                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as logs:
+                        try:
+                            count = subprocess.check_output(["/usr/bin/wc", "-l"], stdin=logs.stdout,
+                                                            timeout=6).strip()
+                            print(label, int(count) if logs.wait(timeout=2) == 0 else "unknown", flush=True)
+                        finally:
+                            if logs.poll() is None:
+                                logs.kill()
+                except (ValueError, OSError, subprocess.SubprocessError):
+                    print(label, "unknown", flush=True)
         return status
 
     def state():

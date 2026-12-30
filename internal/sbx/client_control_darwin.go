@@ -29,6 +29,13 @@ func (s *Service) restoreDesktopWindow(sb *Sandbox, ev desktopRouteEvidence) boo
 	if !ev.Running || ev.MainPID <= 0 || ev.MainStarted <= 0 || desktopLaunchCheck(ev, sb) != nil {
 		return false
 	}
+	if limaARMGuest {
+		return s.restoreArmSession(sb.ID, ev, func(sess *DesktopSession) bool {
+			return s.macSessionOwnerLocked(sb.ID, sess)
+		}, func(pid int) bool {
+			return processCreationMS(pid) == ev.MainStarted && macDesktopWindow(pid, 1) == 1
+		})
+	}
 	s.desktopMu.Lock()
 	defer s.desktopMu.Unlock()
 	sess := s.desktops[sb.ID]
@@ -37,6 +44,17 @@ func (s *Service) restoreDesktopWindow(sb *Sandbox, ev desktopRouteEvidence) boo
 		return false
 	}
 	return macDesktopWindow(sess.PID, 1) == 1
+}
+
+// A cancelled relay still belongs to its original session until exit.
+// Require the precise endpoint on ARM even while closing a disconnected app.
+func (s *Service) macSessionOwnerLocked(id string, sess *DesktopSession) bool {
+	if !limaARMGuest {
+		return s.desktopProcessOwnsLocked(sess)
+	}
+	return sess != nil && sess.SandboxID == id && sess.cmd != nil && sess.cmd.Process != nil &&
+		sess.cmd.Process.Pid == sess.PID && processAlive(sess.PID) && sess.relay != nil && sess.relay.listener != nil &&
+		ownsMacDesktopRelay(sess.PID, sess.StartedMS, sess.Profile, sess.image, sess.relay.endpoint())
 }
 
 func (s *Service) collectWindows(ctx context.Context, sb *Sandbox) ([]clientWindow, error) {
@@ -111,7 +129,7 @@ func (s *Service) desktopForExit(ctx context.Context, sb *Sandbox) (*workbenchDe
 	sess := s.desktops[sb.ID]
 	if sess != nil && desktopStateActive(sess.State) {
 		defer s.desktopMu.Unlock()
-		if sess.relay == nil || !s.desktopProcessOwnsLocked(sess) {
+		if sess.relay == nil || !s.macSessionOwnerLocked(sb.ID, sess) {
 			return nil, ErrWorkbenchDesktopUnverified
 		}
 		r := desktopStartRecord{Sandbox: sb.ID, PID: sess.PID, CreatedMS: sess.StartedMS}
@@ -160,7 +178,7 @@ func (s *Service) stopDesktopForExit(ctx context.Context, sb *Sandbox, target *w
 	return s.closeMacDesktop(ctx, sb.ID, target, p)
 }
 
-func (s *Service) closeMacDesktop(ctx context.Context, id string, target *workbenchDesktop, p workbenchExitProgress) error {
+func (s *Service) closeMacDesktop(ctx context.Context, id string, target *workbenchDesktop, p workbenchExitProgress) (result error) {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -170,17 +188,29 @@ func (s *Service) closeMacDesktop(ctx context.Context, id string, target *workbe
 		s.desktopMu.Unlock()
 		return nil
 	}
-	if !s.desktopProcessOwnsLocked(sess) || sess.relay == nil || target != nil &&
+	if !s.macSessionOwnerLocked(id, sess) || sess.relay == nil || target != nil &&
 		(target.rec.Sandbox != id || target.rec.PID != sess.PID || target.rec.CreatedMS != sess.StartedMS || target.exe != sess.image) {
 		s.desktopMu.Unlock()
 		return ErrWorkbenchDesktopUnverified
 	}
+	var operation *armDesktopClose
+	if limaARMGuest {
+		var first bool
+		operation, first = beginArmDesktopClose(sess)
+		if !first {
+			s.desktopMu.Unlock()
+			return operation.wait(ctx)
+		}
+	}
+	previous := sess.State
 	sess.State = DesktopStateStopping
 	proc, done, pid := sess.cmd.Process, sess.done, sess.PID
 	s.desktopMu.Unlock()
 	defer func() {
 		s.desktopMu.Lock()
-		if s.desktops[id] == sess && sess.State == DesktopStateStopping {
+		if operation != nil {
+			operation.finish(sess, previous, result)
+		} else if s.desktops[id] == sess && sess.State == DesktopStateStopping {
 			sess.State = DesktopStateRunning
 		}
 		s.desktopMu.Unlock()
@@ -207,7 +237,7 @@ func (s *Service) closeMacDesktop(ctx context.Context, id string, target *workbe
 		return ctx.Err()
 	}
 	s.desktopMu.Lock()
-	own := s.desktops[id] == sess && sess.State == DesktopStateStopping && s.desktopProcessOwnsLocked(sess)
+	own := s.desktops[id] == sess && sess.State == DesktopStateStopping && s.macSessionOwnerLocked(id, sess)
 	s.desktopMu.Unlock()
 	if !own {
 		select {
