@@ -187,6 +187,17 @@ import Vision
         } catch { return }
     }
 
+    // NSWorkspace.frontmostApplication can keep a stale value when no AppKit
+    // run loop is pumping, so the Go harness already reads the front process
+    // directly. Mirror that query so the welcome button gate sees the real
+    // foreground PID on a headless runner.
+    private static func frontmostPID() -> pid_t {
+        var front = ProcessSerialNumber(highLongOfPSN: 0, lowLongOfPSN: 0)
+        var pid: pid_t = 0
+        guard GetFrontProcess(&front) == noErr, GetProcessPID(&front, &pid) == noErr else { return 0 }
+        return pid
+    }
+
     // Only the public, English "Get started" welcome screen of a fresh app.
     // No actions on sign-in controls, web pages or sheets. Require the
     // exact verified window to be topmost at the button immediately before use.
@@ -229,14 +240,23 @@ import Vision
         tool.waitUntilExit()
         guard tool.terminationStatus == 0, let word=String(data:data,encoding:.utf8),
               normalized(word)=="getstarted" else {return "welcome-unreadable"}
-        guard CGPreflightPostEventAccess(), !app.isTerminated, app.isActive,
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier,
-              let list=CGWindowListCopyWindowInfo(.optionIncludingWindow,window.windowID) as? [[String:Any]],
-              let row=list.first, (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier,
-              let bounds=row[kCGWindowBounds as String] as? NSDictionary,
-              let rect=CGRect(dictionaryRepresentation:bounds as CFDictionary), rect == window.frame
-              else {return "welcome-not-active"}
-        let point=CGPoint(x:rect.midX,y:rect.minY+532)
+        // The signed client can briefly yield foreground to its own helper
+        // processes on a headless runner. Retry the verified topmost gate
+        // without ever relaxing the exact-window requirement.
+        var gate: CGRect? = nil
+        for _ in 0..<12 {
+            guard CGPreflightPostEventAccess(), !app.isTerminated, app.isActive,
+                  frontmostPID() == app.processIdentifier,
+                  let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, window.windowID) as? [[String: Any]],
+                  let row = list.first, (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier,
+                  let bounds = row[kCGWindowBounds as String] as? NSDictionary,
+                  let candidate = CGRect(dictionaryRepresentation: bounds as CFDictionary), candidate == window.frame
+                  else { Thread.sleep(forTimeInterval: 0.4); continue }
+            gate = candidate
+            break
+        }
+        guard let gate = gate else { return "welcome-not-active" }
+        let point = CGPoint(x: gate.midX, y: gate.minY + 532)
         func unobstructed() -> Bool {
             guard !app.isTerminated, app.isActive, !app.isHidden,
                   let stack = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else {return false}
@@ -244,7 +264,7 @@ import Vision
                 guard let raw = item[kCGWindowBounds as String] as? NSDictionary,
                       let position = CGRect(dictionaryRepresentation:raw as CFDictionary),
                       position.contains(point) else {continue}
-                return position == rect &&
+                return position == gate &&
                        (item[kCGWindowNumber as String] as? NSNumber)?.uint32Value == window.windowID &&
                        (item[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier
             }
