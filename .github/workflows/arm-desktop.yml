@@ -1,7 +1,7 @@
 name: Apple Silicon native desktop
 on:
   push:
-    branches: [arm-desktop-qa, arm-desktop-compat]
+    branches: [arm-desktop-qa, arm-desktop-compat, arm-desktop-store, arm-compat-store]
 permissions:
   contents: read
 jobs:
@@ -44,7 +44,7 @@ jobs:
         run: |
           "$RUNNER_TEMP/DesktopTest/MacOS/check" -test.timeout=3m -test.count=1 -test.v -test.run '^Test(LimaArmDesktopMode.*|DesktopMode.*|DesktopTunnel.*|MacDesktopIdentityBoundaries|MacDesktopIsolationCache)$'
       - name: Prepare pinned historical client comparison in an isolated test build
-        if: github.ref_name == 'arm-desktop-compat' && !cancelled() && steps.checks.outcome != 'skipped'
+        if: contains(github.ref_name, 'compat') && !cancelled() && steps.checks.outcome != 'skipped'
         run: |
           set -euo pipefail
           # The original universal ZIP pin is also recorded in Homebrew/homebrew-cask
@@ -77,9 +77,13 @@ jobs:
           LEE_ARM_SHORT_ROOT: '1'
         run: |
           set -euo pipefail
-          binary="$RUNNER_TEMP/DesktopTest/MacOS/check"
-          if [[ "$GITHUB_REF_NAME" == arm-desktop-compat ]]; then binary="$binary-compat"; fi
-          "$binary" -test.timeout=14m -test.count=1 -test.v -test.run '^TestMacDesktopOfficial$/^(NativeProxy|Workbench|LaunchServices)$' | tee "$RUNNER_TEMP/arm-workbench.log"
+          if [[ "$GITHUB_REF_NAME" == *-store ]]; then
+            python3 -Bu packaging/lee-macos/arm-ci-store.py | tee "$RUNNER_TEMP/arm-workbench.log"
+          else
+            binary="$RUNNER_TEMP/DesktopTest/MacOS/check"
+            if [[ "$GITHUB_REF_NAME" == arm-desktop-compat ]]; then binary="$binary-compat"; fi
+            "$binary" -test.timeout=14m -test.count=1 -test.v -test.run '^TestMacDesktopOfficial$/^(NativeProxy|Workbench|LaunchServices)$' | tee "$RUNNER_TEMP/arm-workbench.log"
+          fi
           for name in SignIn1 SignIn2; do
             grep -Eq "^[[:space:]]*--- PASS: TestMacDesktopOfficial/Workbench/$name " "$RUNNER_TEMP/arm-workbench.log"
           done
