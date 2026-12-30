@@ -6,8 +6,9 @@ permissions:
   contents: read
 jobs:
   compare:
-    # Compare historical releases on both supported ARM runner images.
-    runs-on: ${{ (github.ref_name == 'arm-compat-store' || github.run_attempt > 1) && 'macos-26' || 'macos-15' }}
+    # macOS 15 arm64 no longer schedules for this repository; pin the
+    # available macOS 26 image so the home-store check is not lost in queue.
+    runs-on: macos-26
     timeout-minutes: 32
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
