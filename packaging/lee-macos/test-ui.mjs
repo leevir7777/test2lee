@@ -259,18 +259,19 @@ test('Apple Silicon starts only the chosen sandbox, rechecks Desktop, then opens
 test('A macOS permission wait is visible without diagnostics and cannot rewrite a later dialog',async()=>{
   const {context:ctx,sb,nodes}=stoppedDesktop('official_proxy');
   const updates=[];
+  nodes['progress-title']={textContent:''};
   ctx.progressLog=()=>{};
   ctx.postStream=async (_url,_body,onLog)=>{
     for(const line of ['Waiting for the Claude Desktop window. Check for pending macOS permission prompts.',
       'macOS 有待处理的授权窗口，请核对请求来源。']) {
-      nodes['progress-sub'].textContent='';
+      nodes['progress-title'].textContent='';
       onLog(line);
-      updates.push(nodes['progress-sub'].textContent);
+      updates.push(nodes['progress-title'].textContent);
     }
     nodes['progress-dialog'].close();
-    nodes['progress-sub'].textContent='other';
+    nodes['progress-title'].textContent='other';
     onLog('A macOS authorization dialog is open. Check which app requested it.');
-    updates.push(nodes['progress-sub'].textContent);
+    updates.push(nodes['progress-title'].textContent);
     return {};
   };
   await ctx.readDesktopStatus(sb);

@@ -677,7 +677,9 @@ async function runDetailAction(id, action, cwd, desktopChoice, fromCard = false)
       const send = body => postStream(base + '/claude-desktop', body, line => {
         if (!desktopProgress()) return;
         if (globalThis.leeOnAppleSilicon && /^(等待 Claude Desktop 显示窗口|Waiting for the Claude Desktop window|macOS 有待处理的授权窗口|A macOS authorization dialog is open)/.test(line)) {
-          $('progress-sub').textContent = '正在等待 Claude Desktop 窗口。如果 macOS 请求授权，请先核对来源。';
+          // Compact mode hides the progress log and subtitle. Use the visible
+          // title, which openProgress and finishProgress both reset.
+          $('progress-title').textContent = desktopTitle + ' · ' + '如 macOS 请求授权，请核对来源';
         }
         progressLog(line);
       });
