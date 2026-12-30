@@ -188,7 +188,8 @@ import Vision
     }
 
     // Only the public, English "Get started" welcome screen of a fresh app.
-    // No global events or actions on sign-in controls, web pages or sheets.
+    // No actions on sign-in controls, web pages or sheets. Require the
+    // exact verified window to be topmost at the button immediately before use.
     @MainActor private static func welcome(_ window: SCWindow, _ app: NSRunningApplication,
                                          _ text: String, _ file: URL) -> String {
         guard ["arm-home-store","arm-compat-store"].contains(ProcessInfo.processInfo.environment["GITHUB_REF_NAME"] ?? ""),
@@ -236,12 +237,33 @@ import Vision
               let rect=CGRect(dictionaryRepresentation:bounds as CFDictionary), rect == window.frame
               else {return "welcome-not-active"}
         let point=CGPoint(x:rect.midX,y:rect.minY+532)
-        for kind: CGEventType in [.leftMouseDown,.leftMouseUp] {
-            guard let event=CGEvent(mouseEventSource:nil,mouseType:kind,mouseCursorPosition:point,mouseButton:.left)
-            else {return "welcome-not-active"}
-            event.setIntegerValueField(.mouseEventClickState,value:1)
-            event.postToPid(app.processIdentifier)
+        func unobstructed() -> Bool {
+            guard !app.isTerminated, app.isActive, !app.isHidden,
+                  let stack = CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else {return false}
+            for item in stack {
+                guard let raw = item[kCGWindowBounds as String] as? NSDictionary,
+                      let position = CGRect(dictionaryRepresentation:raw as CFDictionary),
+                      position.contains(point) else {continue}
+                return position == rect &&
+                       (item[kCGWindowNumber as String] as? NSNumber)?.uint32Value == window.windowID &&
+                       (item[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == app.processIdentifier
+            }
+            return false
         }
+        guard unobstructed(),
+              let source=CGEventSource(stateID:.combinedSessionState),
+              let move=CGEvent(mouseEventSource:source,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left),
+              let down=CGEvent(mouseEventSource:source,mouseType:.leftMouseDown,mouseCursorPosition:point,mouseButton:.left),
+              let up=CGEvent(mouseEventSource:source,mouseType:.leftMouseUp,mouseCursorPosition:point,mouseButton:.left)
+              else {return "welcome-not-active"}
+        move.post(tap:.cgSessionEventTap)
+        Thread.sleep(forTimeInterval:0.15)
+        guard unobstructed() else {return "welcome-not-active"}
+        down.setIntegerValueField(.mouseEventClickState,value:1)
+        up.setIntegerValueField(.mouseEventClickState,value:1)
+        down.post(tap:.cgSessionEventTap)
+        Thread.sleep(forTimeInterval:0.08)
+        up.post(tap:.cgSessionEventTap)
         return "welcome-requested"
     }
 
