@@ -131,9 +131,9 @@ func (s *Server) desktopModeAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	if mode == desktopModeOfficialProxy {
 		en := s.dialogEnglish()
-		d := Dialog{Kind: "confirm", Title: "启用官方客户端代理？", Action: "确认启用", Text: "「" + dialogLabel(sb.Name) + "」的 Claude Desktop 将使用此沙箱的代理设置。此模式没有系统级网络隔离，辅助进程可能直连。"}
+		d := Dialog{Kind: "confirm", Title: "启用官方客户端代理？", Action: "确认启用", Text: "「" + dialogLabel(sb.Name) + "」的 Claude Desktop 将使用此沙箱的代理设置。没有系统级限网，辅助进程可能直连。客户端仍可访问本机应用目录和钥匙串。"}
 		if en {
-			d = Dialog{Kind: "confirm", English: true, Title: "Enable the official client proxy?", Action: "Enable", Text: "Claude Desktop in " + dialogLabel(sb.Name) + " will use this sandbox’s proxy settings. This mode has no system-level network isolation. Helper processes may connect directly."}
+			d = Dialog{Kind: "confirm", English: true, Title: "Enable the official client proxy?", Action: "Enable", Text: "Claude Desktop in " + dialogLabel(sb.Name) + " will use this sandbox’s proxy settings. Without OS network restrictions, helpers may connect directly. The client may still use local app folders and the macOS keychain."}
 		}
 		answer, e := s.askDialog(r.Context(), d)
 		if e != nil || !answer.Accepted {

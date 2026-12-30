@@ -2522,7 +2522,7 @@ function renderMacVMResources(body) {
 }
 
 function desktopProxyWarning() {
-  return '启用官方客户端代理后，Claude Desktop 使用此沙箱的代理。没有系统层限网，辅助进程可能直连。';
+  return '官方客户端代理使用当前沙箱的线路。没有系统层限网，辅助进程可能直连。客户端仍可使用本机应用目录和钥匙串。';
 }
 
 function renderDesktopMode(body) {

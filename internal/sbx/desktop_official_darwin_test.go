@@ -24,6 +24,24 @@ import (
 )
 
 func TestMacDesktopIdentityBoundaries(t *testing.T) {
+	if limaARMGuest {
+		s := &Service{}
+		flow := new(desktopTunnel)
+		failure := func(w int) string { return s.macProxyStartupError(w, flow).Error() }
+		first, visible, dialog := failure(0), failure(1), failure(3)
+		flow.accepted.Store(1)
+		missingWindow := failure(0)
+		flow.failedUpstream.Store(1)
+		upstream := failure(0)
+		flow.rejectedPeer.Store(1)
+		seen := map[string]bool{}
+		for _, v := range []string{first, visible, dialog, missingWindow, upstream, failure(0)} {
+			if v == "" || seen[v] {
+				t.Fatal("Ambiguous native startup failure")
+			}
+			seen[v] = true
+		}
+	}
 	client, relay := "127.0.0.1:3456", "127.0.0.1:7834"
 	right := "n" + client + "->" + relay + "\n"
 	reverse := "n" + relay + "->" + client + "\n"

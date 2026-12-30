@@ -40,7 +40,7 @@ func macCheckIsolation(result macIsolationResult) string {
 	case macIsolationOK:
 		return "嵌套策略预检通过，仍需验证真实窗口和代理"
 	case macIsolationDenied:
-		return "系统拒绝叠加隔离策略，已阻止启动"
+		return "系统拒绝叠加隔离策略，严格模式已阻止启动"
 	case macIsolationTimeout:
 		return "检查超时，无法确认策略，请稍后重试"
 	case macIsolationTempDir:
@@ -206,6 +206,7 @@ func MacCheckReport() string {
 	}
 	fmt.Fprintln(&out, "系统应用目录的副本 ·", macCheckDesktop("/Applications/Claude.app"))
 	fmt.Fprintln(&out, "Desktop 隔离预检 ·", macCheckIsolation(probeMacDesktopIsolation()))
+	fmt.Fprintln(&out, "官方客户端代理 · 须按沙箱确认，此处不检测客户端窗口或真实代理流量")
 	out.WriteString("仅检查本机条件，未启动应用、访问账户或验证网络和登录。签名完整性不代表 Apple 公证。\n")
 	return out.String()
 }

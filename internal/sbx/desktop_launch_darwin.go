@@ -610,6 +610,8 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	defer ready.Stop()
 	timeout := time.NewTimer(45 * time.Second)
 	defer timeout.Stop()
+	noticeAt := time.Now().Add(6 * time.Second)
+	showNotice := officialProxy && log != nil
 waitReady:
 	for {
 		select {
@@ -619,7 +621,16 @@ waitReady:
 			if owner.owns() && macDesktopWindow(owner.pid, 3)&3 == 1 && tunnel.observedBytes() > 0 {
 				break waitReady
 			}
+			if showNotice && time.Now().After(noticeAt) {
+				showNotice = false
+				if owner.owns() && macDesktopWindow(owner.pid, 3)&1 == 0 {
+					log(s.restartMessage("等待 Claude Desktop 显示窗口，请查看 macOS 是否有待处理的授权提示。", "Waiting for the Claude Desktop window. Check for pending macOS permission prompts."))
+				}
+			}
 		case <-timeout.C:
+			if officialProxy && owner.owns() {
+				return startupError(s.macProxyStartupError(macDesktopWindow(owner.pid, 3), tunnel))
+			}
 			if owner.owns() && macDesktopWindow(owner.pid, 3)&3 == 1 {
 				return startupError(errors.New(s.restartMessage("未能确认 Claude Desktop 经沙箱代理收到响应，已停止连接。", "No application response verified through the sandbox proxy. Connection stopped.")))
 			}
@@ -657,4 +668,23 @@ waitReady:
 		}
 	}
 	return session.wait, nil
+}
+
+func (s *Service) macProxyStartupError(window int, t *desktopTunnel) error {
+	var zh, en string
+	switch {
+	case window&2 != 0:
+		zh, en = "Claude Desktop 显示错误窗口。", "Claude Desktop displayed an error window."
+	case t.rejectedPeer.Load() > 0 && t.observedBytes() == 0:
+		zh, en = "无法确认代理连接来自此沙箱的签名客户端。", "Could not verify that the signed client in this sandbox made the proxy connection."
+	case t.failedUpstream.Load() > 0 && t.observedBytes() == 0:
+		zh, en = "已收到客户端请求，但所选沙箱代理无法连接应用服务。", "The client reached the relay, but the sandbox proxy could not connect to the application service."
+	case window&1 == 0 && t.accepted.Load() == 0:
+		zh, en = "客户端未显示窗口，代理尚未接受连接。请检查 macOS 是否有待处理的授权提示。", "No client window or accepted proxy connection. Check for pending macOS permission prompts."
+	case window&1 == 0:
+		zh, en = "代理已接受连接，但未检测到可用的 Claude Desktop 窗口。", "The relay accepted a connection but no usable Claude Desktop window appeared."
+	default:
+		zh, en = "已显示窗口，但未确认应用服务通过所选沙箱代理返回数据。", "The client window appeared but no application response was verified through the selected proxy."
+	}
+	return errors.New(s.restartMessage(zh+"已停止本次连接。", en+" Connection stopped."))
 }
