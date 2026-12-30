@@ -194,7 +194,8 @@ import Vision
         guard ["arm-home-store","arm-compat-store"].contains(ProcessInfo.processInfo.environment["GITHUB_REF_NAME"] ?? ""),
               window.frame.width == 600, window.frame.height == 600,
               app.isActive, !app.isHidden, !app.isTerminated,
-              let bitmap = NSBitmapImageRep(contentsOf:file), let full = bitmap.cgImage,
+              let imageBytes = try? Data(contentsOf:file),
+              let bitmap = NSBitmapImageRep(data:imageBytes), let full = bitmap.cgImage,
               full.width == full.height, [600,1200].contains(full.width)
               else { return "welcome-not-target" }
         let page = normalized(text)
