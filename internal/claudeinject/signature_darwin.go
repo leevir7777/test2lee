@@ -75,3 +75,9 @@ func VerifyOriginal(install *DesktopInstall) error {
 func macBundleRoot(exe string) string {
 	return appBundleRoot(exe)
 }
+
+var errOriginalMissing = errorString("Claude Desktop installation is not located")
+
+type errorString string
+
+func (e errorString) Error() string { return string(e) }
