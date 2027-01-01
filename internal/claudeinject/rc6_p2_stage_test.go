@@ -89,7 +89,7 @@ func TestRC6CopyInstallTreeRejectsSymlink(t *testing.T) {
 			t.Skipf("neither symlink nor junction permitted: symlink=%v junction=%v", err, jErr)
 		}
 	}
-	if err := copyInstallTree(src, filepath.Join(root, "dst")); err == nil {
+	if err := copyInstallTree(src, filepath.Join(root, "dst"), hostDesktopLayout()); err == nil {
 		t.Fatal("copyInstallTree should reject a symlink/junction in the install tree")
 	}
 }

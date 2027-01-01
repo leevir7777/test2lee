@@ -186,15 +186,16 @@ func StageInstall(install *DesktopInstall, stageRoot string) (*StagedInstall, er
 		}
 	}()
 
-	srcRoot := filepath.Dir(install.Exe)
-	if err := copyInstallTree(srcRoot, tmpDir); err != nil {
+	layout := hostDesktopLayout()
+	srcRoot := layout.srcRootFor(install)
+	if err := copyInstallTree(srcRoot, tmpDir, layout); err != nil {
 		return nil, fmt.Errorf("copy Claude Desktop tree to stage: %w", err)
 	}
-	if err := copyFile(sourceASAR, filepath.Join(tmpDir, "resources", "app.asar"), 0o644); err != nil {
+	if err := copyFile(sourceASAR, filepath.Join(layout.resourcesPath(tmpDir), "app.asar"), 0o644); err != nil {
 		return nil, fmt.Errorf("copy clean app.asar: %w", err)
 	}
-	if err := copyFile(install.Exe, filepath.Join(tmpDir, "claude.exe"), 0o755); err != nil {
-		return nil, fmt.Errorf("copy claude.exe: %w", err)
+	if err := copyFile(install.Exe, layout.exePath(tmpDir), 0o755); err != nil {
+		return nil, fmt.Errorf("copy Claude Desktop executable: %w", err)
 	}
 
 	manifest := &StageManifest{
@@ -272,10 +273,10 @@ func PrepareStaged(stage *StagedInstall) error {
 	if stage.Install.StageRoot != "" && !samePath(realRoot, canonicalPathForBoundary(stage.Install.StageRoot)) {
 		return fmt.Errorf("staged directory does not belong to declared stage root: %s", stage.StageDir)
 	}
-	if !samePath(filepath.Dir(stage.Install.Exe), stage.StageDir) {
+	if !samePath(stageDirFor(stage.Install), stage.StageDir) {
 		return fmt.Errorf("staged executable is outside staged directory: %s", stage.Install.Exe)
 	}
-	if !samePath(filepath.Join(stage.StageDir, "resources", "app.asar"), stage.Install.Asar.Asar) {
+	if !samePath(filepath.Join(hostDesktopLayout().resourcesPath(stage.StageDir), "app.asar"), stage.Install.Asar.Asar) {
 		return fmt.Errorf("staged app.asar is outside staged directory: %s", stage.Install.Asar.Asar)
 	}
 	if _, err := os.Lstat(stage.StageDir); err != nil {
@@ -315,7 +316,7 @@ func stagePreparationReady(dir string) bool {
 	if !stageFilesReady(dir) {
 		return false
 	}
-	csPath := filepath.Join(dir, "resources", "cs.cjs")
+	csPath := filepath.Join(hostDesktopLayout().resourcesPath(dir), "cs.cjs")
 	hash, err := sha256File(csPath)
 	if err != nil {
 		return false
@@ -332,7 +333,7 @@ func prepareStaged(install *DesktopInstall, manifest *StageManifest) error {
 	}
 	if manifest != nil {
 		manifest.Prepared = true
-		if err := writeStageManifest(filepath.Dir(install.Exe), manifest); err != nil {
+		if err := writeStageManifest(stageDirFor(install), manifest); err != nil {
 			return err
 		}
 	}
@@ -462,8 +463,9 @@ func expectedSourceASAR(version string) string {
 }
 
 func stagedDesktopInstall(original *DesktopInstall, stageDir, version, stageRoot string) *DesktopInstall {
-	resources := filepath.Join(stageDir, "resources")
-	exe := filepath.Join(stageDir, "claude.exe")
+	layout := hostDesktopLayout()
+	resources := layout.resourcesPath(stageDir)
+	exe := layout.exePath(stageDir)
 	asar := DefaultASAR(resources)
 	asar.Exe = exe
 	return &DesktopInstall{
@@ -477,11 +479,12 @@ func stagedDesktopInstall(original *DesktopInstall, stageDir, version, stageRoot
 }
 
 func stageFilesReady(dir string) bool {
+	layout := hostDesktopLayout()
 	for _, p := range []string{
-		filepath.Join(dir, "claude.exe"),
-		filepath.Join(dir, "resources", "app.asar"),
-		filepath.Join(dir, "resources", "cs.cjs"),
-		filepath.Join(dir, "resources", "app.asar.upstream"),
+		layout.exePath(dir),
+		filepath.Join(layout.resourcesPath(dir), "app.asar"),
+		filepath.Join(layout.resourcesPath(dir), "cs.cjs"),
+		filepath.Join(layout.resourcesPath(dir), "app.asar.upstream"),
 	} {
 		if _, err := os.Stat(p); err != nil {
 			return false
@@ -607,14 +610,8 @@ func samePath(a, b string) bool {
 // installation. Legacy artifacts are excluded: cs.cjs is deployed fresh into
 // the stage and backups are not runtime files. app.asar and claude.exe are
 // copied separately from clean sources after this tree copy.
-func copyInstallTree(src, dst string) error {
-	exclude := map[string]bool{
-		"resources/app.asar":          true,
-		"resources/cs.cjs":            true,
-		"resources/app.asar.upstream": true,
-		"claude.exe":                  true,
-		"claude.exe.orig":             true,
-	}
+func copyInstallTree(src, dst string, layout desktopStageLayout) error {
+	exclude := layout.excludedRel()
 	return filepath.WalkDir(src, func(path string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr

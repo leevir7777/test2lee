@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -185,15 +186,44 @@ func locateWindowsIn(local string, packages []desktopPackage) (*DesktopInstall, 
 }
 
 // locateDarwin finds Claude Desktop at /Applications/Claude.app, resources at
-// Contents/Resources/app.asar.
+// Contents/Resources/app.asar. The bundle version is read from Info.plist
+// (macOS carries no app-<version> directory), and symlink components are
+// rejected so a look-alike bundle cannot redirect injection.
 func locateDarwin() (*DesktopInstall, error) {
 	app := "/Applications/Claude.app"
 	exe := filepath.Join(app, "Contents", "MacOS", "Claude")
-	if _, err := os.Stat(exe); err != nil {
+	resources := filepath.Join(app, "Contents", "Resources")
+
+	if ok, err := checkOriginalDirectory(app); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, ErrOfficialFiles
+	}
+	if !originalDirectory(resources) {
+		return nil, ErrOfficialFiles
+	}
+	exeInfo, err := os.Lstat(exe)
+	if err != nil || !exeInfo.Mode().IsRegular() || exeInfo.Mode()&0111 == 0 {
 		return nil, fmt.Errorf("Claude Desktop not found at %s", app)
 	}
-	resources := filepath.Join(app, "Contents", "Resources")
-	return newInstall(exe, resources)
+
+	inst, err := newInstall(exe, resources)
+	if err != nil {
+		return nil, err
+	}
+	inst.Version = readMacBundleVersion(app)
+	return inst, nil
+}
+
+// readMacBundleVersion returns CFBundleShortVersionString from the bundle's
+// Info.plist. It is only invoked on darwin, but lives here so the cross
+// platform Locate flow can call it without a build tag.
+func readMacBundleVersion(app string) string {
+	out, err := exec.Command("/usr/bin/plutil", "-extract", "CFBundleShortVersionString", "raw", "-o", "-", filepath.Join(app, "Contents", "Info.plist")).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func newInstall(exe, resources string) (*DesktopInstall, error) {
