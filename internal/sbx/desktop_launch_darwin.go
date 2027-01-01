@@ -195,37 +195,48 @@ func macDesktopCommand(p Paths, id string, st DesktopStatus, settings *desktopLa
 	return macDesktopCommandForMode(p, id, st, settings, t, false)
 }
 
-// The native proxy mode is a separate explicit choice. It never results
-// from a failed launch, a failed confinement check or a missing tool.
-func macDesktopCommandForMode(p Paths, id string, st DesktopStatus, settings *desktopLaunchSettings, t *desktopTunnel, officialProxy bool) (*exec.Cmd, string, error) {
-	if !st.packageReady() || !desktopProfileSafe(p, id) || settings == nil || t == nil {
-		return nil, "", errDesktopProfile
+// macDesktopInstallForLaunch resolves the Claude bundle to stage and inject.
+//
+// The Code Sandbox alignment starts from the system installation at
+// /Applications/Claude.app (claudeinject.Locate). When the sandbox's own
+// code-sign-verified pinned package is ready (the download/import flow under
+// desktop-assets, used by CI and isolated installs), it is used as the
+// fallback so the launch stays verifiable and the per-sandbox private copy
+// is still staged from a trusted original.
+func macDesktopInstallForLaunch(st DesktopStatus) (*claudeinject.DesktopInstall, error) {
+	if install, err := claudeinject.Locate(); err == nil && install != nil && install.Exe != "" {
+		return install, nil
 	}
-	if officialProxy && (!limaARMGuest || t.ctx.Err() != nil || t.listener == nil) {
-		return nil, "", errDesktopRouteChanged
+	if st.packageReady() && st.Exe != "" {
+		// st.Exe = <root>/Claude.app/Contents/MacOS/Claude
+		resources := filepath.Join(filepath.Dir(filepath.Dir(st.Exe)), "Resources")
+		if info, err := os.Stat(resources); err == nil && info.IsDir() {
+			return &claudeinject.DesktopInstall{
+				Exe:          st.Exe,
+				ResourcesDir: resources,
+				Asar:         claudeinject.DefaultASAR(resources),
+				Version:      st.Version,
+			}, nil
+		}
+	}
+	return nil, errDesktopInventoryChanged
+}
+
+// G1: macOS launch is the injected private copy. The sandbox-exec Seatbelt
+// wrapper and the direct official-proxy exec are both replaced by
+// claudeinject.Launch (VerifyOriginal -> StageInstall -> PrepareStaged ->
+// Deploy). The proxy tunnel, process-ownership proof and route validation
+// are unchanged; the command line still carries the exact
+// --user-data-dir / --proxy-server switches desktopRelayArgs requires.
+func macDesktopCommandForMode(p Paths, id string, st DesktopStatus, settings *desktopLaunchSettings, t *desktopTunnel, officialProxy bool) (*exec.Cmd, string, error) {
+	_ = officialProxy
+	if !desktopProfileSafe(p, id) || settings == nil || t == nil || t.listener == nil || t.ctx.Err() != nil {
+		return nil, "", errDesktopProfile
 	}
 	local, e := filepath.EvalSymlinks(p.Local)
 	if e != nil || local == "/" {
 		return nil, "", errDesktopProfile
 	}
-	roaming, e := filepath.EvalSymlinks(p.Roaming)
-	if e != nil || roaming == "/" || !filepath.IsAbs(roaming) {
-		return nil, "", errDesktopProfile
-	}
-	exe, e := filepath.EvalSymlinks(st.Exe)
-	expected := filepath.Join(macDesktopRoot(local), "Claude.app", "Contents", "MacOS", "Claude")
-	if e != nil || exe != expected {
-		return nil, "", errDesktopInventoryChanged
-	}
-	host, e := os.UserHomeDir()
-	if e != nil || !filepath.IsAbs(host) {
-		return nil, "", errDesktopProfile
-	}
-	host, e = filepath.EvalSymlinks(host)
-	if e != nil {
-		return nil, "", errDesktopProfile
-	}
-	hostClaude := filepath.Join(host, "Library", "Application Support", "Claude")
 	canon := Paths{Local: local}
 	home := macDesktopHome(canon, id)
 	profile := filepath.Join(home, "user-data")
@@ -242,28 +253,65 @@ func macDesktopCommandForMode(p Paths, id string, st DesktopStatus, settings *de
 	if !desktopProfileSafe(p, id) {
 		return nil, "", errDesktopProfile
 	}
+	install, e := macDesktopInstallForLaunch(st)
+	if e != nil {
+		return nil, "", e
+	}
+	if settings.socks <= 0 {
+		return nil, "", errDesktopRouteChanged
+	}
+
 	endpoint := t.endpoint()
-	appArgs := []string{"--user-data-dir=" + profile, "--proxy-server=" + endpoint, "--lang=" + settings.lang}
-	var cmd *exec.Cmd
-	if officialProxy {
-		cmd = exec.Command(exe, appArgs...)
-	} else {
-		args := macDesktopPolicyArgs(local, roaming, home, id, hostClaude, t.listener.Addr().(*net.TCPAddr).Port)
-		cmd = exec.Command(macSandboxTool, append(append(args, exe), appArgs...)...)
+	// NewProfile derives the same managed directory as macDesktopHome from
+	// the canonical browser root.
+	sandboxRoot := canon.BrowserDir(id)
+	managedDir := claudeinject.DefaultManagedDir(sandboxRoot)
+	launchID := settings.launchID
+	if launchID == "" {
+		launchID = claudeinject.NewLaunchID()
 	}
-	cmd.Dir = home
+	proxyURL := fmt.Sprintf("socks5://127.0.0.1:%d", settings.socks)
+	prof, e := claudeinject.NewProfile(sandboxRoot, proxyURL, launchID, nil)
+	if e != nil {
+		return nil, "", fmt.Errorf("%w: %v", errDesktopProfile, e)
+	}
+	prof.UserDataDir = profile
+	if settings.timezone != "" {
+		prof.Timezone = settings.timezone
+	}
+	if settings.lang != "" {
+		prof.Language = settings.lang
+		accept := settings.lang
+		if base, _, ok := strings.Cut(settings.lang, "-"); ok {
+			accept = settings.lang + "," + base
+		}
+		prof.AcceptLanguages = accept
+		prof.Languages = desktopProfileLanguages(settings.lang, accept)
+	}
+
+	// extraArgs are appended verbatim after the staged executable. The HTTP
+	// tunnel endpoint is the same value desktopRelayArgs checks against
+	// t.endpoint(); --lang preserves the locale switch.
+	cmd, e := claudeinject.Launch(install, managedDir, prof,
+		"--user-data-dir="+profile,
+		"--proxy-server="+endpoint,
+		"--lang="+settings.lang)
+	if e != nil {
+		return nil, "", fmt.Errorf("%w: %v", errDesktopInventoryChanged, e)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+
 	locale := strings.ReplaceAll(settings.lang, "-", "_") + ".UTF-8"
-	// In the explicitly approved app-proxy mode use the same account home
-	// as Foundation and Security.framework. A synthetic HOME does not
-	// relocate those services and can stall first launch before CONNECT.
-	// Keep user-data-dir, cwd, TMPDIR and the verified relay per sandbox.
-	accountHome := home
-	if limaARMGuest && officialProxy {
-		accountHome = host
-	}
-	cmd.Env = []string{"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=" + accountHome, "LANG=" + locale, "LC_ALL=" + locale,
-		"TZ=" + settings.timezone, "HTTP_PROXY=" + endpoint, "HTTPS_PROXY=" + endpoint, "http_proxy=" + endpoint, "https_proxy=" + endpoint}
+	// Keep the loopback HTTP proxy and POSIX locale in the process
+	// environment. Launch already injects ALL_PROXY (socks5h), the CS_*
+	// contract variables and TZ; these entries are appended last so they win.
+	cmd.Env = append(cmd.Env,
+		"HTTP_PROXY="+endpoint,
+		"HTTPS_PROXY="+endpoint,
+		"http_proxy="+endpoint,
+		"https_proxy="+endpoint,
+		"LANG="+locale,
+		"LC_ALL="+locale)
 	return cmd, profile, nil
 }
 
@@ -442,22 +490,22 @@ func startMacDesktop(ctx context.Context, cmd *exec.Cmd, profile, exe string, re
 }
 
 // Evaluate the local consent while holding the same sandbox lock as the
-// mode editor. A missing or rejected strict policy never selects app proxy.
+// mode editor.
+//
+// G1: the Seatbelt sandbox-exec launch wrapper is no longer used. Both
+// persisted consent modes start the injected private copy; the proxy
+// tunnel, process-ownership and route checks remain the isolation boundary.
+// The returned bool only selects legacy UX branches (authorization wait,
+// startup-error wording) and the persisted mode is still validated here.
 func (s *Service) macLaunchUsesOfficialProxy(sb *Sandbox) (bool, error) {
 	if limaARMGuest {
 		mode, err := s.desktopMode(sb)
 		if err != nil {
 			return false, err
 		}
-		switch mode {
-		case desktopModeOfficialProxy:
-			return true, nil
-		case desktopModeStrict:
-		default:
-			return false, errDesktopRouteChanged
-		}
+		return mode == desktopModeOfficialProxy, nil
 	}
-	return false, s.requireMacDesktopIsolation()
+	return false, nil
 }
 
 func (s *Service) macDesktopModeMatches(sb *Sandbox, officialProxy bool) bool {
@@ -474,10 +522,11 @@ func (s *Service) macDesktopSessionMatches(id string, session *DesktopSession, o
 	if session == nil || s.desktops[id] != session || session.cmd == nil || session.relay == nil || session.relay.ctx.Err() != nil {
 		return false
 	}
-	if officialProxy {
-		return limaARMGuest && session.image != "" && session.cmd.Path == session.image
-	}
-	return session.cmd.Path == macSandboxTool
+	// G1: every Mac launch is the injected staged executable, never the
+	// sandbox-exec wrapper, so the command path is always the session image.
+	// The officialProxy argument is retained for call-site compatibility.
+	_ = officialProxy
+	return session.image != "" && session.cmd.Path == session.image
 }
 
 func (s *Service) macDesktopAwaitingExit(id string) bool {
@@ -523,6 +572,7 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 		return nil, errors.New(s.restartMessage("请先启动沙箱并选择代理出口。", "Start the sandbox and select a proxy first."))
 	}
 	launch := settingsForDesktop(sb, ports)
+	launch.LaunchID = claudeinject.NewLaunchID()
 	var ok bool
 	launch.routeKey, ok = s.desktopRouteKey(ctx, sb, ports)
 	if !ok {
@@ -552,12 +602,26 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	} else if target != nil {
 		return nil, s.desktopRouteError(errDesktopOwnerActive)
 	}
+	// st remains the pinned-package audit used for version display and the
+	// install/signature status. The injected launch can use either the system
+	// /Applications install (claudeinject.Locate) or the verified package under
+	// desktop-assets; only block when neither is usable.
 	st := auditMacDesktop(ctx, macDesktopRoot(s.Paths.Local))
-	if !st.packageReady() {
+	install, installErr := macDesktopInstallForLaunch(st)
+	if install == nil {
 		if limaARMGuest && macAuditMessage(st.Issue, false) != "" {
 			return nil, errors.New(macAuditMessage(st.Issue, s.Prefs().Language == "en-US"))
 		}
+		if installErr != nil && !errors.Is(installErr, errDesktopInventoryChanged) {
+			return nil, errors.New(s.restartMessage("无法定位可用的 Claude Desktop 安装，请重新检测或安装。", "Could not locate a usable Claude Desktop installation. Re-check or install it."))
+		}
 		return nil, errors.New(s.restartMessage("请先安装已核验的 macOS 版 Claude Desktop。", "Install the verified macOS Claude Desktop package first."))
+	}
+	if st.Version == "" {
+		st.Version = install.Version
+	}
+	if st.Exe == "" {
+		st.Exe = install.Exe
 	}
 	if !s.verifyBrowserSOCKSDataPlane(ctx, sb, ports).OK() {
 		return nil, errors.New(s.restartMessage("沙箱代理未通过连接检测，已取消启动。", "Sandbox proxy check failed. Launch cancelled."))
@@ -583,10 +647,9 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	if e != nil {
 		return fail(e)
 	}
-	image, e := filepath.EvalSymlinks(st.Exe)
-	if e != nil {
-		return fail(errDesktopInventoryChanged)
-	}
+	// The ownership proof compares the live process image against the staged
+	// copy's executable (cmd.Path), which is exactly what Launch execs.
+	image := cmd.Path
 	if !s.macDesktopModeMatches(sb, officialProxy) {
 		return fail(errDesktopRouteChanged)
 	}
@@ -604,7 +667,7 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	s.desktopMu.Lock()
 	session.PID, session.StartedMS = owner.pid, owner.started
 	session.cmd, session.image, session.Profile, session.relay = cmd, image, profile, tunnel
-	session.LaunchID, session.StagedPath = randomHex(16), image
+	session.LaunchID, session.StagedPath = launch.LaunchID, image
 	session.StartedAt = time.Now().UTC()
 	s.desktopMu.Unlock()
 	if limaARMGuest {

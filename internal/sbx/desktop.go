@@ -837,6 +837,7 @@ type desktopLaunchSettings struct {
 	lang, timezone string
 	socks          int
 	routeKey       string
+	launchID       string
 }
 
 func settingsForDesktop(sb *Sandbox, ports Ports) *desktopLaunchSettings {
