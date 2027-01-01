@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -630,21 +631,55 @@ func copyInstallTree(src, dst string, layout desktopStageLayout) error {
 			}
 			return nil
 		}
-		target := filepath.Join(dst, filepath.FromSlash(rel))
+		dstPath := filepath.Join(dst, filepath.FromSlash(rel))
 		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
+			return os.MkdirAll(dstPath, 0o755)
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
-			// Never copy links into the stage: a link could later redirect a
-			// write outside the private stage. Official installs contain no
-			// links; refuse unknown trees rather than following them.
-			return fmt.Errorf("refusing symlink or junction in Claude Desktop install tree: %s", rel)
+			// macOS .framework bundles are built from relative symlinks, e.g.
+			// "Electron Framework.framework/Electron Framework" ->
+			// "Versions/A/Electron Framework", plus "Versions/Current".
+			// Preserve in-tree relative links so the staged copy keeps the
+			// framework layout and the code-signing bundle structure.
+			// Absolute or escaping links are still refused, as are Windows
+			// junctions (an official Windows install contains no links).
+			if runtime.GOOS != "darwin" {
+				return fmt.Errorf("refusing symlink or junction in Claude Desktop install tree: %s", rel)
+			}
+			linkTarget, err := os.Readlink(path)
+			if err != nil {
+				return fmt.Errorf("read symlink %s: %w", rel, err)
+			}
+			if filepath.IsAbs(linkTarget) || !relativeLinkStaysInside(src, path, linkTarget) {
+				return fmt.Errorf("refusing escaping symlink in Claude Desktop install tree: %s -> %s", rel, linkTarget)
+			}
+			if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
+				return err
+			}
+			if err := os.Symlink(linkTarget, dstPath); err != nil && !os.IsExist(err) {
+				return fmt.Errorf("create staged symlink %s: %w", rel, err)
+			}
+			return nil
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(dstPath), 0o755); err != nil {
 			return err
 		}
-		return copyFile(path, target, 0o644)
+		return copyFile(path, dstPath, 0o644)
 	})
+}
+
+// relativeLinkStaysInside reports whether a relative symlink target resolves
+// to a path still within the source tree. Lexical resolution is sufficient:
+// the verified official bundle only uses intra-bundle links, and an absolute
+// target is rejected separately.
+func relativeLinkStaysInside(root, linkPath, target string) bool {
+	resolved := filepath.Clean(filepath.Join(filepath.Dir(linkPath), target))
+	rel, err := filepath.Rel(root, resolved)
+	if err != nil {
+		return false
+	}
+	rel = filepath.ToSlash(rel)
+	return rel != ".." && !strings.HasPrefix(rel, "../")
 }
 
 func copyFile(src, dst string, perm os.FileMode) error {
