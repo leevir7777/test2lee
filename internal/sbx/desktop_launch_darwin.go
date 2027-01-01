@@ -572,7 +572,7 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 		return nil, errors.New(s.restartMessage("请先启动沙箱并选择代理出口。", "Start the sandbox and select a proxy first."))
 	}
 	launch := settingsForDesktop(sb, ports)
-	launch.LaunchID = claudeinject.NewLaunchID()
+	launch.launchID = claudeinject.NewLaunchID()
 	var ok bool
 	launch.routeKey, ok = s.desktopRouteKey(ctx, sb, ports)
 	if !ok {
@@ -667,7 +667,7 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	s.desktopMu.Lock()
 	session.PID, session.StartedMS = owner.pid, owner.started
 	session.cmd, session.image, session.Profile, session.relay = cmd, image, profile, tunnel
-	session.LaunchID, session.StagedPath = launch.LaunchID, image
+	session.LaunchID, session.StagedPath = launch.launchID, image
 	session.StartedAt = time.Now().UTC()
 	s.desktopMu.Unlock()
 	if limaARMGuest {
