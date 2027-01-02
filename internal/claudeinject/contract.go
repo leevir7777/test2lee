@@ -85,6 +85,10 @@ type AccountAPIContract struct {
 	FetchExport           string `json:"fetch_export"`
 	ModeExport            string `json:"mode_export"`
 	ExpectedAccountExport string `json:"expected_account_export"`
+	// DetailsExport/SubscribeExport feed desktopPrompts.observeAccount
+	// (desktop-account.json) on 19.39161.7+ contracts.
+	DetailsExport   string `json:"details_export,omitempty"`
+	SubscribeExport string `json:"subscribe_export,omitempty"`
 }
 
 // RemoteControllerContract pins the remote-controller module and its factory
@@ -102,6 +106,11 @@ type HostComputerContract struct {
 	Chunk string `json:"chunk"`
 	// SHA256 is the hex digest of the expected source; a mismatch aborts.
 	SHA256 string `json:"sha256"`
+	// BrowserGateChunk/BrowserGateSHA256 pin the separate browser-embedded
+	// computer-use gate module (19.39161.7+ splits it out of Chunk). When absent,
+	// bootstrap rewrites the browser gate inside Chunk (legacy contract).
+	BrowserGateChunk  string `json:"browser_gate_chunk,omitempty"`
+	BrowserGateSHA256 string `json:"browser_gate_sha256,omitempty"`
 	// PreserveNativeGates, when true, keeps Anthropic's native trust gates
 	// instead of replacing them with the sandbox's allowlist.
 	PreserveNativeGates bool `json:"preserve_native_gates,omitempty"`

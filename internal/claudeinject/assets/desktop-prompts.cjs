@@ -68,3 +68,21 @@ async function accountOptions(manager, options, api, audit = () => {}) {
 }
 
 module.exports = {accountIdentity, accountOptions, assertAccountIdentity, withoutAccountInstructions};
+// A cold provider has no answer yet. An explicit logout must replace the
+// last identity even when Code keeps its own OAuth configuration.
+module.exports.observeAccount = function observeAccount(file, details, subscribe) {
+  const fs = require('node:fs');
+  const publish = () => {
+    try {
+      const account = details();
+      if (!account) return;
+      const {accountUuid, emailAddress, isLoggedOut} = account;
+      const value = !isLoggedOut && typeof accountUuid === 'string' && accountUuid && typeof emailAddress === 'string'
+        ? {accountUuid, emailAddress} : {};
+      const tmp = file + '.' + process.pid + '.tmp';
+      fs.writeFileSync(tmp, JSON.stringify(value), {mode: 0o600});
+      fs.renameSync(tmp, file);
+    } catch { /* An overview read must never interrupt native login. */ }
+  };
+  try { subscribe(publish); publish(); } catch { /* No provider on older builds. */ }
+};

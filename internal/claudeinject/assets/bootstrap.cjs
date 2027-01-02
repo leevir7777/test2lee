@@ -103,15 +103,25 @@ function transformManagedHostComputerSource(source, contract) {
   const gates = contract.preserve_native_gates === true ? [] : [[contract.allowlist_before, contract.allowlist_after], [contract.gate_before, contract.gate_after]];
   if (contract.preserve_native_gates === true &&
       (contract.allowlist_before || contract.allowlist_after || contract.gate_before || contract.gate_after ||
-       !source.includes('cliUntrusted(e){') || !source.includes('&&!e.cliUntrusted'))) {
+       !source.includes('cliUntrusted(e){') || !/&&![\w$]+\.cliUntrusted\b/.test(source))) {
     throw new Error('Native host trust gate contract changed');
   }
-  if (contract.browser_gate_before || contract.browser_gate_after) gates.push([contract.browser_gate_before, contract.browser_gate_after]);
+  if (!contract.browser_gate_chunk && (contract.browser_gate_before || contract.browser_gate_after)) gates.push([contract.browser_gate_before, contract.browser_gate_after]);
   for (const [before, after] of gates) {
     if (!before || !after || source.split(before).length !== 2) throw new Error('Native host computer gate contract changed');
     source = source.replace(before, after);
   }
   return source;
+}
+function transformManagedHostBrowserGateSource(source, contract) {
+  const crypto = require('node:crypto');
+  if (!contract || !contract.browser_gate_sha256 || crypto.createHash('sha256').update(source).digest('hex') !== contract.browser_gate_sha256) {
+    throw new Error('Native host browser gate module hash mismatch');
+  }
+  if (!contract.browser_gate_before || !contract.browser_gate_after || source.split(contract.browser_gate_before).length !== 2) {
+    throw new Error('Native host browser gate contract changed');
+  }
+  return source.replace(contract.browser_gate_before, contract.browser_gate_after);
 }
 // Upstream Cowork prompts describe Anthropic's Linux VM: a workspace bash tool,
 // `/sessions/<id>/mnt/...` path tables and sandbox-only scratch space. Bash and
@@ -137,6 +147,9 @@ function installManagedHostComputerLoader() {
   if (!contract || !/^\.vite\/build\/[^/]+\.js$/.test(contract.chunk || '')) {
     throw new Error('Native host computer contract missing');
   }
+  if (contract.browser_gate_chunk && !/^\.vite\/build\/[^/]+\.js$/.test(contract.browser_gate_chunk)) {
+    throw new Error('Native host browser gate contract invalid');
+  }
   const prompt = profile.desktop_contract.cowork_prompt;
   if (!prompt || !/^\.vite\/build\/[^/]+\.js$/.test(prompt.chunk || '')) {
     throw new Error('Cowork prompt contract missing');
@@ -146,13 +159,16 @@ function installManagedHostComputerLoader() {
   Module._extensions['.js'] = function (module, filename) {
     const normalized = String(filename).replaceAll('\\', '/');
     const computer = normalized.endsWith('/app.asar/' + contract.chunk);
+    const browserGate = Boolean(contract.browser_gate_chunk) && normalized.endsWith('/app.asar/' + contract.browser_gate_chunk);
     const cowork = normalized.endsWith('/app.asar/' + prompt.chunk);
-    if (!computer && !cowork) return original(module, filename);
+    if (!computer && !browserGate && !cowork) return original(module, filename);
     const upstream = fs.readFileSync(filename, 'utf8');
     let source = computer ? transformManagedHostComputerSource(upstream, contract) : upstream;
+    if (browserGate) source = transformManagedHostBrowserGateSource(source, contract);
     if (cowork) source = transformManagedCoworkPromptSource(upstream, source, prompt);
     module._compile(source, filename);
     if (computer) audit('native_host_computer_adapter_loaded', {target: 'host', native_handler: true});
+    if (browserGate) audit('native_host_browser_gate_loaded', {target: 'host'});
     if (cowork) audit('cowork_local_prompt_loaded', {patches: prompt.patches.length});
   };
 }
@@ -313,8 +329,9 @@ try {
     if (!loaded) return raw;
     if (String(resolved).replaceAll('\\', '/').endsWith('/app.asar/' + desktopMainChunk)) {
       const account = profile.desktop_contract && profile.desktop_contract.account_api;
-      if (account && raw && [account.fetch_export, account.origin_export, account.expected_account_export, account.mode_export].every(key => key && typeof raw[key] === 'function')) {
+      if (!managedDesktopAccountAPI && account && raw && [account.fetch_export, account.origin_export, account.expected_account_export, account.mode_export].every(key => key && typeof raw[key] === 'function')) {
         managedDesktopAccountAPI = {fetch: raw[account.fetch_export], origin: raw[account.origin_export], expectedAccount: raw[account.expected_account_export], localProfile: () => raw[account.mode_export]().type === '3p'};
+        desktopPrompts.observeAccount(path.join(path.dirname(profilePath), 'desktop-account.json'), raw[account.details_export], raw[account.subscribe_export]);
       }
     }
     try {
