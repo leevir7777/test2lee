@@ -9,14 +9,19 @@ import (
 // desktopStageLayout maps a located install to the private stage layout.
 //
 // Windows stages the flat app directory (claude.exe + resources/). macOS
-// stages the contents of the whole Claude.app bundle, so the staged executable
-// lives at Contents/MacOS/Claude and the staged resources at
-// Contents/Resources. All path derivation funnels through this type so the
-// stage code never hardcodes a platform layout.
+// stages the whole Claude.app bundle *including the .app directory name*, so
+// the staged executable lives at Claude.app/Contents/MacOS/Claude and the
+// staged resources at Claude.app/Contents/Resources. Keeping the .app name is
+// required by the desktop relay proof: helper processes are identified as
+// paths ending in ".app/Contents/MacOS/Claude" (desktopEmbeddedHelper), and
+// Launch Services must be handed a real ".app" bundle.
 type desktopStageLayout struct {
 	exeName      string
 	exeRel       string
 	resourcesRel string
+	// bundleName is the enclosing ".app" directory that the staged copy must
+	// retain. Empty on Windows, where the app directory has no bundle wrapper.
+	bundleName string
 }
 
 func hostDesktopLayout() desktopStageLayout {
@@ -25,6 +30,7 @@ func hostDesktopLayout() desktopStageLayout {
 			exeName:      "Claude",
 			exeRel:       "Contents/MacOS",
 			resourcesRel: "Contents/Resources",
+			bundleName:   "Claude.app",
 		}
 	}
 	return desktopStageLayout{
@@ -34,16 +40,28 @@ func hostDesktopLayout() desktopStageLayout {
 	}
 }
 
+// destRoot is the destination directory inside stageDir that holds the copied
+// tree. On macOS the bundle name is preserved so the staged executable keeps a
+// ".app/Contents/MacOS/Claude" suffix; on Windows the tree is staged flat.
+func (l desktopStageLayout) destRoot(stageDir string) string {
+	if l.bundleName == "" {
+		return stageDir
+	}
+	return filepath.Join(stageDir, l.bundleName)
+}
+
 func (l desktopStageLayout) exePath(stageDir string) string {
-	return filepath.Join(stageDir, filepath.FromSlash(l.exeRel), l.exeName)
+	return filepath.Join(l.destRoot(stageDir), filepath.FromSlash(l.exeRel), l.exeName)
 }
 
 func (l desktopStageLayout) resourcesPath(stageDir string) string {
-	return filepath.Join(stageDir, filepath.FromSlash(l.resourcesRel))
+	return filepath.Join(l.destRoot(stageDir), filepath.FromSlash(l.resourcesRel))
 }
 
 // excludedRel returns stage-relative paths that copyInstallTree must skip
-// because they are written separately from verified clean sources.
+// because they are written separately from verified clean sources. These are
+// relative to the copied source root (the .app bundle on macOS), not to the
+// stage root.
 func (l desktopStageLayout) excludedRel() map[string]bool {
 	exe := filepath.ToSlash(filepath.Join(l.exeRel, l.exeName))
 	res := filepath.ToSlash(l.resourcesRel)
@@ -73,6 +91,9 @@ func stageDirFor(install *DesktopInstall) string {
 		suffix = l.exeName
 	} else {
 		suffix = filepath.Join(suffix, l.exeName)
+	}
+	if l.bundleName != "" {
+		suffix = filepath.Join(l.bundleName, suffix)
 	}
 	rel := strings.TrimSuffix(install.Exe, suffix)
 	return strings.TrimSuffix(rel, string(filepath.Separator))

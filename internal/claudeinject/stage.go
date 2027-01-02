@@ -189,7 +189,7 @@ func StageInstall(install *DesktopInstall, stageRoot string) (*StagedInstall, er
 
 	layout := hostDesktopLayout()
 	srcRoot := layout.srcRootFor(install)
-	if err := copyInstallTree(srcRoot, tmpDir, layout); err != nil {
+	if err := copyInstallTree(srcRoot, layout.destRoot(tmpDir), layout); err != nil {
 		return nil, fmt.Errorf("copy Claude Desktop tree to stage: %w", err)
 	}
 	if err := copyFile(sourceASAR, filepath.Join(layout.resourcesPath(tmpDir), "app.asar"), 0o644); err != nil {
