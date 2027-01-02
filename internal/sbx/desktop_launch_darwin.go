@@ -271,7 +271,19 @@ func macDesktopCommandForMode(p Paths, id string, st DesktopStatus, settings *de
 		launchID = claudeinject.NewLaunchID()
 	}
 	proxyURL := fmt.Sprintf("socks5://127.0.0.1:%d", settings.socks)
-	prof, e := claudeinject.NewProfile(sandboxRoot, proxyURL, launchID, nil)
+	self, se := os.Executable()
+	if se != nil {
+		return nil, "", fmt.Errorf("%w: %v", errDesktopProfile, se)
+	}
+	split := claudeinject.NewSplitConfig(
+		"claude", // the Claude Code CLI the Desktop spawns for Code tools
+		[]string{self, "worker", "--sandbox", id},
+		nil,
+		launchID,
+		DesktopVersion,
+		filepath.Join(managedDir, "usage"),
+	)
+	prof, e := claudeinject.NewProfile(sandboxRoot, proxyURL, launchID, split)
 	if e != nil {
 		return nil, "", fmt.Errorf("%w: %v", errDesktopProfile, e)
 	}
@@ -306,6 +318,7 @@ func macDesktopCommandForMode(p Paths, id string, st DesktopStatus, settings *de
 	// environment. Launch already injects ALL_PROXY (socks5h), the CS_*
 	// contract variables and TZ; these entries are appended last so they win.
 	cmd.Env = append(cmd.Env,
+		"CS_WORKER_GRANT="+split.WorkerGrant,
 		"HTTP_PROXY="+endpoint,
 		"HTTPS_PROXY="+endpoint,
 		"http_proxy="+endpoint,
