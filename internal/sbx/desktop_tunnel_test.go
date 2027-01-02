@@ -129,8 +129,8 @@ func TestDesktopTunnelArmClosedPeerDenied(t *testing.T) {
 
 func TestDesktopTunnelDownloadPin(t *testing.T) {
 	a, ok := releaseForURL(macDesktopURL)
-	if !ok || a.size != 426227413 || a.digest != "0b9b6cd05c500d56c5bb2ac48a2fdbd3e13206d7e8577eb3d49cef2da717bea4" ||
-		!strings.HasPrefix(macDesktopURL, "https://downloads.claude.ai/releases/darwin/universal/20.3155.1/") {
+	if !ok || a.size != 441629485 || a.digest != "5265b8b87b72ee58b4412ead3fb6dcd438b27dece71f0cb2b9d71ce5fe4a866f" ||
+		!strings.HasPrefix(macDesktopURL, "https://downloads.claude.ai/releases/darwin/universal/19.39161.7/") {
 		t.Fatal("unexpected official universal package")
 	}
 	tr := &macDesktopTruncated{}

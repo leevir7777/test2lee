@@ -27,7 +27,7 @@
       "transcript_chunk_sha256": "c9d40cca3483547f4151b49271218d2775853267130c13f2c25363afd32925c9",
       "code_session_chunk": ".vite/build/index.chunk-h6ggtfos.js",
       "code_session_chunk_sha256": "bc71a7423dbd7d129587df1ff32fd92616e62842ce5fab43e278f18379ba16d3",
-      "source_asar_sha256": "0d5e48a8d464006724006078b1638df4381508d8266023b8071541b25a13e98d",
+      "source_asar_sha256": "a4b0bf07bbcf2c43dd06b5aaf7d682577e1e7163a3ae9e41859fb78646cdfab8",
       "transcript_resolver_export": "localAgentModeSessionManager",
       "account_api": {
         "details_export": "Jfn",
