@@ -238,6 +238,14 @@ func hostPlatform() string {
 	if runtime.GOOS == "windows" {
 		return "windows"
 	}
+	// A real macOS host must always select the darwin contract, even when it
+	// stages a private pinned copy instead of /Applications/Claude.app (the CI
+	// runner does exactly that).
+	if runtime.GOOS == "darwin" {
+		return "darwin"
+	}
+	// Non-windows, non-darwin host (e.g. linux cross-compile/test): honour an
+	// explicit GOOS override or the /Applications/Claude.app heuristic.
 	if os.Getenv("GOOS") == "darwin" || isDarwinHost() {
 		return "darwin"
 	}
