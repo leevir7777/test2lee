@@ -461,6 +461,7 @@ func runMacDesktopWorkbench(t *testing.T, ctx context.Context, p Paths) {
 		_, err := service.openClaudeDesktop(ctx, box.ID, nil, nil)
 		endObservation()
 		if err != nil {
+			dumpSessionFailure(t, service, box.ID, index+1)
 			t.Fatalf("Sandbox %d: workbench launch: %v", index+1, err)
 		}
 		sess := service.activeDesktop(box.ID)
@@ -777,6 +778,37 @@ func dumpManagedAudit(t *testing.T, owner macDesktopIdentity) {
 			break
 		}
 	}
+}
+
+// dumpSessionFailure synchronously surfaces the exit code and managed logs
+// after a failed launch. The observer goroutine can race with endObservation,
+// so the failure path reads these directly instead of relying on its ticker.
+func dumpSessionFailure(t *testing.T, s *Service, id string, number int) {
+	t.Helper()
+	s.desktopMu.Lock()
+	session := s.desktops[id]
+	if session == nil {
+		s.desktopMu.Unlock()
+		return
+	}
+	profile, image, pid, started := session.Profile, session.image, session.PID, session.StartedMS
+	waitErr, done := session.waitErr, session.done
+	s.desktopMu.Unlock()
+	if waitErr == nil && done != nil {
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+		}
+		s.desktopMu.Lock()
+		waitErr = session.waitErr
+		s.desktopMu.Unlock()
+	}
+	if waitErr != nil {
+		t.Logf("Sandbox %d: client exit: %v", number, waitErr)
+	} else {
+		t.Logf("Sandbox %d: client still owned at failure (pid=%d)", number, pid)
+	}
+	dumpManagedAudit(t, macDesktopIdentity{pid: pid, started: started, profile: profile, image: image})
 }
 
 func macUITestClassification(parent context.Context, owner macDesktopIdentity, mode ...string) string {

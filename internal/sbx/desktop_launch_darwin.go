@@ -716,6 +716,7 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	}
 	baseline := desktopRelayBaseline{relay: tunnel, received: tunnel.observedBytes()}
 	tunnel.start(owner.peer, current)
+	failReason := make(chan string, 1)
 	go func() {
 		ticker := time.NewTicker(4 * time.Second)
 		defer ticker.Stop()
@@ -725,8 +726,13 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 				return
 			case <-ticker.C:
 				if !current(tunnel.ctx) {
+					reason := startFailure(tunnel.ctx)
+					select {
+					case failReason <- reason:
+					default:
+					}
 					if log != nil {
-						log(s.restartMessage("启动巡检未通过："+startFailure(tunnel.ctx)+"。", "startup check failed: "+startFailure(tunnel.ctx)))
+						log(s.restartMessage("启动巡检未通过："+reason+"。", "startup check failed: "+reason))
 					}
 					// Drop active streams immediately. Keep the port reserved
 					// until this client exits so a second process cannot reuse it.
@@ -809,7 +815,12 @@ waitReady:
 			}
 			return startupError(errors.New(s.restartMessage("未能确认 Claude Desktop 窗口已正常打开，已停止连接。", "No usable Claude Desktop window was detected. Connection stopped.")))
 		case <-tunnel.ctx.Done():
-			return startupError(s.desktopRouteError(errDesktopRouteChanged))
+			reason := "unknown"
+			select {
+			case reason = <-failReason:
+			default:
+			}
+			return startupError(fmt.Errorf("%w: %s", s.desktopRouteError(errDesktopRouteChanged), reason))
 		case <-ctx.Done():
 			return startupError(ctx.Err())
 		}

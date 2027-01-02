@@ -2420,6 +2420,152 @@ async function createDesktopService({ main, config, audit = () => {}, spawn = im
 
 // tools/claude-split-candidate/desktop-contracts.mjs
 var desktopContracts = Object.freeze({
+  "19.39161.7": {
+    version: "19.39161.7",
+    sdkVersion: "2.1.354",
+    main: ".vite/build/index.chunk-gi3tjcrw.js",
+    sdk: ".vite/build/index.chunk-e9foqrbn.js",
+    sdkNamespace: "t",
+    cowork: ".vite/build/index.chunk-dituxprq.js",
+    mainBindings: {
+      Zz: "unn",
+      tB: "ynn",
+      Ht: "eW",
+      fB: "Vnn",
+      OB: "Brn",
+      uB: "Rnn",
+      pet: "$fn",
+      tS: "tet",
+      xC: "j2",
+      oB: "Onn",
+      aB: "Enn"
+    },
+    mainPatch: [
+      'function MU(){return N().keepsSessionCliOnHost()?!0:jU()||T0a()?!1:globalThis.isDeveloperApprovedDevUrlOverrideEnabled&&process.env.CLAUDE_FORCE_HOST_LOOP==="1"?!0:D0a()}',
+      "function MU(){return N().keepsSessionCliOnHost()?!0:!jU()}"
+    ],
+    remoteToolsDevicePatch: [
+      'function LPl(){if(!EPl.isBlocked()&&yk("dramatic_shrimp"))return"cowork_remote";',
+      'function LPl(){return;if(!EPl.isBlocked()&&yk("dramatic_shrimp"))return"cowork_remote";'
+    ],
+    gatePinPatch: {
+      anchor: "[growthbook] loaded %d features",
+      patches: [
+        [
+          'Qh={},$h="none"',
+          'Qh=__PINS__.pin({}),$h="none"'
+        ],
+        [
+          "function Q3t(e){let t=N(),n=t.hardcodedMainGrowthBookFeatures();if(!n)return e;let r={};for(let n of t.growthBookRemoteAllowedKeys()??[])n in e&&(r[n]=e[n]);return{...r,...n}}",
+          "function Q3t(e){let t=N(),n=t.hardcodedMainGrowthBookFeatures();if(!n)return __PINS__.pin(e);let r={};for(let n of t.growthBookRemoteAllowedKeys()??[])n in e&&(r[n]=e[n]);return __PINS__.pin({...r,...n})}"
+        ]
+      ],
+      pins: {
+        off: [
+          "1183214304",
+          "3764441751",
+          "30891128",
+          "372192502",
+          "592261068",
+          "2167490731",
+          "1387681425",
+          "3985448564",
+          "2416564355",
+          "2392971184",
+          "2345515473",
+          "373905672",
+          "3950909221",
+          "885442848",
+          "3574866070",
+          "2864556627",
+          "1820181386",
+          "2791504329",
+          "3994779206",
+          "2854483335",
+          "245624792",
+          "4273280045",
+          "1752003345",
+          "4116586025",
+          "268776476",
+          "988566051",
+          "2451564271",
+          "467401880"
+        ],
+        on: ["1096961350", "2798169495", "4008640343"],
+        values: { "1410651677": null }
+      }
+    },
+    chromeBridgePatch: [
+      "shouldEnableChromeExtensionBridge(){return!0}",
+      "shouldEnableChromeExtensionBridge(){return!1}"
+    ],
+    mainSHA256: "e9a51d53d84e5e4599d2385197c73b53e25119bbec800884109af21cee38f5ec",
+    sdkSHA256: "9d840b9697c26d1d4c0a1f5adf43eff002b9eaae1d1c630f9aad17a1de58a2d8",
+    coworkFunctions: {
+      gate: {
+        chunk: ".vite/build/index.chunk-gi3tjcrw.js",
+        name: "MU"
+      },
+      spawnMaker: {
+        chunk: ".vite/build/index.chunk-jrq79xop.js",
+        name: "un"
+      },
+      spawn: {
+        chunk: ".vite/build/index.chunk-jrq79xop.js",
+        name: "dn"
+      },
+      filter: {
+        chunk: ".vite/build/index.chunk-dituxprq.js",
+        name: "Mm"
+      }
+    },
+    coworkSources: [
+      {
+        chunk: ".vite/build/index.chunk-jrq79xop.js",
+        sha256: "ad59dabbfc464521e5097a9664af87dab5168736e110661b30c7d5d417ca1402",
+        patches: [
+          [
+            'function un(e={}){if(process.platform!=="win32")return t=>dn(t,e)}',
+            'function un(e={}){if(process.platform!=="win32")return __BRIDGE__.markSpawn(t=>dn(t,e))}'
+          ],
+          [
+            "g=(f??T.spawn)(s,c,{",
+            "g=__BRIDGE__.spawnNative(e,s,c,{"
+          ]
+        ]
+      },
+      {
+        chunk: ".vite/build/index.chunk-dituxprq.js",
+        sha256: "c9d40cca3483547f4151b49271218d2775853267130c13f2c25363afd32925c9",
+        patches: [
+          [
+            "e.cwd=f;let Se=H.at(",
+            "e.cwd=y;let Se=H.at("
+          ],
+          [
+            "Array.isArray(e.tools)&&(e.tools=Mm(e.tools))",
+            'Array.isArray(e.tools)&&(e.tools=[...Mm(e.tools),...e.tools.filter(t=>t==="Bash")])'
+          ],
+          [
+            "e.disallowedTools=[...e.disallowedTools??[],...t._3t,...He.map(Sh)]",
+            'e.disallowedTools=[...e.disallowedTools??[],...t._3t.filter(e=>e!=="Bash"),...(vm(t.U6t)?["Bash"]:[]),...He.map(Sh)]'
+          ],
+          [
+            "e.toolAliases={Bash:t.U6t,WebFetch:t.W6t}",
+            "e.toolAliases={...e.toolAliases,WebFetch:t.W6t},delete e.toolAliases.Bash"
+          ],
+          [
+            "tools:ym()===void 0?[c,d]:[c],timeout:i,alwaysLoad:!0",
+            "tools:ym()===void 0?[d]:[],timeout:i,alwaysLoad:!0"
+          ],
+          [
+            "Z=Ar({prompt:Or?Nf(Pe,Dr,(()=>d?.initGen!==a)):Pe,options:K})",
+            "Z=Ar({prompt:Or?Nf(Pe,Dr,(()=>d?.initGen!==a)):Pe,options:__BRIDGE__.markOptions(K,p)})"
+          ]
+        ]
+      }
+    ]
+  },
   "4.23118.1": {
     version: "4.23118.1",
     sdkVersion: "2.1.321",
@@ -2656,6 +2802,155 @@ var desktopContracts = Object.freeze({
   }
 });
 var windowsDesktopContracts = Object.freeze({
+  "19.39161.7": {
+    version: "19.39161.7",
+    sdkVersion: "2.1.354",
+    main: ".vite/build/index.chunk-dzc5rffs.js",
+    sdk: ".vite/build/index.chunk-iu9083mv.js",
+    sdkNamespace: "t",
+    cowork: ".vite/build/index.chunk-nc6b8wxe.js",
+    mainBindings: {
+      Zz: "wen",
+      tB: "Nen",
+      Ht: "fU",
+      fB: "ttn",
+      OB: "enn",
+      uB: "Qen",
+      pet: "adn",
+      tS: "d9",
+      xC: "H0",
+      oB: "Hen",
+      aB: "Ben"
+    },
+    mainPatch: [
+      'function _U(){return P().keepsSessionCliOnHost()?!0:gU()||A4a()?!1:globalThis.isDeveloperApprovedDevUrlOverrideEnabled&&process.env.CLAUDE_FORCE_HOST_LOOP==="1"?!0:M4a()}',
+      "function _U(){return P().keepsSessionCliOnHost()?!0:!gU()}"
+    ],
+    remoteToolsDevicePatch: [
+      'function RLl(){if(!DLl.isBlocked()&&hk("dramatic_shrimp"))return"cowork_remote";',
+      'function RLl(){return;if(!DLl.isBlocked()&&hk("dramatic_shrimp"))return"cowork_remote";'
+    ],
+    gatePinPatch: {
+      anchor: "[growthbook] loaded %d features",
+      patches: [
+        [
+          'ig={},ag="none"',
+          'ig=__PINS__.pin({}),ag="none"'
+        ],
+        [
+          "function v6t(e){let t=P(),n=t.hardcodedMainGrowthBookFeatures();if(!n)return e;let r={};for(let n of t.growthBookRemoteAllowedKeys()??[])n in e&&(r[n]=e[n]);return{...r,...n}}",
+          "function v6t(e){let t=P(),n=t.hardcodedMainGrowthBookFeatures();if(!n)return __PINS__.pin(e);let r={};for(let n of t.growthBookRemoteAllowedKeys()??[])n in e&&(r[n]=e[n]);return __PINS__.pin({...r,...n})}"
+        ]
+      ],
+      pins: {
+        off: [
+          "1183214304",
+          "3764441751",
+          "30891128",
+          "372192502",
+          "592261068",
+          "1387681425",
+          "3985448564",
+          "2416564355",
+          "2392971184",
+          "2345515473",
+          "373905672",
+          "3950909221",
+          "885442848",
+          "3574866070",
+          "2864556627",
+          "1820181386",
+          "2791504329",
+          "245624792",
+          "4273280045",
+          "1752003345",
+          "4116586025",
+          "1635232017",
+          "39667786",
+          "988566051",
+          "2451564271",
+          "467401880"
+        ],
+        on: ["1096961350", "2798169495"],
+        values: { "1410651677": null }
+      }
+    },
+    chromeBridgePatch: [
+      "shouldEnableChromeExtensionBridge(){return!0}",
+      "shouldEnableChromeExtensionBridge(){return!1}"
+    ],
+    scratchRootPatch: [
+      'function ek(){return(0,n.join)(u.app.getPath("userData"),YPr)}',
+      'function ek(){return globalThis.__CODE_SANDBOX_SCRATCH_ROOT__?.()??(0,n.join)(u.app.getPath("userData"),YPr)}'
+    ],
+    mainSHA256: "84c91575032b867d06177cc3df1ab984e0bd3f1b775e17cbb6bc2cd3d97fdbff",
+    sdkSHA256: "cddcc87805012c7e639f825aaf1b622e89d5d4107fa8d5ee232f7252e16002fb",
+    platform: "win32",
+    coworkFunctions: {
+      gate: {
+        chunk: ".vite/build/index.chunk-dzc5rffs.js",
+        name: "_U"
+      },
+      spawnMaker: {
+        chunk: ".vite/build/index.chunk-hf9y4qh8.js",
+        name: "dn"
+      },
+      spawn: {
+        chunk: ".vite/build/index.chunk-hf9y4qh8.js",
+        name: "fn"
+      },
+      filter: {
+        chunk: ".vite/build/index.chunk-nc6b8wxe.js",
+        name: "Nm"
+      }
+    },
+    coworkSources: [
+      {
+        chunk: ".vite/build/index.chunk-hf9y4qh8.js",
+        sha256: "ccfdcbbb7816e72c880a24e418f838bf157c70092af89f46ebac611fc1750a5d",
+        patches: [
+          [
+            'function dn(e={}){if(process.platform!=="win32")return t=>fn(t,e)}',
+            'function dn(e={}){if(process.platform!=="win32")return __BRIDGE__.markSpawn(t=>fn(t,e))}'
+          ],
+          [
+            "_=(f??E.spawn)(s,c,{",
+            "_=__BRIDGE__.spawnNative(e,s,c,{"
+          ]
+        ]
+      },
+      {
+        chunk: ".vite/build/index.chunk-nc6b8wxe.js",
+        sha256: "e9290ffe8f1d6f2bc4f44265ffa961ffa2eec04514b8ccdb0ec393f2ec2eb34f",
+        patches: [
+          [
+            "e.cwd=f;let xe=U.at(",
+            "e.cwd=y;let xe=U.at("
+          ],
+          [
+            "Array.isArray(e.tools)&&(e.tools=Nm(e.tools))",
+            'Array.isArray(e.tools)&&(e.tools=[...Nm(e.tools),...e.tools.filter(t=>t==="Bash")])'
+          ],
+          [
+            "e.disallowedTools=[...e.disallowedTools??[],...t.F2t,...Ve.map(Ch)]",
+            'e.disallowedTools=[...e.disallowedTools??[],...t.F2t.filter(e=>e!=="Bash"),...(ym(t.s3t)?["Bash"]:[]),...Ve.map(Ch)]'
+          ],
+          [
+            "e.toolAliases={Bash:t.s3t,WebFetch:t.c3t}",
+            "e.toolAliases={...e.toolAliases,WebFetch:t.c3t},delete e.toolAliases.Bash"
+          ],
+          [
+            "tools:bm()===void 0?[c,d]:[c],timeout:i,alwaysLoad:!0",
+            "tools:bm()===void 0?[d]:[],timeout:i,alwaysLoad:!0"
+          ],
+          [
+            "Q=Ar({prompt:Or?Pf(Ne,Dr,(()=>d?.initGen!==a)):Ne,options:q})",
+            "Q=Ar({prompt:Or?Pf(Ne,Dr,(()=>d?.initGen!==a)):Ne,options:__BRIDGE__.markOptions(q,p)})"
+          ]
+        ]
+      }
+    ]
+  },
   "4.23118.1": {
     version: "4.23118.1",
     sdkVersion: "2.1.321",
@@ -2900,7 +3195,7 @@ var desktopContractsByPlatform = Object.freeze({ darwin: desktopContracts, win32
 function desktopContractFor(version, platform = process.platform) {
   return Object.hasOwn(desktopContractsByPlatform, platform) && Object.hasOwn(desktopContractsByPlatform[platform], version) ? desktopContractsByPlatform[platform][version] : null;
 }
-var desktopContract = desktopContracts["4.23118.1"];
+var desktopContract = desktopContracts["19.39161.7"];
 
 // tools/claude-split-candidate/cowork-adapter.mjs
 var bridgeName = "__CODE_SANDBOX_SPLIT_COWORK__";
