@@ -21,8 +21,9 @@ import (
 var Contracts embed.FS
 
 // PlatformDesktopVersion is the default Claude Desktop version the split SDK
-// pins when split_sdk.desktopVersion is absent: 4.23118.1.
-const PlatformDesktopVersion = "4.23118.1"
+// pins when split_sdk.desktopVersion is absent: 19.39161.7 (the version Code
+// Sandbox Mac 1.3.2 pins; contract recovered byte-for-byte from its binary).
+const PlatformDesktopVersion = "19.39161.7"
 
 // VersionedContract is the top-level JSON object of one shipped contract file.
 type VersionedContract struct {

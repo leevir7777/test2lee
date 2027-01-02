@@ -17,11 +17,13 @@ const (
 	desktopMSIXName = "Claude-" + claudeinject.OfficialMSIXVersion + "-x64.msix"
 
 	// Same pinned desktop release, distinct official universal macOS ZIP.
-	macDesktopVersion = "20.3155.1"
-	macDesktopArchive = "Claude-36341367c8cb1f07dc05a61b28902830e86018f4.zip"
+	// 19.39161.7 is the release Code Sandbox Mac 1.3.2 pins (suite darwin-arm64
+	// 19.39161.7-6ff0ae9e31af); hash/size/digest match the historical universal ZIP.
+	macDesktopVersion = "19.39161.7"
+	macDesktopArchive = "Claude-8886f361d995f1da5d3c7526d77094a0002371a4.zip"
 	macDesktopURL     = "https://downloads.claude.ai/releases/darwin/universal/" + macDesktopVersion + "/" + macDesktopArchive
-	macDesktopDigest  = "0b9b6cd05c500d56c5bb2ac48a2fdbd3e13206d7e8577eb3d49cef2da717bea4"
-	macDesktopBytes   = 426227413
+	macDesktopDigest  = "5265b8b87b72ee58b4412ead3fb6dcd438b27dece71f0cb2b9d71ce5fe4a866f"
+	macDesktopBytes   = 441629485
 )
 
 type releaseAsset struct {
