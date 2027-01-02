@@ -466,6 +466,15 @@ func startMacDesktop(ctx context.Context, cmd *exec.Cmd, profile, exe string, re
 	if e != nil {
 		return macDesktopIdentity{}, e
 	}
+	// Capture the injected client's stderr beside the managed profile so the
+	// audit/log dump on a silent startup failure can show the real JS/exit
+	// reason instead of the fixed route-changed wording.
+	if cmd.Stderr == nil {
+		if stderr, se := os.OpenFile(filepath.Join(filepath.Dir(profile), "stderr.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600); se == nil {
+			cmd.Stderr = stderr
+			defer stderr.Close()
+		}
+	}
 	if cmd.Start() != nil {
 		release()
 		return macDesktopIdentity{}, errors.New("无法启动受限 Claude Desktop，未切换为直接启动")
@@ -677,6 +686,21 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 	current := func(ctx context.Context) bool {
 		return owner.owns() && s.macDesktopModeMatches(sb, officialProxy) && s.sameDesktopRoute(ctx, sb, ports, launch.routeKey) && s.verifyLaunchRoute(sb, ports) == nil
 	}
+	startFailure := func(ctx context.Context) string {
+		if !owner.owns() {
+			return "owner-lost (process exited)"
+		}
+		if !s.macDesktopModeMatches(sb, officialProxy) {
+			return "mode-mismatch"
+		}
+		if !s.sameDesktopRoute(ctx, sb, ports, launch.routeKey) {
+			return "route-key-mismatch"
+		}
+		if e := s.verifyLaunchRoute(sb, ports); e != nil {
+			return "route-verify: " + e.Error()
+		}
+		return "none"
+	}
 	baseline := desktopRelayBaseline{relay: tunnel, received: tunnel.observedBytes()}
 	tunnel.start(owner.peer, current)
 	go func() {
@@ -688,6 +712,9 @@ func (s *Service) openMacDesktop(ctx context.Context, original *Sandbox, log fun
 				return
 			case <-ticker.C:
 				if !current(tunnel.ctx) {
+					if log != nil {
+						log(s.restartMessage("启动巡检未通过："+startFailure(tunnel.ctx)+"。", "startup check failed: "+startFailure(tunnel.ctx)))
+					}
 					// Drop active streams immediately. Keep the port reserved
 					// until this client exits so a second process cannot reuse it.
 					tunnel.cancel()
@@ -733,6 +760,9 @@ waitReady:
 	for {
 		select {
 		case <-session.done:
+			if session.waitErr != nil {
+				return nil, errors.New(s.restartMessage("Claude Desktop 已在启动期间退出："+session.waitErr.Error()+"。", "Claude Desktop exited during startup: "+session.waitErr.Error()))
+			}
 			return nil, errors.New(s.restartMessage("Claude Desktop 已在启动期间退出。", "Claude Desktop exited during startup."))
 		case <-ready.C:
 			if owner.owns() && macDesktopWindow(owner.pid, 3)&3 == 1 && tunnel.observedBytes() > 0 {

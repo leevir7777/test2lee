@@ -709,6 +709,7 @@ func observeWorkbenchStartup(t *testing.T, s *Service, id string, number int) fu
 		tick := time.NewTicker(2 * time.Second)
 		defer tick.Stop()
 		last := ""
+		exited := false
 		for {
 			select {
 			case <-ctx.Done():
@@ -722,9 +723,21 @@ func observeWorkbenchStartup(t *testing.T, s *Service, id string, number int) fu
 				continue
 			}
 			relay, cmd := session.relay, session.cmd
+			waitErr := session.waitErr
 			owner := macDesktopIdentity{pid: session.PID, started: session.StartedMS, profile: session.Profile, image: session.image, endpoint: relay.endpoint()}
 			s.desktopMu.Unlock()
-			if !owner.owns() || !owner.acceptsPeer(owner.pid, macStart(owner.pid)) {
+			if !owner.owns() {
+				if !exited {
+					exited = true
+					t.Logf("Sandbox %d: signed process no longer owned", number)
+					if waitErr != nil {
+						t.Logf("Sandbox %d: client exit: %v", number, waitErr)
+					}
+					dumpManagedAudit(t, owner)
+				}
+				continue
+			}
+			if !owner.acceptsPeer(owner.pid, macStart(owner.pid)) {
 				continue
 			}
 			phase := macUITestClassification(ctx, owner)
@@ -739,6 +752,31 @@ func observeWorkbenchStartup(t *testing.T, s *Service, id string, number int) fu
 		}
 	}()
 	return func() { cancel(); <-done }
+}
+
+// dumpManagedAudit surfaces the managed audit log that bootstrap.cjs writes on
+// a fatal contract/anchor mismatch, plus the injected client's captured stderr.
+// The profile points at managedDir/user-data, so both files sit one level up;
+// also try the profile itself for safety.
+func dumpManagedAudit(t *testing.T, owner macDesktopIdentity) {
+	t.Helper()
+	for _, name := range []string{"audit.log", "stderr.log"} {
+		for _, candidate := range []string{
+			filepath.Join(filepath.Dir(owner.profile), name),
+			filepath.Join(owner.profile, name),
+		} {
+			raw, e := os.ReadFile(candidate)
+			if e != nil || len(raw) == 0 {
+				continue
+			}
+			text := string(raw)
+			if len(text) > 8192 {
+				text = text[:8192] + "..."
+			}
+			t.Logf("Managed %s (%s):\n%s", name, candidate, text)
+			break
+		}
+	}
 }
 
 func macUITestClassification(parent context.Context, owner macDesktopIdentity, mode ...string) string {
@@ -838,6 +876,7 @@ func nativeAppState(t *testing.T, owner macDesktopIdentity, cmd *exec.Cmd) {
 		t.Logf("AppKit %s", bytes.TrimSpace(out))
 	}
 	t.Logf("Private path lengths: executable=%d, profile=%d", len(owner.image), len(owner.profile))
+	dumpManagedAudit(t, owner)
 	for index, dir := range []string{filepath.Join(owner.profile, "logs"), filepath.Join(cmd.Dir, "Library", "Logs", "Claude"), filepath.Join(owner.profile, "Logs")} {
 		var tags []string
 		f, e := os.Open(filepath.Join(dir, "main.log"))
